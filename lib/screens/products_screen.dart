@@ -1,7 +1,6 @@
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
-// ── Colors aligned with desktop products + Flutter POS shell ────────────
 class ProdColors {
   static const brand = Color(0xFF014582);
   static const bg = Color(0xFFF8FAFC);
@@ -27,7 +26,6 @@ String _pkr(double v) {
   return '${neg ? '-' : ''}PKR $buf${parts.length > 1 ? '.${parts[1]}' : ''}';
 }
 
-// ── Model ─────────────────────────────────────────────────────────────
 class PosProductItem {
   String id;
   String name;
@@ -205,121 +203,8 @@ const _productSuppliers = [
   'Lahore Dairy Farms',
 ];
 
-final _products = <PosProductItem>[
-  PosProductItem(
-    id: 'p1',
-    name: 'Tapal Danedar 900g',
-    sku: 'BEV-TAP-900',
-    barcode: '8961014210012',
-    qrCode: 'QR-BEV-TAP-900',
-    costPrice: 1280,
-    sellingPrice: 1450,
-    taxRate: 18,
-    stockUnit: 'Pcs',
-    currentStock: 42,
-    minimumStock: 10,
-    categoryName: 'Beverages',
-    subCategoryName: 'Hot Drinks',
-    brand: 'Tapal',
-    supplierName: 'Metro Distribution',
-    rackLocation: 'A1',
-    zone: 'Zone A',
-  ),
-  PosProductItem(
-    id: 'p2',
-    name: 'Coca-Cola 1.5L',
-    sku: 'BEV-CC-1500',
-    barcode: '5449000000439',
-    qrCode: 'QR-BEV-CC-1500',
-    costPrice: 165,
-    sellingPrice: 190,
-    taxRate: 18,
-    stockUnit: 'Pcs',
-    currentStock: 120,
-    minimumStock: 24,
-    categoryName: 'Beverages',
-    subCategoryName: 'Cold Drinks',
-    brand: 'Coca-Cola',
-    supplierName: 'Metro Distribution',
-    rackLocation: 'A2',
-    zone: 'Zone A',
-    storageCondition: 'Cold',
-  ),
-  PosProductItem(
-    id: 'p3',
-    name: 'Lays Classic Salted 60g',
-    sku: 'SNK-LAY-60',
-    barcode: '8961003024115',
-    costPrice: 80,
-    sellingPrice: 100,
-    stockUnit: 'Pcs',
-    currentStock: 8,
-    minimumStock: 15,
-    categoryName: 'Snacks',
-    subCategoryName: 'Chips & Crisps',
-    brand: 'Lays',
-    supplierName: 'Metro Distribution',
-    rackLocation: 'B1',
-    zone: 'Zone B',
-    hasExpiry: true,
-    expiryDate: '2027-04-15',
-  ),
-  PosProductItem(
-    id: 'p4',
-    name: 'Dalda Cooking Oil 5L',
-    sku: 'GRO-DAL-5L',
-    barcode: '8961008200105',
-    costPrice: 2450,
-    sellingPrice: 2680,
-    stockUnit: 'Pcs',
-    currentStock: 18,
-    minimumStock: 6,
-    categoryName: 'Grocery',
-    subCategoryName: 'Cooking Oil & Ghee',
-    brand: 'Dalda',
-    supplierName: 'Metro Distribution',
-    rackLocation: 'A1',
-    zone: 'Zone B',
-  ),
-  PosProductItem(
-    id: 'p5',
-    name: 'Olpers Full Cream Milk 1L',
-    sku: 'DRY-OLP-1L',
-    barcode: '8961003110016',
-    costPrice: 265,
-    sellingPrice: 295,
-    stockUnit: 'Pcs',
-    currentStock: 0,
-    minimumStock: 12,
-    categoryName: 'Dairy',
-    subCategoryName: 'Milk',
-    brand: 'Olpers',
-    supplierName: 'Lahore Dairy Farms',
-    hasExpiry: true,
-    isBatchManaged: true,
-    expiryDate: '2027-01-20',
-  ),
-  PosProductItem(
-    id: 'p6',
-    name: 'USB-C Fast Charger 25W',
-    sku: 'ELC-CHG-25W',
-    barcode: '6921732880251',
-    costPrice: 1150,
-    sellingPrice: 1650,
-    taxRate: 18,
-    stockUnit: 'Pcs',
-    currentStock: 14,
-    minimumStock: 5,
-    categoryName: 'Electronics',
-    brand: 'TechSource',
-    supplierName: 'TechSource',
-    isSerialManaged: true,
-    rackLocation: 'B1',
-    zone: 'Zone C',
-  ),
-];
+final _products = <PosProductItem>[];
 
-// ── Products Screen ───────────────────────────────────────────────────
 class ProductsScreen extends StatefulWidget {
   final bool embedded;
   const ProductsScreen({super.key, this.embedded = true});
@@ -842,6 +727,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
             onPressed: () {
               Navigator.pop(ctx);
               setState(() => _products.remove(p));
+              PosDataService.instance.deleteProduct(p.id);
               _toast('Product deleted');
             },
             child: const Text('Delete',
@@ -879,7 +765,6 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 }
 
-// ── Full-Page Add / Edit Product Screen ───────────────────────────────
 class ProductFormPage extends StatefulWidget {
   final PosProductItem? existing;
   const ProductFormPage({super.key, this.existing});
@@ -1220,6 +1105,26 @@ class _ProductFormPageState extends State<ProductFormPage> {
     target.returnDays = int.tryParse(_returnDaysCtrl.text.trim()) ?? 7;
     target.notes = _notesCtrl.text.trim();
     if (_isNew) _products.insert(0, target);
+
+    PosDataService.instance.saveProduct({
+      'id': target.id,
+      'name': target.name,
+      'sku': target.sku,
+      'barcode': target.barcode,
+      'description': target.description,
+      'costPrice': target.costPrice,
+      'sellingPrice': target.sellingPrice,
+      'stockQuantity': target.currentStock,
+      'minStock': target.minimumStock,
+      'unit': target.stockUnit,
+      'categoryName': target.categoryName,
+      'supplierName': target.supplierName,
+      'hasExpiry': target.hasExpiry,
+      'isExpiryManaged': target.isExpiryManaged,
+      'expiryDate': target.expiryDate,
+      'batchNumber': target.batchNumber,
+      'isActive': target.isActive,
+    });
 
     Navigator.of(context).pop(true);
   }

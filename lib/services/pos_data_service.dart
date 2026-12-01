@@ -125,15 +125,167 @@ class PosDataService {
   }
 
   Future<ApiResponse<dynamic>> createCustomer(Map<String, dynamic> payload) async {
+    final id = (payload['id'] ?? 'local-cust-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final record = {...payload, 'id': id};
+    await _sqlite.upsertCustomers([record]);
+    final cached = await _localDb.getCustomersCache();
+    final idx = cached.indexWhere((c) => c['id'].toString() == id);
+    if (idx >= 0) {
+      cached[idx] = record;
+    } else {
+      cached.insert(0, record);
+    }
+    await _localDb.saveCustomersCache(cached);
+
     final token = await _token();
-    if (token.isEmpty) {
-      return const ApiResponse(success: false, message: 'Not signed in');
+    if (token.isNotEmpty) {
+      final res = await _api.createCustomer(token, payload);
+      if (res.success && res.data is Map) {
+        final serverMap = Map<String, dynamic>.from(res.data as Map);
+        await _sqlite.upsertCustomers([serverMap]);
+        return res;
+      }
+      if (res.status != null && !res.retryable) return res;
     }
-    final res = await _api.createCustomer(token, payload);
-    if (res.success && res.data is Map) {
-      await _sqlite.upsertCustomers([Map<String, dynamic>.from(res.data as Map)]);
+    await _localDb.addCustomerActionToQueue({'action': 'upsert', 'payload': record});
+    return ApiResponse(success: true, data: record, message: 'Customer saved locally');
+  }
+
+  Future<ApiResponse<dynamic>> saveProduct(Map<String, dynamic> product) async {
+    final id = (product['id'] ?? 'local-prod-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final syncId = (product['syncId'] ?? id).toString();
+    final record = {
+      ...product,
+      'id': id,
+      'syncId': syncId,
+      'syncStatus': 'PENDING',
+      'updatedAt': DateTime.now().toIso8601String(),
+    };
+    await _sqlite.upsertProducts([record]);
+    final token = await _token();
+    if (token.isNotEmpty) {
+      final res = await _api.publishMasterData(token, {
+        'products': [record],
+      });
+      if (res.success) {
+        await _sqlite.upsertProducts([{...record, 'syncStatus': 'SYNCED'}]);
+        return res;
+      }
     }
-    return res;
+    return ApiResponse(success: true, data: record, message: 'Product saved locally');
+  }
+
+  Future<void> deleteProduct(String id) async {
+    await _sqlite.markProductDeleted(id);
+    final token = await _token();
+    if (token.isNotEmpty) {
+      await _api.publishMasterData(token, {
+        'products': [
+          {'id': id, 'isDeleted': true}
+        ],
+      });
+    }
+  }
+
+  Future<ApiResponse<dynamic>> saveCategory(Map<String, dynamic> category) async {
+    final id = (category['id'] ?? 'local-cat-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final record = {
+      ...category,
+      'id': id,
+      'syncId': (category['syncId'] ?? id).toString(),
+      'updatedAt': DateTime.now().toIso8601String(),
+    };
+    await _sqlite.upsertCategories([record]);
+    final token = await _token();
+    if (token.isNotEmpty) {
+      final res = await _api.publishMasterData(token, {
+        'categories': [record],
+      });
+      if (res.success) return res;
+    }
+    return ApiResponse(success: true, data: record, message: 'Category saved locally');
+  }
+
+  Future<void> deleteCategory(String id) async {
+    await _sqlite.markCategoryDeleted(id);
+    final token = await _token();
+    if (token.isNotEmpty) {
+      await _api.publishMasterData(token, {
+        'categories': [
+          {'id': id, 'isDeleted': true}
+        ],
+      });
+    }
+  }
+
+  Future<ApiResponse<dynamic>> submitStockIn(Map<String, dynamic> payload) async {
+    final productId = (payload['productId'] ?? '').toString();
+    final qty = double.tryParse('${payload['quantity'] ?? 0}') ?? 0;
+    if (productId.isNotEmpty && qty > 0) {
+      await _sqlite.adjustProductStock(productId, qty);
+    }
+    final movements = await _localDb.getStockMovements();
+    movements.insert(0, {
+      ...payload,
+      'id': 'stk-${DateTime.now().millisecondsSinceEpoch}',
+      'createdAt': DateTime.now().toIso8601String(),
+    });
+    await _localDb.saveStockMovements(movements);
+
+    final token = await _token();
+    if (token.isNotEmpty) {
+      final res = await _api.stockIn(token, payload);
+      if (res.success) return res;
+      if (res.status != null && !res.retryable) return res;
+    }
+    await _localDb.addStockActionToQueue(payload);
+    return const ApiResponse(success: true, message: 'Stock updated locally (queued for sync)');
+  }
+
+  Future<List<Map<String, dynamic>>> loadStockMovements() =>
+      _localDb.getStockMovements();
+
+  Future<ApiResponse<dynamic>> saveSupplier(
+    Map<String, dynamic> supplier, {
+    bool isEdit = false,
+  }) async {
+    final id = (supplier['id'] ?? 'local-sup-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final record = {...supplier, 'id': id};
+    final cached = await _localDb.getSuppliersCache();
+    final idx = cached.indexWhere((s) => s['id'].toString() == id);
+    if (idx >= 0) {
+      cached[idx] = record;
+    } else {
+      cached.insert(0, record);
+    }
+    await _localDb.saveSuppliersCache(cached);
+
+    final token = await _token();
+    if (token.isNotEmpty) {
+      final res = isEdit && !id.startsWith('local-sup-')
+          ? await _api.updateSupplier(token, id, supplier)
+          : await _api.createSupplier(token, supplier);
+      if (res.success) return res;
+      if (res.status != null && !res.retryable) return res;
+    }
+    await _localDb.addSupplierActionToQueue({
+      'action': isEdit ? 'update' : 'create',
+      'id': id,
+      'payload': record,
+    });
+    return ApiResponse(success: true, data: record, message: 'Supplier saved locally');
+  }
+
+  Future<void> deleteSupplier(String id) async {
+    final cached = await _localDb.getSuppliersCache();
+    cached.removeWhere((s) => s['id'].toString() == id);
+    await _localDb.saveSuppliersCache(cached);
+    final token = await _token();
+    if (token.isNotEmpty && !id.startsWith('local-sup-')) {
+      await _api.deleteSupplier(token, id);
+    } else {
+      await _localDb.addSupplierActionToQueue({'action': 'delete', 'id': id});
+    }
   }
 
   Future<List<Map<String, dynamic>>> loadSuppliers({
@@ -152,6 +304,18 @@ class PosDataService {
 
   // ─── Sales, Held Sales & Returns ───────────────────────────────────────────
   Future<ApiResponse<dynamic>> completeSale(Map<String, dynamic> payload) async {
+    // Deduct stock locally in SQLite so offline POS stays accurate
+    final rawItems = payload['items'];
+    if (rawItems is List) {
+      for (final item in rawItems.whereType<Map>()) {
+        final pid = (item['productId'] ?? '').toString();
+        final qty = double.tryParse('${item['quantity'] ?? item['qty'] ?? 0}') ?? 0;
+        if (pid.isNotEmpty && qty > 0) {
+          await _sqlite.adjustProductStock(pid, -qty);
+        }
+      }
+    }
+
     final token = await _token();
     if (token.isNotEmpty) {
       final res = await _api.completeSale(token, payload);
@@ -162,6 +326,7 @@ class PosDataService {
     final localSale = {
       ...payload,
       'id': 'local-sale-${DateTime.now().millisecondsSinceEpoch}',
+      'invoiceNumber': 'POS-L-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
       'offline': true,
       'createdAt': DateTime.now().toIso8601String(),
     };
@@ -230,18 +395,38 @@ class PosDataService {
   }
 
   Future<ApiResponse<dynamic>> processReturn(Map<String, dynamic> payload) async {
+    // Restock locally if requested
+    if (payload['restock'] == true && payload['items'] is List) {
+      for (final item in (payload['items'] as List).whereType<Map>()) {
+        final pid = (item['productId'] ?? '').toString();
+        final qty = double.tryParse('${item['quantity'] ?? 0}') ?? 0;
+        if (pid.isNotEmpty && qty > 0) {
+          await _sqlite.adjustProductStock(pid, qty);
+        }
+      }
+    }
+    final localRet = {
+      ...payload,
+      'id': 'RET-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+      'createdAt': DateTime.now().toIso8601String(),
+    };
+    await _localDb.addReturnToQueue(localRet);
+
     final token = await _token();
     if (token.isNotEmpty) {
       final res = await _api.createReturn(token, payload);
       if (res.success) return res;
       if (res.status != null && !res.retryable) return res;
     }
-    await _localDb.addReturnToQueue(payload);
-    return const ApiResponse(
+    return ApiResponse(
       success: true,
-      message: 'Return queued offline',
+      data: localRet,
+      message: 'Return saved locally',
     );
   }
+
+  Future<List<Map<String, dynamic>>> loadReturns() =>
+      _localDb.getReturnsQueue();
 
   // ─── Shift, Tax, Reports, Settings, Sync ───────────────────────────────────
   Future<Map<String, dynamic>?> getTaxContext() async {

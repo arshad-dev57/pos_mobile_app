@@ -101,119 +101,9 @@ class RptReturn {
   });
 }
 
-final _sampleSales = <RptSale>[
-  RptSale(
-    invoice: '#INV-2041',
-    at: DateTime.now().subtract(const Duration(minutes: 40)),
-    customer: 'Walk-in Customer',
-    paymentMethod: 'Cash',
-    discount: 100,
-    tax: 260,
-    lines: const [
-      RptLine(
-          name: 'Tapal Danedar 900g',
-          sku: 'BEV-TAP-900',
-          category: 'Beverages',
-          qty: 2,
-          unitPrice: 1450,
-          unitCost: 1280),
-      RptLine(
-          name: 'Lays Classic Salted 60g',
-          sku: 'SNK-LAY-60',
-          category: 'Snacks',
-          qty: 4,
-          unitPrice: 100,
-          unitCost: 80),
-    ],
-  ),
-  RptSale(
-    invoice: '#INV-2040',
-    at: DateTime.now().subtract(const Duration(hours: 2)),
-    customer: 'Ayesha Traders',
-    paymentMethod: 'Card',
-    discount: 500,
-    tax: 980,
-    lines: const [
-      RptLine(
-          name: 'Dalda Cooking Oil 5L',
-          sku: 'GRO-DAL-5L',
-          category: 'Grocery',
-          qty: 5,
-          unitPrice: 2680,
-          unitCost: 2450),
-      RptLine(
-          name: 'Coca-Cola 1.5L',
-          sku: 'BEV-CC-1500',
-          category: 'Beverages',
-          qty: 12,
-          unitPrice: 190,
-          unitCost: 165),
-    ],
-  ),
-  RptSale(
-    invoice: '#INV-2039',
-    at: DateTime.now().subtract(const Duration(hours: 4)),
-    customer: 'Bilal Ahmed',
-    paymentMethod: 'Mobile Wallet',
-    lines: const [
-      RptLine(
-          name: 'USB-C Fast Charger 25W',
-          sku: 'ELC-CHG-25W',
-          category: 'Electronics',
-          qty: 2,
-          unitPrice: 1650,
-          unitCost: 1150),
-      RptLine(
-          name: 'Olpers Full Cream Milk 1L',
-          sku: 'DRY-OLP-1L',
-          category: 'Dairy',
-          qty: 6,
-          unitPrice: 295,
-          unitCost: 265),
-    ],
-  ),
-  RptSale(
-    invoice: '#INV-2036',
-    at: DateTime.now().subtract(const Duration(days: 1, hours: 3)),
-    customer: 'Ayesha Traders',
-    paymentMethod: 'Bank Transfer',
-    discount: 400,
-    lines: const [
-      RptLine(
-          name: 'Tapal Danedar 900g',
-          sku: 'BEV-TAP-900',
-          category: 'Beverages',
-          qty: 10,
-          unitPrice: 1450,
-          unitCost: 1280),
-    ],
-  ),
-  RptSale(
-    invoice: '#INV-2031',
-    at: DateTime.now().subtract(const Duration(days: 3)),
-    customer: 'Faisal Electronics',
-    paymentMethod: 'On Account',
-    lines: const [
-      RptLine(
-          name: 'USB-C Fast Charger 25W',
-          sku: 'ELC-CHG-25W',
-          category: 'Electronics',
-          qty: 8,
-          unitPrice: 1650,
-          unitCost: 1150),
-    ],
-  ),
-];
+final _sampleSales = <RptSale>[];
 
-final _sampleReturns = <RptReturn>[
-  RptReturn(
-    invoice: '#INV-2036',
-    at: DateTime.now().subtract(const Duration(days: 1)),
-    method: 'Cash',
-    reason: 'Damaged seal on 1 pack',
-    amount: 1450,
-  ),
-];
+final _sampleReturns = <RptReturn>[];
 
 // ── Reports Screen ────────────────────────────────────────────────────
 class ReportsScreen extends StatefulWidget {
@@ -240,7 +130,23 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Future<void> _loadReportData() async {
     final rows = await PosDataService.instance.loadSales();
-    if (!mounted || rows.isEmpty) return;
+    final retRows = await PosDataService.instance.loadReturns();
+    if (!mounted) return;
+    setState(() {
+      if (retRows.isNotEmpty) {
+        _sampleReturns
+          ..clear()
+          ..addAll(retRows.map((r) => RptReturn(
+                invoice: (r['invoiceNumber'] ?? r['id'] ?? '#RET').toString(),
+                at: DateTime.tryParse((r['createdAt'] ?? '').toString()) ??
+                    DateTime.now(),
+                method: (r['refundMethod'] ?? 'Cash').toString(),
+                reason: (r['reason'] ?? 'Customer return').toString(),
+                amount: double.tryParse('${r['totalRefund'] ?? 0}') ?? 0,
+              )));
+      }
+    });
+    if (rows.isEmpty) return;
     setState(() {
       _sampleSales
         ..clear()

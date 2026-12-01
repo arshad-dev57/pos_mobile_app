@@ -62,77 +62,7 @@ class ExpiryProduct {
 }
 
 // ── Sample data (mirrors desktop products) ───────────────────────────
-final _expiryProducts = <ExpiryProduct>[
-  ExpiryProduct(
-    id: 'p3',
-    name: 'Lays Classic Salted 60g',
-    sku: 'SNK-LAY-60',
-    batchNumber: 'BATCH-LAY-001',
-    currentStock: 8,
-    hasExpiry: true,
-    isExpiryManaged: true,
-    expiryDate: '2026-12-15',
-  ),
-  ExpiryProduct(
-    id: 'p5',
-    name: 'Olpers Full Cream Milk 1L',
-    sku: 'DRY-OLP-1L',
-    batchNumber: 'BATCH-OLP-042',
-    currentStock: 24,
-    hasExpiry: true,
-    isExpiryManaged: true,
-    expiryDate: '2026-12-05',
-  ),
-  ExpiryProduct(
-    id: 'p7',
-    name: 'Nestle Yogurt 400g',
-    sku: 'DRY-NYG-400',
-    batchNumber: 'BATCH-NYG-018',
-    currentStock: 12,
-    hasExpiry: true,
-    isExpiryManaged: true,
-    expiryDate: '2026-11-28',
-  ),
-  ExpiryProduct(
-    id: 'p8',
-    name: 'Dawn Bread Large',
-    sku: 'BAK-DWN-LG',
-    batchNumber: 'BATCH-DWN-099',
-    currentStock: 6,
-    hasExpiry: true,
-    isExpiryManaged: true,
-    expiryDate: '2026-11-25',
-  ),
-  ExpiryProduct(
-    id: 'p9',
-    name: 'Haleeb Cream 200ml',
-    sku: 'DRY-HLB-200',
-    batchNumber: '',
-    currentStock: 30,
-    hasExpiry: true,
-    expiryDate: '2027-03-20',
-  ),
-  ExpiryProduct(
-    id: 'p10',
-    name: 'Peek Freans Sooper Biscuit',
-    sku: 'SNK-PF-SPR',
-    batchNumber: 'BATCH-PF-205',
-    currentStock: 48,
-    hasExpiry: true,
-    isExpiryManaged: true,
-    expiryDate: '2027-01-10',
-  ),
-  ExpiryProduct(
-    id: 'p11',
-    name: 'Tarang Tea Whitener 200ml',
-    sku: 'BEV-TRG-200',
-    batchNumber: 'BATCH-TRG-077',
-    currentStock: 15,
-    hasExpiry: true,
-    isExpiryManaged: true,
-    expiryDate: '2026-12-22',
-  ),
-];
+final _expiryProducts = <ExpiryProduct>[];
 
 // ── Helpers ──────────────────────────────────────────────────────────
 const _nearDays = 30;

@@ -106,88 +106,9 @@ const _stockSuppliers = [
   'Lahore Dairy Farms',
 ];
 
-final _stockProducts = <StockProduct>[
-  StockProduct(
-    id: 'p1',
-    name: 'Tapal Danedar 900g',
-    sku: 'BEV-TAP-900',
-    barcode: '8961014210012',
-    currentStock: 42,
-    lastCost: 1280,
-  ),
-  StockProduct(
-    id: 'p2',
-    name: 'Coca-Cola 1.5L',
-    sku: 'BEV-CC-1500',
-    barcode: '5449000000439',
-    currentStock: 120,
-    lastCost: 165,
-  ),
-  StockProduct(
-    id: 'p3',
-    name: 'Lays Classic Salted 60g',
-    sku: 'SNK-LAY-60',
-    barcode: '8961003024115',
-    currentStock: 8,
-    lastCost: 80,
-    hasExpiry: true,
-  ),
-  StockProduct(
-    id: 'p4',
-    name: 'Dalda Cooking Oil 5L',
-    sku: 'GRO-DAL-5L',
-    barcode: '8961008200105',
-    currentStock: 18,
-    lastCost: 2450,
-  ),
-  StockProduct(
-    id: 'p5',
-    name: 'Olpers Full Cream Milk 1L',
-    sku: 'DRY-OLP-1L',
-    barcode: '8961003110016',
-    currentStock: 0,
-    lastCost: 265,
-    isBatchManaged: true,
-    hasExpiry: true,
-  ),
-  StockProduct(
-    id: 'p6',
-    name: 'USB-C Fast Charger 25W',
-    sku: 'ELC-CHG-25W',
-    barcode: '6921732880251',
-    currentStock: 14,
-    lastCost: 1150,
-  ),
-];
+final _stockProducts = <StockProduct>[];
 
-final _movements = <StockMovement>[
-  StockMovement(
-    date: DateTime.now().subtract(const Duration(hours: 2)),
-    productName: 'Tapal Danedar 900g',
-    sku: 'BEV-TAP-900',
-    reasonLabel: 'Purchase from Supplier (Pay Later)',
-    format: 'Box (2 × 12)',
-    qtyAdded: 24,
-    stockAfter: 42,
-    unitCost: 1280,
-    totalCost: 30720,
-    supplier: 'Metro Distribution',
-    reference: 'INV-1048',
-  ),
-  StockMovement(
-    date: DateTime.now().subtract(const Duration(days: 1)),
-    productName: 'Coca-Cola 1.5L',
-    sku: 'BEV-CC-1500',
-    reasonLabel: 'Opening Stock',
-    format: 'Bulk',
-    qtyAdded: 60,
-    stockAfter: 120,
-    unitCost: 165,
-    totalCost: 9900,
-    supplier: 'Metro Distribution',
-    reference: 'OPN-001',
-  ),
-];
+final _movements = <StockMovement>[];
 
 // ── Stock Screen ──────────────────────────────────────────────────────
 class StockScreen extends StatefulWidget {
@@ -224,24 +145,45 @@ class _StockScreenState extends State<StockScreen> {
 
   Future<void> _loadStockProducts() async {
     final rows = await PosDataService.instance.loadProducts();
-    if (!mounted || rows.isEmpty) return;
+    final movRows = await PosDataService.instance.loadStockMovements();
+    if (!mounted) return;
     setState(() {
-      _stockProducts
-        ..clear()
-        ..addAll(rows.map((p) => StockProduct(
-              id: (p['id'] ?? p['_id'] ?? '').toString(),
-              name: (p['name'] ?? 'Product').toString(),
-              sku: (p['sku'] ?? '').toString(),
-              barcode: (p['barcode'] ?? '').toString(),
-              unit: (p['unit'] ?? p['stockUnit'] ?? 'Pcs').toString(),
-              currentStock:
-                  double.tryParse('${p['stockQuantity'] ?? p['quantity'] ?? 0}') ??
-                      0,
-              lastCost:
-                  double.tryParse('${p['costPrice'] ?? p['cost'] ?? 0}') ?? 0,
-              isBatchManaged: p['isBatchManaged'] == true,
-              hasExpiry: p['hasExpiry'] == true,
-            )));
+      if (rows.isNotEmpty) {
+        _stockProducts
+          ..clear()
+          ..addAll(rows.map((p) => StockProduct(
+                id: (p['id'] ?? p['_id'] ?? '').toString(),
+                name: (p['name'] ?? 'Product').toString(),
+                sku: (p['sku'] ?? '').toString(),
+                barcode: (p['barcode'] ?? '').toString(),
+                unit: (p['unit'] ?? p['stockUnit'] ?? 'Pcs').toString(),
+                currentStock: double.tryParse(
+                        '${p['stockQuantity'] ?? p['quantity'] ?? 0}') ??
+                    0,
+                lastCost:
+                    double.tryParse('${p['costPrice'] ?? p['cost'] ?? 0}') ?? 0,
+                isBatchManaged: p['isBatchManaged'] == true,
+                hasExpiry: p['hasExpiry'] == true,
+              )));
+      }
+      if (movRows.isNotEmpty) {
+        _movements
+          ..clear()
+          ..addAll(movRows.map((m) => StockMovement(
+                date: DateTime.tryParse((m['createdAt'] ?? '').toString()) ??
+                    DateTime.now(),
+                productName: (m['productName'] ?? 'Product').toString(),
+                sku: (m['sku'] ?? '').toString(),
+                reasonLabel: (m['reasonLabel'] ?? 'Stock In').toString(),
+                format: (m['format'] ?? 'Bulk').toString(),
+                qtyAdded: double.tryParse('${m['quantity'] ?? 0}') ?? 0,
+                stockAfter: double.tryParse('${m['stockAfter'] ?? 0}') ?? 0,
+                unitCost: double.tryParse('${m['unitCost'] ?? 0}') ?? 0,
+                totalCost: double.tryParse('${m['totalCost'] ?? 0}') ?? 0,
+                supplier: (m['supplier'] ?? '').toString(),
+                reference: (m['reference'] ?? '').toString(),
+              )));
+      }
     });
   }
 
@@ -638,8 +580,33 @@ class _StockScreenState extends State<StockScreen> {
         ? 'Bulk'
         : 'Box (${_boxCountCtrl.text.trim()} × ${_pcsPerBoxCtrl.text.trim()})';
 
+    final refText = _refCtrl.text.trim();
+    final notesText = _notesCtrl.text.trim();
+    final batchText = _batchCtrl.text.trim();
+    final expiryText = _expiryCtrl.text.trim();
+    final reasonLabel = _stockReasons[_reason] ?? 'Stock In';
+    final stockAfter = prod.currentStock + qty;
+
+    PosDataService.instance.submitStockIn({
+      'productId': prod.id,
+      'productName': prod.name,
+      'sku': prod.sku,
+      'quantity': qty,
+      'unitCost': cost,
+      'totalCost': qty * cost,
+      'stockAfter': stockAfter,
+      'reason': _reason,
+      'reasonLabel': reasonLabel,
+      'format': formatLabel,
+      'supplier': _supplier,
+      'reference': refText,
+      'notes': notesText,
+      'batchNumber': batchText,
+      'expiryDate': expiryText,
+    });
+
     setState(() {
-      prod.currentStock += qty;
+      prod.currentStock = stockAfter;
       if (cost > 0) prod.lastCost = cost;
       _movements.insert(
         0,
@@ -647,14 +614,14 @@ class _StockScreenState extends State<StockScreen> {
           date: DateTime.now(),
           productName: prod.name,
           sku: prod.sku,
-          reasonLabel: _stockReasons[_reason] ?? 'Stock In',
+          reasonLabel: reasonLabel,
           format: formatLabel,
           qtyAdded: qty,
           stockAfter: prod.currentStock,
           unitCost: cost,
           totalCost: qty * cost,
           supplier: _supplier,
-          reference: _refCtrl.text.trim(),
+          reference: refText,
         ),
       );
       _qtyCtrl.clear();

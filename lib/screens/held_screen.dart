@@ -83,52 +83,11 @@ class HeldSale {
   int get qtyCount => items.fold(0, (s, i) => s + i.qty.round());
 }
 
-/// In-memory held queue shared with the Sell screen (wire local DB later).
+/// In-memory held queue shared with the Sell screen (backed by LocalDb).
 class HeldStore {
   HeldStore._();
 
-  static final List<HeldSale> sales = [
-    HeldSale(
-      id: 'h1',
-      label: '#HLD-2038',
-      customerName: 'Walk-in Customer',
-      createdAt: DateTime.now().subtract(const Duration(hours: 1, minutes: 25)),
-      items: const [
-        HeldItem(
-          name: 'Coca Cola 1.5L',
-          sku: 'BEV-001',
-          qty: 2,
-          unitPrice: 180,
-        ),
-        HeldItem(
-          name: 'Lays Classic 50g',
-          sku: 'SNK-001',
-          qty: 1,
-          unitPrice: 60,
-        ),
-      ],
-    ),
-    HeldSale(
-      id: 'h2',
-      label: '#HLD-2035',
-      customerName: 'Bilal Ahmed',
-      createdAt: DateTime.now().subtract(const Duration(hours: 3, minutes: 10)),
-      items: const [
-        HeldItem(
-          name: 'Tapal Tea 900g',
-          sku: 'BEV-101',
-          qty: 1,
-          unitPrice: 950,
-        ),
-        HeldItem(
-          name: 'Olpers Milk 1L',
-          sku: 'DRY-001',
-          qty: 2,
-          unitPrice: 290,
-        ),
-      ],
-    ),
-  ];
+  static final List<HeldSale> sales = [];
 
   /// Set by the Held screen on Recall; the Sell screen loads it into the cart.
   static List<HeldItem>? pendingRecall;
@@ -163,7 +122,7 @@ class _HeldScreenState extends State<HeldScreen> {
 
   Future<void> _loadHeld() async {
     final rows = await PosDataService.instance.loadHeldSales();
-    if (!mounted || rows.isEmpty) return;
+    if (!mounted) return;
     setState(() {
       HeldStore.sales
         ..clear()
@@ -275,6 +234,7 @@ class _HeldScreenState extends State<HeldScreen> {
                       onPressed: () {
                         Navigator.pop(ctx);
                         setState(() => HeldStore.sales.remove(sale));
+                        PosDataService.instance.deleteHeldSale(sale.id);
                         HeldStore.pendingRecall = sale.items;
                         _toast('Held sale recalled — cart load ho gayi');
                         widget.onRecall?.call();
@@ -323,6 +283,7 @@ class _HeldScreenState extends State<HeldScreen> {
             onPressed: () {
               Navigator.pop(ctx);
               setState(() => HeldStore.sales.remove(sale));
+              PosDataService.instance.deleteHeldSale(sale.id);
               _toast('Held sale deleted');
             },
             child: const Text(

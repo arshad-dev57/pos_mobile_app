@@ -47,102 +47,7 @@ class PosCategoryNode {
   }) : subCategories = subCategories ?? [];
 }
 
-final _categories = <PosCategoryNode>[
-  PosCategoryNode(
-    id: 'bev',
-    name: 'Beverages',
-    code: 'BEV',
-    description: 'Soft drinks, water, tea and coffee',
-    subCategories: [
-      PosSubCategory(
-        id: 'bev-hot',
-        name: 'Hot Drinks',
-        code: 'BEV-HOT',
-        description: 'Tea, coffee and hot chocolate',
-      ),
-      PosSubCategory(
-        id: 'bev-cold',
-        name: 'Cold Drinks',
-        code: 'BEV-COLD',
-        description: 'Soft drinks, juices and water',
-      ),
-    ],
-  ),
-  PosCategoryNode(
-    id: 'snk',
-    name: 'Snacks',
-    code: 'SNK',
-    description: 'Chips, biscuits and confectionery',
-    subCategories: [
-      PosSubCategory(
-        id: 'snk-chips',
-        name: 'Chips & Crisps',
-        code: 'SNK-CHIP',
-        description: 'Packaged potato and corn chips',
-      ),
-      PosSubCategory(
-        id: 'snk-bisc',
-        name: 'Biscuits & Cookies',
-        code: 'SNK-BISC',
-        description: 'Sweet and savoury biscuits',
-      ),
-    ],
-  ),
-  PosCategoryNode(
-    id: 'gro',
-    name: 'Grocery',
-    code: 'GRO',
-    description: 'Everyday pantry staples',
-    subCategories: [
-      PosSubCategory(
-        id: 'gro-sugar',
-        name: 'Sugar & Salt',
-        code: 'GRO-SUG',
-        description: 'Sugar, salt and sweeteners',
-      ),
-      PosSubCategory(
-        id: 'gro-oil',
-        name: 'Cooking Oil & Ghee',
-        code: 'GRO-OIL',
-        description: 'Edible oils and clarified butter',
-      ),
-    ],
-  ),
-  PosCategoryNode(
-    id: 'dairy',
-    name: 'Dairy',
-    code: 'DRY',
-    description: 'Milk, eggs and dairy products',
-    subCategories: [
-      PosSubCategory(
-        id: 'dairy-milk',
-        name: 'Milk',
-        code: 'DRY-MILK',
-        description: 'Fresh and packaged milk',
-      ),
-      PosSubCategory(
-        id: 'dairy-eggs',
-        name: 'Eggs',
-        code: 'DRY-EGG',
-        description: 'Farm eggs by tray or dozen',
-      ),
-    ],
-  ),
-  PosCategoryNode(
-    id: 'pers',
-    name: 'Personal Care',
-    code: 'PER',
-    description: 'Soaps, shampoos and personal hygiene',
-    subCategories: [],
-  ),
-  PosCategoryNode(
-    id: 'elec',
-    name: 'Electronics',
-    code: 'ELC',
-    description: 'Accessories and small electronics',
-    subCategories: [],
-  ),
-];
+final _categories = <PosCategoryNode>[];
 
 class CategoriesScreen extends StatefulWidget {
   final bool embedded;
@@ -789,6 +694,12 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                   target.code = values.code;
                                   target.description = values.desc;
                                   target.imageUrl = values.image;
+                                  PosDataService.instance.saveCategory({
+                                    'id': target.id,
+                                    'name': target.name,
+                                    'code': target.code,
+                                    'description': target.description,
+                                  });
                                 } else {
                                   final targetParent = _categories.firstWhere(
                                     (c) => c.id == parentId,
@@ -815,6 +726,12 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                   target.code = values.code;
                                   target.description = values.desc;
                                   target.imageUrl = values.image;
+                                  PosDataService.instance.saveCategory({
+                                    'id': target.id,
+                                    'name': target.name,
+                                    'code': target.code,
+                                    'description': target.description,
+                                  });
                                 }
                               });
                               Navigator.pop(ctx);
@@ -900,6 +817,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
             onPressed: () {
               Navigator.pop(ctx);
               setState(() => _categories.remove(c));
+              PosDataService.instance.deleteCategory(c.id);
               _toast('Category deleted');
             },
             child: const Text('Delete', style: TextStyle(color: CatColors.red)),

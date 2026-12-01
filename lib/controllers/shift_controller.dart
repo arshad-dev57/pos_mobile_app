@@ -43,7 +43,6 @@ class TerminalItem {
   }
 }
 
-/// Terminal selection & shift opening/resuming controller.
 /// Mirrors `accounting-desktop/src/renderer/shift.js` and `main.cjs` shift handlers.
 class ShiftController extends ChangeNotifier {
   final AuthController _auth = AuthController.instance;

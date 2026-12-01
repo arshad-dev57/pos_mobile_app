@@ -239,6 +239,68 @@ class MasterSqliteDb {
     return rows.map(_decodeRow).toList();
   }
 
+  Future<void> adjustProductStock(String productId, double delta) async {
+    if (!isOpen || productId.trim().isEmpty || delta == 0) return;
+    await _db!.rawUpdate(
+      'UPDATE products SET stock_quantity = MAX(0, stock_quantity + ?), updated_at = ? WHERE id = ?',
+      [delta, DateTime.now().toIso8601String(), productId.trim()],
+    );
+  }
+
+  Future<void> markProductDeleted(String productId) async {
+    if (!isOpen || productId.trim().isEmpty) return;
+    await _db!.update(
+      'products',
+      {
+        'is_deleted': 1,
+        'sync_status': 'PENDING',
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [productId.trim()],
+    );
+  }
+
+  Future<void> markCategoryDeleted(String categoryId) async {
+    if (!isOpen || categoryId.trim().isEmpty) return;
+    await _db!.update(
+      'categories',
+      {
+        'is_deleted': 1,
+        'sync_status': 'PENDING',
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [categoryId.trim()],
+    );
+  }
+
+  Future<void> upsertSubcategories(List<Map<String, dynamic>> items) async {
+    if (!isOpen || items.isEmpty) return;
+    final now = DateTime.now().toIso8601String();
+    final batch = _db!.batch();
+    for (final s in items) {
+      final id = (s['id'] ?? s['_id'] ?? '').toString().trim();
+      final catId = (s['categoryId'] ?? '').toString().trim();
+      if (id.isEmpty || catId.isEmpty) continue;
+      batch.insert(
+        'subcategories',
+        {
+          'id': id,
+          'category_id': catId,
+          'name': (s['name'] ?? '').toString(),
+          'is_active': s['isActive'] == false ? 0 : 1,
+          'is_deleted': s['isDeleted'] == true ? 1 : 0,
+          'updated_at': (s['updatedAt'] ?? now).toString(),
+          'sync_status': (s['syncStatus'] ?? 'SYNCED').toString(),
+          'last_synced_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
   Map<String, dynamic> _decodeRow(Map<String, Object?> row) {
     final raw = row['raw_json']?.toString();
     if (raw != null && raw.isNotEmpty) {

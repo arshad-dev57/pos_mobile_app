@@ -83,81 +83,7 @@ class _ReturnHistory {
   });
 }
 
-final _demoSales = <_SaleRecord>[
-  _SaleRecord(
-    id: 's1',
-    invoice: 'POS-L-2041',
-    customerName: 'Walk-in Customer',
-    date: DateTime.now().subtract(const Duration(hours: 2)),
-    paymentMethod: 'Cash',
-    items: const [
-      _SaleItem(
-          productId: 'p1',
-          name: 'Coca Cola 1.5L',
-          sku: 'BEV-001',
-          soldQty: 2,
-          unitPrice: 180),
-      _SaleItem(
-          productId: 'p6',
-          name: 'Lays Classic 50g',
-          sku: 'SNK-001',
-          soldQty: 3,
-          unitPrice: 60),
-      _SaleItem(
-          productId: 'p9',
-          name: 'Olpers Milk 1L',
-          sku: 'DRY-001',
-          soldQty: 1,
-          unitPrice: 290),
-    ],
-  ),
-  _SaleRecord(
-    id: 's2',
-    invoice: 'POS-L-2040',
-    customerName: 'Ayesha Traders',
-    customerId: 'c1',
-    date: DateTime.now().subtract(const Duration(hours: 4)),
-    paymentMethod: 'Card',
-    loyaltyEarned: 18,
-    items: const [
-      _SaleItem(
-          productId: 'p11',
-          name: 'Surf Excel 1kg',
-          sku: 'PER-001',
-          soldQty: 2,
-          alreadyReturned: 1,
-          unitPrice: 680),
-      _SaleItem(
-          productId: 'p13',
-          name: 'USB Cable Type-C',
-          sku: 'ELC-001',
-          soldQty: 1,
-          unitPrice: 450),
-    ],
-  ),
-  _SaleRecord(
-    id: 's3',
-    invoice: 'POS-L-2039',
-    customerName: 'Bilal Ahmed',
-    customerId: 'c2',
-    date: DateTime.now().subtract(const Duration(days: 1)),
-    paymentMethod: 'Cash',
-    items: const [
-      _SaleItem(
-          productId: 'p4',
-          name: 'Tapal Tea 900g',
-          sku: 'BEV-101',
-          soldQty: 1,
-          unitPrice: 950),
-      _SaleItem(
-          productId: 'p15',
-          name: 'Sugar 1kg',
-          sku: 'GRO-001',
-          soldQty: 5,
-          unitPrice: 210),
-    ],
-  ),
-];
+final _demoSales = <_SaleRecord>[];
 
 // ── Screen ────────────────────────────────────────────────────────────
 class ReturnsScreen extends StatefulWidget {
@@ -170,24 +96,7 @@ class ReturnsScreen extends StatefulWidget {
 
 class _ReturnsScreenState extends State<ReturnsScreen> {
   final _searchCtrl = TextEditingController();
-  final List<_ReturnHistory> _history = [
-    _ReturnHistory(
-      id: 'RET-1001',
-      originalInvoice: 'POS-L-2035',
-      date: DateTime.now().subtract(const Duration(days: 1, hours: 3)),
-      itemsLabel: 'Dairy Milk 38g (1), Kurkure Masala (2)',
-      amount: 220,
-      method: 'Cash',
-    ),
-    _ReturnHistory(
-      id: 'RET-1002',
-      originalInvoice: 'POS-L-2030',
-      date: DateTime.now().subtract(const Duration(days: 2)),
-      itemsLabel: 'Surf Excel 1kg (1)',
-      amount: 680,
-      method: 'Card',
-    ),
-  ];
+  final List<_ReturnHistory> _history = [];
 
   _SaleRecord? _sale;
   String? _source;
@@ -207,6 +116,38 @@ class _ReturnsScreenState extends State<ReturnsScreen> {
     'Overcharged',
     'Other',
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReturnsHistory();
+  }
+
+  Future<void> _loadReturnsHistory() async {
+    final rows = await PosDataService.instance.loadReturns();
+    if (!mounted || rows.isEmpty) return;
+    setState(() {
+      _history
+        ..clear()
+        ..addAll(rows.map((r) {
+          final rawItems = r['items'] is List ? r['items'] as List : const [];
+          final label = rawItems
+              .whereType<Map>()
+              .map((i) => '${i['name'] ?? 'Item'} (${i['quantity'] ?? 1})')
+              .join(', ');
+          return _ReturnHistory(
+            id: (r['id'] ?? '#RET').toString(),
+            originalInvoice:
+                (r['invoiceNumber'] ?? r['saleId'] ?? '').toString(),
+            date: DateTime.tryParse((r['createdAt'] ?? '').toString()) ??
+                DateTime.now(),
+            itemsLabel: label.isNotEmpty ? label : 'Returned items',
+            amount: double.tryParse('${r['totalRefund'] ?? 0}') ?? 0,
+            method: (r['refundMethod'] ?? 'Cash').toString(),
+          );
+        }));
+    });
+  }
 
   @override
   void dispose() {

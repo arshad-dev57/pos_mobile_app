@@ -53,86 +53,7 @@ class PosSupplier {
   });
 }
 
-final _suppliers = <PosSupplier>[
-  PosSupplier(
-    id: 's1',
-    name: 'ABC Textiles',
-    companyName: 'ABC Textiles (Pvt) Ltd',
-    code: 'SUP-001',
-    contactPerson: 'Usman Ali',
-    department: 'Sales',
-    phone: '0300 4455667',
-    email: 'usman@abctextiles.pk',
-    address: 'Plot 14, Ferozepur Road',
-    city: 'Lahore',
-    country: 'Pakistan',
-    industry: 'Textile',
-    businessType: 'Private Limited',
-    paymentTerms: 'Net 30',
-  ),
-  PosSupplier(
-    id: 's2',
-    name: 'Metro Distribution',
-    companyName: 'Metro Distribution Co.',
-    code: 'SUP-002',
-    contactPerson: 'Hina Shah',
-    department: 'Procurement',
-    phone: '0321 8899001',
-    email: 'hina@metrodist.com',
-    address: '45-B, Main Boulevard',
-    city: 'Karachi',
-    country: 'Pakistan',
-    industry: 'FMCG Distribution',
-    businessType: 'Sole Proprietorship',
-    paymentTerms: 'Net 15',
-  ),
-  PosSupplier(
-    id: 's3',
-    name: 'TechSource',
-    companyName: 'TechSource Solutions',
-    code: 'SUP-003',
-    contactPerson: 'Kamran Riaz',
-    phone: '0345 2233445',
-    email: 'kamran@techsource.pk',
-    city: 'Islamabad',
-    country: 'Pakistan',
-    industry: 'Electronics',
-    businessType: 'Partnership',
-    paymentTerms: 'Advance',
-    syncStatus: 'PENDING',
-  ),
-  PosSupplier(
-    id: 's4',
-    name: 'Fresh Foods Ltd',
-    companyName: 'Fresh Foods Limited',
-    code: 'SUP-004',
-    contactPerson: 'Nadia Khan',
-    department: 'Exports',
-    phone: '0312 7778899',
-    email: 'sales@freshfoods.pk',
-    address: 'Street 8, Export Zone',
-    city: 'Faisalabad',
-    country: 'Pakistan',
-    industry: 'Food & Beverage',
-    businessType: 'Public Limited',
-    paymentTerms: 'Net 45',
-  ),
-  PosSupplier(
-    id: 's5',
-    name: 'Old Town Packaging',
-    companyName: 'Old Town Packaging',
-    code: 'SUP-005',
-    phone: '0333 1010101',
-    email: 'info@oldtownpack.pk',
-    city: 'Multan',
-    country: 'Pakistan',
-    industry: 'Packaging',
-    businessType: 'Sole Proprietorship',
-    paymentTerms: 'Cash',
-    status: 'inactive',
-    syncStatus: 'LOCAL',
-  ),
-];
+final _suppliers = <PosSupplier>[];
 
 // ── Suppliers Screen ──────────────────────────────────────────────────
 class SuppliersScreen extends StatefulWidget {
@@ -992,6 +913,23 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                                     .text
                                     .trim();
                                 if (!isEdit) _suppliers.insert(0, target);
+                                PosDataService.instance.saveSupplier({
+                                  'id': target.id,
+                                  'name': target.name,
+                                  'companyName': target.companyName,
+                                  'code': target.code,
+                                  'status': target.status,
+                                  'contactPerson': target.contactPerson,
+                                  'department': target.department,
+                                  'phone': target.phone,
+                                  'email': target.email,
+                                  'address': target.address,
+                                  'city': target.city,
+                                  'country': target.country,
+                                  'industry': target.industry,
+                                  'businessType': target.businessType,
+                                  'paymentTerms': target.paymentTerms,
+                                }, isEdit: isEdit);
                               });
                               Navigator.pop(ctx);
                               _toast(
@@ -1130,6 +1068,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             onPressed: () {
               Navigator.pop(ctx);
               setState(() => _suppliers.remove(s));
+              PosDataService.instance.deleteSupplier(s.id);
               _toast('Supplier deleted locally — will sync on Push');
             },
             child: const Text(

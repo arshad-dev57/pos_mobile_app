@@ -103,88 +103,13 @@ class AccClosingSnapshot {
   });
 }
 
-final _accEntries = <AccEntry>[
-  AccEntry(
-    date: DateTime.now().subtract(const Duration(minutes: 35)),
-    voucher: 'INV-2041',
-    particular: 'POS Sale — Walk-in Customer',
-    type: 'sale',
-    account: 'Cash',
-    method: 'Cash',
-    debit: 4250,
-  ),
-  AccEntry(
-    date: DateTime.now().subtract(const Duration(hours: 2)),
-    voucher: 'INV-2040',
-    particular: 'POS Sale — Ayesha Traders',
-    type: 'sale',
-    account: 'Bank',
-    method: 'Card',
-    debit: 18900,
-    party: 'Ayesha Traders',
-  ),
-  AccEntry(
-    date: DateTime.now().subtract(const Duration(hours: 3)),
-    voucher: 'EXP-104',
-    particular: 'Electricity Bill — Store Counter',
-    type: 'expense',
-    account: 'Cash',
-    method: 'Cash',
-    credit: 6400,
-    party: 'Utilities',
-  ),
-  AccEntry(
-    date: DateTime.now().subtract(const Duration(hours: 5)),
-    voucher: 'CB-019',
-    particular: 'Cash deposit to bank',
-    type: 'cash_bank',
-    account: 'Bank',
-    method: 'Bank',
-    debit: 25000,
-  ),
-  AccEntry(
-    date: DateTime.now().subtract(const Duration(days: 1)),
-    voucher: 'SUP-082',
-    particular: 'Payment to Metro Distribution',
-    type: 'supplier_payment',
-    account: 'Bank',
-    method: 'Bank',
-    credit: 32000,
-    party: 'Metro Distribution',
-  ),
-  AccEntry(
-    date: DateTime.now().subtract(const Duration(days: 2)),
-    voucher: 'RCV-041',
-    particular: 'Payment received from Ayesha Traders',
-    type: 'customer_payment',
-    account: 'Cash',
-    method: 'Cash',
-    debit: 15000,
-    party: 'Ayesha Traders',
-  ),
-];
+final _accEntries = <AccEntry>[];
 
-final _accReceivables = <({String name, String phone, double balance})>[
-  (name: 'Ayesha Traders', phone: '0300 1234567', balance: 18900),
-  (name: 'Hassan Store', phone: '0311 5558899', balance: 12400),
-  (name: 'Faisal Electronics', phone: '0345 4441122', balance: 7500),
-];
+final _accReceivables = <({String name, String phone, double balance})>[];
 
-final _accPayables = <({String name, double balance})>[
-  (name: 'Metro Distribution', balance: 28500),
-  (name: 'ABC Textiles', balance: 14200),
-  (name: 'TechSource', balance: 9800),
-];
+final _accPayables = <({String name, double balance})>[];
 
-final _closingHistory = <AccClosingSnapshot>[
-  AccClosingSnapshot(
-    date: DateTime.now().subtract(const Duration(days: 1)),
-    expectedCash: 48200,
-    actualCash: 48000,
-    variance: -200,
-    notes: 'Minor change rounding',
-  ),
-];
+final _closingHistory = <AccClosingSnapshot>[];
 
 // ── Accounts Module Screen (Separate module with its own Sidebar) ─────
 class AccountsModuleScreen extends StatefulWidget {

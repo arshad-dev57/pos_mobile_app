@@ -75,13 +75,7 @@ class Txn {
   );
 }
 
-const _txns = [
-  Txn('#INV-2041', 'Walk-in Customer', 'Cash', '10:42 AM', 4250, 'Paid'),
-  Txn('#INV-2040', 'Ayesha Traders', 'Card', '10:18 AM', 18900, 'Paid'),
-  Txn('#INV-2039', 'Bilal Ahmed', 'Easypaisa', '09:55 AM', 2780, 'Paid'),
-  Txn('#INV-2038', 'Walk-in Customer', 'Cash', '09:31 AM', 960, 'Hold'),
-  Txn('#INV-2037', 'Hassan Store', 'Card', '09:12 AM', 12400, 'Refund'),
-];
+const _txns = <Txn>[];
 
 // ======================= Page =======================
 class PosHomePage extends StatefulWidget {

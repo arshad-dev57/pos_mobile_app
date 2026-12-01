@@ -167,6 +167,45 @@ class LocalDb {
   Future<void> saveSuppliersCache(List<Map<String, dynamic>> rows) =>
       writeJson('cache_suppliers.json', rows);
 
+  Future<List<Map<String, dynamic>>> getStockMovements() =>
+      _readMapList('cache_stock_movements.json');
+  Future<void> saveStockMovements(List<Map<String, dynamic>> rows) =>
+      writeJson('cache_stock_movements.json', rows);
+  Future<void> addStockActionToQueue(Map<String, dynamic> action) async {
+    final queue = await _readMapList('queue_stock.json');
+    queue.add({
+      ...action,
+      'queuedAt': DateTime.now().toIso8601String(),
+    });
+    await writeJson('queue_stock.json', queue);
+  }
+
+  Future<List<Map<String, dynamic>>> getSupplierQueue() =>
+      _readMapList('queue_suppliers.json');
+  Future<void> saveSupplierQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_suppliers.json', rows);
+  Future<void> addSupplierActionToQueue(Map<String, dynamic> action) async {
+    final queue = await getSupplierQueue();
+    queue.add({
+      ...action,
+      'queuedAt': DateTime.now().toIso8601String(),
+    });
+    await saveSupplierQueue(queue);
+  }
+
+  Future<List<Map<String, dynamic>>> getCustomerQueue() =>
+      _readMapList('queue_customers.json');
+  Future<void> saveCustomerQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_customers.json', rows);
+  Future<void> addCustomerActionToQueue(Map<String, dynamic> action) async {
+    final queue = await getCustomerQueue();
+    queue.add({
+      ...action,
+      'queuedAt': DateTime.now().toIso8601String(),
+    });
+    await saveCustomerQueue(queue);
+  }
+
   Future<List<Map<String, dynamic>>> getSalesQueue() =>
       _readMapList('queue_sales.json');
   Future<void> saveSalesQueue(List<Map<String, dynamic>> rows) =>

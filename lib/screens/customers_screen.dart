@@ -191,152 +191,7 @@ class PosCustomer {
   double get avgTicket => visits > 0 ? totalSpent / visits : 0;
 }
 
-final _customers = <PosCustomer>[
-  PosCustomer(
-    id: 'c1',
-    name: 'Ayesha Traders',
-    phone: '0300 1234567',
-    companyName: 'Ayesha Traders (Pvt) Ltd',
-    taxId: 'NTN-4829103',
-    creditLimit: 50000,
-    creditPolicy: 'WARN',
-    points: 640,
-    accountBalance: 18900,
-    totalSpent: 128400,
-    visits: 23,
-    lastVisit: DateTime.now().subtract(const Duration(hours: 3)),
-    activity: [
-      CustLedger(
-        date: DateTime.now().subtract(const Duration(hours: 3)),
-        label: 'Sale on account',
-        reference: '#INV-2040',
-        kind: 'ACCOUNT',
-        amount: 18900,
-      ),
-      CustLedger(
-        date: DateTime.now().subtract(const Duration(days: 2)),
-        label: 'Payment received',
-        reference: 'PAY-1042',
-        kind: 'ACCOUNT',
-        amount: -25000,
-      ),
-      CustLedger(
-        date: DateTime.now().subtract(const Duration(days: 4)),
-        label: 'Points earned',
-        reference: '#INV-2031',
-        kind: 'POINTS',
-        points: 128,
-      ),
-    ],
-    purchases: [
-      CustPurchase(
-        date: DateTime.now().subtract(const Duration(hours: 3)),
-        invoice: '#INV-2040',
-        methods: 'Card',
-        itemsCount: 14,
-        total: 18900,
-        loyaltyEarned: 189,
-      ),
-      CustPurchase(
-        date: DateTime.now().subtract(const Duration(days: 2)),
-        invoice: '#INV-2036',
-        methods: 'Cash',
-        itemsCount: 8,
-        total: 25600,
-        loyaltyEarned: 256,
-      ),
-    ],
-    returns: [
-      CustReturnRow(
-        date: DateTime.now().subtract(const Duration(days: 1)),
-        invoice: '#INV-2036',
-        refundMethod: 'Cash',
-        amount: 1200,
-      ),
-    ],
-  ),
-  PosCustomer(
-    id: 'c2',
-    name: 'Bilal Ahmed',
-    phone: '0321 9876543',
-    email: 'bilal.ahmed@gmail.com',
-    points: 420,
-    storeCredit: 1500,
-    totalSpent: 56200,
-    visits: 14,
-    lastVisit: DateTime.now().subtract(const Duration(hours: 6)),
-    activity: [
-      CustLedger(
-        date: DateTime.now().subtract(const Duration(days: 3)),
-        label: 'Store credit issued',
-        reference: 'Goodwill for late delivery',
-        kind: 'CREDIT',
-        amount: 1500,
-      ),
-      CustLedger(
-        date: DateTime.now().subtract(const Duration(days: 5)),
-        label: 'Points earned',
-        reference: '#INV-2029',
-        kind: 'POINTS',
-        points: 56,
-      ),
-    ],
-    purchases: [
-      CustPurchase(
-        date: DateTime.now().subtract(const Duration(hours: 6)),
-        invoice: '#INV-2039',
-        methods: 'Easypaisa',
-        itemsCount: 3,
-        total: 2780,
-        loyaltyEarned: 27,
-      ),
-    ],
-  ),
-  PosCustomer(
-    id: 'c3',
-    name: 'Hassan Store',
-    phone: '0311 5558899',
-    companyName: 'Hassan General Store',
-    creditLimit: 20000,
-    creditPolicy: 'BLOCK',
-    accountBalance: 12400,
-    totalSpent: 98400,
-    visits: 31,
-    lastVisit: DateTime.now().subtract(const Duration(days: 1)),
-    activity: [
-      CustLedger(
-        date: DateTime.now().subtract(const Duration(days: 1)),
-        label: 'Sale on account',
-        reference: '#INV-2037',
-        kind: 'ACCOUNT',
-        amount: 12400,
-      ),
-    ],
-  ),
-  PosCustomer(
-    id: 'c4',
-    name: 'Faisal Electronics',
-    phone: '0345 4441122',
-    companyName: 'Faisal Electronics',
-    taxId: 'NTN-7710245',
-    creditLimit: 75000,
-    storeCredit: 2200,
-    points: 890,
-    totalSpent: 214600,
-    visits: 19,
-    lastVisit: DateTime.now().subtract(const Duration(days: 3)),
-  ),
-  PosCustomer(
-    id: 'c5',
-    name: 'Sarah Khan',
-    phone: '0333 2124546',
-    email: 'sarah.khan@outlook.com',
-    points: 60,
-    totalSpent: 9200,
-    visits: 4,
-    lastVisit: DateTime.now().subtract(const Duration(days: 6)),
-  ),
-];
+final _customers = <PosCustomer>[];
 
 // ── Customers Screen ──────────────────────────────────────────────────
 class CustomersScreen extends StatefulWidget {
@@ -1578,6 +1433,17 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                     ),
                                   );
                                   _selected = _customers.first;
+                                });
+                                PosDataService.instance.createCustomer({
+                                  'id': id,
+                                  'name': name,
+                                  'phone': phoneCtrl.text.trim(),
+                                  'email': emailCtrl.text.trim(),
+                                  'companyName': companyCtrl.text.trim(),
+                                  'taxId': taxCtrl.text.trim(),
+                                  'notes': notesCtrl.text.trim(),
+                                  'creditLimit': limit,
+                                  'creditPolicy': policy,
                                 });
                               } else {
                                 final target = c;
