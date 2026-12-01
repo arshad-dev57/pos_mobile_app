@@ -1,0 +1,234 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+/// Company-scoped offline JSON cache & queue database.
+/// Mirrors `accounting-desktop/src/local-db.cjs`.
+class LocalDb {
+  LocalDb._();
+  static final LocalDb instance = LocalDb._();
+
+  String _basePath = '';
+  String _dbPath = '';
+  String _activeCompanyId = '';
+
+  String get activeCompanyId => _activeCompanyId;
+
+  String _sanitizeCompanyId(String companyId) {
+    final trimmed = companyId.trim();
+    if (trimmed.isEmpty) return 'unknown';
+    return trimmed.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+  }
+
+  String _companyDir(String companyId) =>
+      p.join(_basePath, 'companies', _sanitizeCompanyId(companyId));
+
+  Future<void> initialize() async {
+    if (_basePath.isNotEmpty) return;
+    final docDir = await getApplicationDocumentsDirectory();
+    _basePath = p.join(docDir.path, 'bisonstechs_pos');
+    _dbPath = _basePath;
+    final dir = Directory(_basePath);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+  }
+
+  Future<bool> setCompanyScope(String companyId) async {
+    await initialize();
+    final next = companyId.trim();
+    if (next.isEmpty) return false;
+    final targetDir = _companyDir(next);
+    if (_activeCompanyId == next && _dbPath == targetDir) return true;
+
+    _activeCompanyId = next;
+    _dbPath = targetDir;
+    final dir = Directory(_dbPath);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    debugPrint('[LocalDb] company scope -> $next');
+    return true;
+  }
+
+  Future<T> readJson<T>(String filename, T defaultValue) async {
+    if (_dbPath.isEmpty) return defaultValue;
+    final file = File(p.join(_dbPath, filename));
+    try {
+      if (!await file.exists()) return defaultValue;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return defaultValue;
+      final decoded = jsonDecode(raw);
+      if (decoded is T) return decoded;
+      return defaultValue;
+    } catch (err) {
+      debugPrint('[LocalDb] readJson($filename) failed: $err');
+      return defaultValue;
+    }
+  }
+
+  Future<void> writeJson(String filename, dynamic data) async {
+    if (_dbPath.isEmpty) return;
+    final dir = Directory(_dbPath);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final file = File(p.join(_dbPath, filename));
+    try {
+      await file.writeAsString(jsonEncode(data));
+    } catch (err) {
+      debugPrint('[LocalDb] writeJson($filename) failed: $err');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _readMapList(String filename) async {
+    final raw = await readJson<List<dynamic>>(filename, const []);
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getLocations() =>
+      _readMapList('cache_locations.json');
+
+  Future<void> saveLocations(List<Map<String, dynamic>> locations) =>
+      writeJson('cache_locations.json', locations);
+
+  Future<List<Map<String, dynamic>>> getTerminals() =>
+      _readMapList('cache_terminals.json');
+
+  Future<void> saveTerminals(List<Map<String, dynamic>> terminals) =>
+      writeJson('cache_terminals.json', terminals);
+
+  Future<Map<String, dynamic>?> getActiveShift() async {
+    if (_dbPath.isEmpty) return null;
+    final file = File(p.join(_dbPath, 'active_shift.json'));
+    try {
+      if (!await file.exists()) return null;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty || raw.trim() == 'null') return null;
+      final decoded = jsonDecode(raw);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveActiveShift(Map<String, dynamic>? shift) =>
+      writeJson('active_shift.json', shift);
+
+  Future<Map<String, dynamic>?> getTaxContext() async {
+    if (_dbPath.isEmpty) return null;
+    final file = File(p.join(_dbPath, 'cache_tax_context.json'));
+    try {
+      if (!await file.exists()) return null;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty || raw.trim() == 'null') return null;
+      final decoded = jsonDecode(raw);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveTaxContext(Map<String, dynamic>? taxContext) =>
+      writeJson('cache_tax_context.json', taxContext);
+
+  Future<void> addShiftActionToQueue(Map<String, dynamic> action) async {
+    final queue = await _readMapList('queue_shifts.json');
+    queue.add({
+      ...action,
+      'queuedAt': DateTime.now().toIso8601String(),
+    });
+    await writeJson('queue_shifts.json', queue);
+  }
+
+  // ─── Extended Caches & Queues (mirrors local-db.cjs) ───────────────────────
+  Future<List<Map<String, dynamic>>> getProductsCache() =>
+      _readMapList('cache_products.json');
+  Future<void> saveProductsCache(List<Map<String, dynamic>> rows) =>
+      writeJson('cache_products.json', rows);
+
+  Future<List<Map<String, dynamic>>> getCategoriesCache() =>
+      _readMapList('cache_categories.json');
+  Future<void> saveCategoriesCache(List<Map<String, dynamic>> rows) =>
+      writeJson('cache_categories.json', rows);
+
+  Future<List<Map<String, dynamic>>> getCustomersCache() =>
+      _readMapList('cache_customers.json');
+  Future<void> saveCustomersCache(List<Map<String, dynamic>> rows) =>
+      writeJson('cache_customers.json', rows);
+
+  Future<List<Map<String, dynamic>>> getSuppliersCache() =>
+      _readMapList('cache_suppliers.json');
+  Future<void> saveSuppliersCache(List<Map<String, dynamic>> rows) =>
+      writeJson('cache_suppliers.json', rows);
+
+  Future<List<Map<String, dynamic>>> getSalesQueue() =>
+      _readMapList('queue_sales.json');
+  Future<void> saveSalesQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_sales.json', rows);
+  Future<void> addSaleToQueue(Map<String, dynamic> sale) async {
+    final queue = await getSalesQueue();
+    queue.add({
+      ...sale,
+      'queuedAt': DateTime.now().toIso8601String(),
+    });
+    await saveSalesQueue(queue);
+  }
+
+  Future<List<Map<String, dynamic>>> getReturnsQueue() =>
+      _readMapList('queue_returns.json');
+  Future<void> addReturnToQueue(Map<String, dynamic> ret) async {
+    final queue = await getReturnsQueue();
+    queue.add({
+      ...ret,
+      'queuedAt': DateTime.now().toIso8601String(),
+    });
+    await writeJson('queue_returns.json', queue);
+  }
+
+  Future<List<Map<String, dynamic>>> getHeldQueue() =>
+      _readMapList('queue_held.json');
+  Future<void> saveHeldQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_held.json', rows);
+
+  Future<List<Map<String, dynamic>>> getAccountsLedger() =>
+      _readMapList('accounts_ledger.json');
+  Future<void> saveAccountsLedger(List<Map<String, dynamic>> rows) =>
+      writeJson('accounts_ledger.json', rows);
+
+  Future<List<Map<String, dynamic>>> getAccountsQueue() =>
+      _readMapList('queue_accounts.json');
+  Future<void> saveAccountsQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_accounts.json', rows);
+  Future<void> addAccountEntryToQueue(Map<String, dynamic> entry) async {
+    final queue = await getAccountsQueue();
+    queue.add({
+      ...entry,
+      'queuedAt': DateTime.now().toIso8601String(),
+    });
+    await saveAccountsQueue(queue);
+  }
+
+  Future<Map<String, dynamic>?> getReceiptSettings() async {
+    if (_dbPath.isEmpty) return null;
+    final file = File(p.join(_dbPath, 'receipt_settings.json'));
+    try {
+      if (!await file.exists()) return null;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty || raw.trim() == 'null') return null;
+      final decoded = jsonDecode(raw);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveReceiptSettings(Map<String, dynamic>? settings) =>
+      writeJson('receipt_settings.json', settings);
+}
+

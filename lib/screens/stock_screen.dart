@@ -1,0 +1,979 @@
+import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:flutter/material.dart';
+
+// ── Colors aligned with desktop Stock In + Flutter POS shell ────────────
+class StockColors {
+  static const brand = Color(0xFF014582);
+  static const bg = Color(0xFFF8FAFC);
+  static const card = Colors.white;
+  static const line = Color(0xFFE2E8F0);
+  static const ink = Color(0xFF0F172A);
+  static const muted = Color(0xFF64748B);
+  static const green = Color(0xFF10B981);
+  static const red = Color(0xFFEF4444);
+  static const amber = Color(0xFFF59E0B);
+}
+
+String _pkr(double v) {
+  final neg = v < 0;
+  final s = v.abs().toStringAsFixed(v.abs() % 1 == 0 ? 0 : 2);
+  final parts = s.split('.');
+  final buf = StringBuffer();
+  final intPart = parts[0];
+  for (int i = 0; i < intPart.length; i++) {
+    if (i > 0 && (intPart.length - i) % 3 == 0) buf.write(',');
+    buf.write(intPart[i]);
+  }
+  return '${neg ? '-' : ''}PKR $buf${parts.length > 1 ? '.${parts[1]}' : ''}';
+}
+
+String _when(DateTime d) {
+  const m = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  ];
+  final hh = d.hour % 12 == 0 ? 12 : d.hour % 12;
+  final mm = d.minute.toString().padLeft(2, '0');
+  final ap = d.hour < 12 ? 'AM' : 'PM';
+  return '${m[d.month - 1]} ${d.day}, $hh:$mm $ap';
+}
+
+// ── Models ────────────────────────────────────────────────────────────
+class StockProduct {
+  final String id;
+  final String name;
+  final String sku;
+  final String barcode;
+  final String unit;
+  double currentStock;
+  double lastCost;
+  final bool isBatchManaged;
+  final bool hasExpiry;
+
+  StockProduct({
+    required this.id,
+    required this.name,
+    required this.sku,
+    this.barcode = '',
+    this.unit = 'Pcs',
+    required this.currentStock,
+    required this.lastCost,
+    this.isBatchManaged = false,
+    this.hasExpiry = false,
+  });
+}
+
+class StockMovement {
+  final DateTime date;
+  final String productName;
+  final String sku;
+  final String reasonLabel;
+  final String format; // Bulk | Box
+  final double qtyAdded;
+  final double stockAfter;
+  final double unitCost;
+  final double totalCost;
+  final String supplier;
+  final String reference;
+
+  const StockMovement({
+    required this.date,
+    required this.productName,
+    required this.sku,
+    required this.reasonLabel,
+    required this.format,
+    required this.qtyAdded,
+    required this.stockAfter,
+    required this.unitCost,
+    required this.totalCost,
+    this.supplier = '',
+    this.reference = '',
+  });
+}
+
+const _stockReasons = <String, String>{
+  'opening_stock': 'Opening Stock',
+  'supplier_credit': 'Purchase from Supplier (Pay Later)',
+  'physical_adjustment_in': 'Stock Adjustment / Add',
+  'owner_contribution': 'Owner Contribution',
+  'free_sample': 'Free / Sample / Gift',
+};
+
+const _stockSuppliers = [
+  'ABC Textiles',
+  'Metro Distribution',
+  'TechSource',
+  'Lahore Dairy Farms',
+];
+
+final _stockProducts = <StockProduct>[
+  StockProduct(
+    id: 'p1',
+    name: 'Tapal Danedar 900g',
+    sku: 'BEV-TAP-900',
+    barcode: '8961014210012',
+    currentStock: 42,
+    lastCost: 1280,
+  ),
+  StockProduct(
+    id: 'p2',
+    name: 'Coca-Cola 1.5L',
+    sku: 'BEV-CC-1500',
+    barcode: '5449000000439',
+    currentStock: 120,
+    lastCost: 165,
+  ),
+  StockProduct(
+    id: 'p3',
+    name: 'Lays Classic Salted 60g',
+    sku: 'SNK-LAY-60',
+    barcode: '8961003024115',
+    currentStock: 8,
+    lastCost: 80,
+    hasExpiry: true,
+  ),
+  StockProduct(
+    id: 'p4',
+    name: 'Dalda Cooking Oil 5L',
+    sku: 'GRO-DAL-5L',
+    barcode: '8961008200105',
+    currentStock: 18,
+    lastCost: 2450,
+  ),
+  StockProduct(
+    id: 'p5',
+    name: 'Olpers Full Cream Milk 1L',
+    sku: 'DRY-OLP-1L',
+    barcode: '8961003110016',
+    currentStock: 0,
+    lastCost: 265,
+    isBatchManaged: true,
+    hasExpiry: true,
+  ),
+  StockProduct(
+    id: 'p6',
+    name: 'USB-C Fast Charger 25W',
+    sku: 'ELC-CHG-25W',
+    barcode: '6921732880251',
+    currentStock: 14,
+    lastCost: 1150,
+  ),
+];
+
+final _movements = <StockMovement>[
+  StockMovement(
+    date: DateTime.now().subtract(const Duration(hours: 2)),
+    productName: 'Tapal Danedar 900g',
+    sku: 'BEV-TAP-900',
+    reasonLabel: 'Purchase from Supplier (Pay Later)',
+    format: 'Box (2 × 12)',
+    qtyAdded: 24,
+    stockAfter: 42,
+    unitCost: 1280,
+    totalCost: 30720,
+    supplier: 'Metro Distribution',
+    reference: 'INV-1048',
+  ),
+  StockMovement(
+    date: DateTime.now().subtract(const Duration(days: 1)),
+    productName: 'Coca-Cola 1.5L',
+    sku: 'BEV-CC-1500',
+    reasonLabel: 'Opening Stock',
+    format: 'Bulk',
+    qtyAdded: 60,
+    stockAfter: 120,
+    unitCost: 165,
+    totalCost: 9900,
+    supplier: 'Metro Distribution',
+    reference: 'OPN-001',
+  ),
+];
+
+// ── Stock Screen ──────────────────────────────────────────────────────
+class StockScreen extends StatefulWidget {
+  final bool embedded;
+  const StockScreen({super.key, this.embedded = true});
+
+  @override
+  State<StockScreen> createState() => _StockScreenState();
+}
+
+class _StockScreenState extends State<StockScreen> {
+  StockProduct? _selectedProduct;
+  String _format = 'bulk'; // bulk | box
+  String _reason = 'opening_stock';
+  String _supplier = '';
+  String _mobileTab = 'in'; // in | history
+
+  final _qtyCtrl = TextEditingController();
+  final _boxCountCtrl = TextEditingController();
+  final _pcsPerBoxCtrl = TextEditingController();
+  final _costCtrl = TextEditingController();
+  final _batchCtrl = TextEditingController();
+  final _expiryCtrl = TextEditingController();
+  final _refCtrl = TextEditingController();
+  final _notesCtrl = TextEditingController();
+
+  bool get _wide => MediaQuery.sizeOf(context).width >= 800;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStockProducts();
+  }
+
+  Future<void> _loadStockProducts() async {
+    final rows = await PosDataService.instance.loadProducts();
+    if (!mounted || rows.isEmpty) return;
+    setState(() {
+      _stockProducts
+        ..clear()
+        ..addAll(rows.map((p) => StockProduct(
+              id: (p['id'] ?? p['_id'] ?? '').toString(),
+              name: (p['name'] ?? 'Product').toString(),
+              sku: (p['sku'] ?? '').toString(),
+              barcode: (p['barcode'] ?? '').toString(),
+              unit: (p['unit'] ?? p['stockUnit'] ?? 'Pcs').toString(),
+              currentStock:
+                  double.tryParse('${p['stockQuantity'] ?? p['quantity'] ?? 0}') ??
+                      0,
+              lastCost:
+                  double.tryParse('${p['costPrice'] ?? p['cost'] ?? 0}') ?? 0,
+              isBatchManaged: p['isBatchManaged'] == true,
+              hasExpiry: p['hasExpiry'] == true,
+            )));
+    });
+  }
+
+  @override
+  void dispose() {
+    _qtyCtrl.dispose();
+    _boxCountCtrl.dispose();
+    _pcsPerBoxCtrl.dispose();
+    _costCtrl.dispose();
+    _batchCtrl.dispose();
+    _expiryCtrl.dispose();
+    _refCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  double get _computedQty {
+    if (_format == 'bulk') {
+      return double.tryParse(_qtyCtrl.text.trim()) ?? 0;
+    }
+    final boxes = double.tryParse(_boxCountCtrl.text.trim()) ?? 0;
+    final pcs = double.tryParse(_pcsPerBoxCtrl.text.trim()) ?? 0;
+    return boxes * pcs;
+  }
+
+  double get _unitCost => double.tryParse(_costCtrl.text.trim()) ?? 0;
+  double get _totalCost => _computedQty * _unitCost;
+
+  void _toast(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isError ? StockColors.red : null,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 1800),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final body = _wide ? _wideBody() : _mobileBody();
+    if (widget.embedded) {
+      return ColoredBox(color: StockColors.bg, child: body);
+    }
+    return Scaffold(
+      backgroundColor: StockColors.bg,
+      appBar: AppBar(
+        backgroundColor: StockColors.brand,
+        foregroundColor: Colors.white,
+        title: const Text('Inventory Stock In'),
+      ),
+      body: body,
+    );
+  }
+
+  Widget _wideBody() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: 400,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(14),
+            child: _stockFormCard(),
+          ),
+        ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(0, 14, 14, 14),
+            child: _historyCard(),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _mobileBody() {
+    return Column(
+      children: [
+        Container(
+          color: Colors.white,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Inventory & Stock In',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: StockColors.ink,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                decoration: BoxDecoration(
+                  color: StockColors.bg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(child: _tabBtn('Stock In', 'in')),
+                    Expanded(
+                        child: _tabBtn(
+                            'Movements (${_movements.length})', 'history')),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _mobileTab == 'in'
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.all(14),
+                  child: _stockFormCard(),
+                )
+              : Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: _historyCard(),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tabBtn(String label, String value) {
+    final active = _mobileTab == value;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => setState(() => _mobileTab = value),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: active ? StockColors.brand : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: active ? Colors.white : StockColors.muted,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _stockFormCard() {
+    final prod = _selectedProduct;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: StockColors.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: StockColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Inventory Stock In',
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              color: StockColors.brand,
+            ),
+          ),
+          const SizedBox(height: 2),
+          const Text(
+            'Add inventory and cost value to your products.',
+            style: TextStyle(fontSize: 12, color: StockColors.muted),
+          ),
+          const SizedBox(height: 14),
+          const Text('Select Product *',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: _openProductPicker,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              decoration: BoxDecoration(
+                color: StockColors.bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: StockColors.line),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      prod == null ? 'Choose product…' : prod.name,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight:
+                            prod == null ? FontWeight.w500 : FontWeight.w700,
+                        color:
+                            prod == null ? StockColors.muted : StockColors.ink,
+                      ),
+                    ),
+                  ),
+                  const Text('Search · Browse',
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: StockColors.brand)),
+                ],
+              ),
+            ),
+          ),
+          if (prod != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: StockColors.brand.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                    color: StockColors.brand.withValues(alpha: 0.2)),
+              ),
+              child: Text(
+                'SKU: ${prod.sku} · Current Stock: ${_fmtNum(prod.currentStock)} ${prod.unit}',
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: StockColors.brand),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          _dropdown(
+            'Stock Format',
+            _format,
+            const [
+              DropdownMenuItem(
+                  value: 'bulk', child: Text('Bulk / Loose Quantity')),
+              DropdownMenuItem(value: 'box', child: Text('Boxed Quantity')),
+            ],
+            (v) => setState(() => _format = v ?? 'bulk'),
+          ),
+          if (_format == 'bulk')
+            _field(
+              'Quantity *${prod != null ? ' (${prod.unit})' : ''}',
+              _qtyCtrl,
+              hint: 'e.g. 12',
+              keyboard: const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {}),
+            )
+          else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: _field(
+                    'Box Count *',
+                    _boxCountCtrl,
+                    hint: 'e.g. 10',
+                    keyboard:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _field(
+                    'Pcs per Box *',
+                    _pcsPerBoxCtrl,
+                    hint: 'e.g. 24',
+                    keyboard:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                'Total Pieces: ${_fmtNum(_computedQty)}',
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: StockColors.brand),
+              ),
+            ),
+          ],
+          if (prod != null && prod.isBatchManaged)
+            _field('Batch Number', _batchCtrl, hint: 'BATCH-001'),
+          if (prod != null && prod.hasExpiry)
+            _field('Expiry Date (YYYY-MM-DD)', _expiryCtrl,
+                hint: '2027-06-30'),
+          _field(
+            'Unit Cost *',
+            _costCtrl,
+            hint: '0.00',
+            keyboard: const TextInputType.numberWithOptions(decimal: true),
+            onChanged: (_) => setState(() {}),
+          ),
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: StockColors.bg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: StockColors.line),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Total Value / Cost:',
+                    style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: StockColors.muted)),
+                Text(_pkr(_totalCost),
+                    style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        color: StockColors.brand)),
+              ],
+            ),
+          ),
+          _dropdown(
+            'Stock Source / Reason',
+            _reason,
+            [
+              for (final e in _stockReasons.entries)
+                DropdownMenuItem(value: e.key, child: Text(e.value)),
+            ],
+            (v) => setState(() => _reason = v ?? 'opening_stock'),
+          ),
+          _dropdown(
+            _reason == 'supplier_credit' ? 'Supplier *' : 'Supplier',
+            _supplier.isEmpty ? null : _supplier,
+            [
+              for (final s in _stockSuppliers)
+                DropdownMenuItem(value: s, child: Text(s)),
+            ],
+            (v) => setState(() => _supplier = v ?? ''),
+            hint: 'Select supplier...',
+          ),
+          _field('Reference / Invoice #', _refCtrl, hint: 'e.g. INV-1002'),
+          _field('Notes', _notesCtrl, hint: 'Optional details...', lines: 2),
+          const SizedBox(height: 4),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton(
+              onPressed: _submitStockIn,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: StockColors.brand,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              child: const Text('Save Stock In',
+                  style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _submitStockIn() {
+    final prod = _selectedProduct;
+    if (prod == null) {
+      _toast('Please select a product.', isError: true);
+      return;
+    }
+    final qty = _computedQty;
+    if (qty <= 0) {
+      _toast('Quantity must be greater than 0.', isError: true);
+      return;
+    }
+    final cost = _unitCost;
+    if (cost < 0) {
+      _toast('Unit cost cannot be negative.', isError: true);
+      return;
+    }
+    if (_reason == 'supplier_credit' && _supplier.isEmpty) {
+      _toast('Supplier is required for Pay Later purchases.', isError: true);
+      return;
+    }
+
+    final formatLabel = _format == 'bulk'
+        ? 'Bulk'
+        : 'Box (${_boxCountCtrl.text.trim()} × ${_pcsPerBoxCtrl.text.trim()})';
+
+    setState(() {
+      prod.currentStock += qty;
+      if (cost > 0) prod.lastCost = cost;
+      _movements.insert(
+        0,
+        StockMovement(
+          date: DateTime.now(),
+          productName: prod.name,
+          sku: prod.sku,
+          reasonLabel: _stockReasons[_reason] ?? 'Stock In',
+          format: formatLabel,
+          qtyAdded: qty,
+          stockAfter: prod.currentStock,
+          unitCost: cost,
+          totalCost: qty * cost,
+          supplier: _supplier,
+          reference: _refCtrl.text.trim(),
+        ),
+      );
+      _qtyCtrl.clear();
+      _boxCountCtrl.clear();
+      _pcsPerBoxCtrl.clear();
+      _refCtrl.clear();
+      _notesCtrl.clear();
+      _batchCtrl.clear();
+      _expiryCtrl.clear();
+    });
+    _toast('Stock added to ${prod.name}');
+  }
+
+  Future<void> _openProductPicker() async {
+    final searchCtrl = TextEditingController();
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final q = searchCtrl.text.trim().toLowerCase();
+          final rows = _stockProducts.where((p) {
+            if (q.isEmpty) return true;
+            return '${p.name} ${p.sku} ${p.barcode}'.toLowerCase().contains(q);
+          }).toList();
+
+          return FractionallySizedBox(
+            heightFactor: 0.78,
+            child: Container(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+              ),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text('Select Product',
+                              style: TextStyle(
+                                  fontSize: 17, fontWeight: FontWeight.w800)),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: TextField(
+                      controller: searchCtrl,
+                      decoration: InputDecoration(
+                        hintText: 'Search by name, SKU, or barcode...',
+                        prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                        filled: true,
+                        fillColor: StockColors.bg,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: StockColors.line),
+                        ),
+                      ),
+                      onChanged: (_) => setSheet(() {}),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.separated(
+                      padding: const EdgeInsets.all(14),
+                      itemCount: rows.length,
+                      separatorBuilder: (_, _) =>
+                          const Divider(height: 1, color: StockColors.line),
+                      itemBuilder: (_, i) {
+                        final p = rows[i];
+                        return ListTile(
+                          title: Text(p.name,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w700, fontSize: 14)),
+                          subtitle: Text(
+                              'SKU: ${p.sku} · Stock: ${_fmtNum(p.currentStock)} ${p.unit}'),
+                          trailing: Text(_pkr(p.lastCost),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: StockColors.brand)),
+                          onTap: () {
+                            setState(() {
+                              _selectedProduct = p;
+                              _costCtrl.text = _fmtNum(p.lastCost);
+                            });
+                            Navigator.pop(ctx);
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _historyCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: StockColors.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: StockColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text('Recent Inventory Movements',
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: StockColors.ink)),
+                ),
+                Text('${_movements.length} entries',
+                    style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: StockColors.muted)),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: StockColors.line),
+          Expanded(
+            child: _movements.isEmpty
+                ? const Center(
+                    child: Text('No stock movements recorded yet.',
+                        style: TextStyle(color: StockColors.muted)),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: _movements.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) => _movementTile(_movements[i]),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _movementTile(StockMovement m) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: StockColors.bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: StockColors.line),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(m.productName,
+                    style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: StockColors.ink)),
+                const SizedBox(height: 2),
+                Text(
+                  '${_when(m.date)} · ${m.reasonLabel}',
+                  style:
+                      const TextStyle(fontSize: 11.5, color: StockColors.muted),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    _pill('+${_fmtNum(m.qtyAdded)} (${m.format})',
+                        StockColors.green),
+                    _pill('After: ${_fmtNum(m.stockAfter)}', StockColors.brand),
+                    if (m.supplier.isNotEmpty)
+                      _pill(m.supplier, StockColors.muted),
+                    if (m.reference.isNotEmpty)
+                      _pill(m.reference, StockColors.amber),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(_pkr(m.totalCost),
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: StockColors.brand)),
+              const SizedBox(height: 2),
+              Text('@ ${_pkr(m.unitCost)}',
+                  style: const TextStyle(
+                      fontSize: 11, color: StockColors.muted)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pill(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(text,
+          style: TextStyle(
+              fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
+    );
+  }
+
+  String _fmtNum(double v) =>
+      v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+  Widget _field(
+    String label,
+    TextEditingController ctrl, {
+    String? hint,
+    TextInputType? keyboard,
+    int lines = 1,
+    ValueChanged<String>? onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(label,
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ),
+          TextField(
+            controller: ctrl,
+            keyboardType: keyboard,
+            maxLines: lines,
+            onChanged: onChanged,
+            decoration: _boxDeco(hint: hint),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dropdown(
+    String label,
+    String? value,
+    List<DropdownMenuItem<String>> items,
+    ValueChanged<String?> onChanged, {
+    String? hint,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(label,
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ),
+          DropdownButtonFormField<String>(
+            initialValue: value,
+            isDense: true,
+            hint: hint == null ? null : Text(hint),
+            decoration: _boxDeco(),
+            items: items,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  InputDecoration _boxDeco({String? hint}) {
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: const TextStyle(fontSize: 13, color: StockColors.muted),
+      filled: true,
+      fillColor: StockColors.bg,
+      isDense: true,
+      contentPadding:
+          const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: StockColors.line),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: StockColors.line),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: StockColors.brand),
+      ),
+    );
+  }
+}
+

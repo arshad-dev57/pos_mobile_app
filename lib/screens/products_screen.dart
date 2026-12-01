@@ -1,0 +1,2504 @@
+import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:flutter/material.dart';
+
+// ── Colors aligned with desktop products + Flutter POS shell ────────────
+class ProdColors {
+  static const brand = Color(0xFF014582);
+  static const bg = Color(0xFFF8FAFC);
+  static const card = Colors.white;
+  static const line = Color(0xFFE2E8F0);
+  static const ink = Color(0xFF0F172A);
+  static const muted = Color(0xFF64748B);
+  static const green = Color(0xFF10B981);
+  static const red = Color(0xFFEF4444);
+  static const amber = Color(0xFFF59E0B);
+}
+
+String _pkr(double v) {
+  final neg = v < 0;
+  final s = v.abs().toStringAsFixed(v.abs() % 1 == 0 ? 0 : 2);
+  final parts = s.split('.');
+  final buf = StringBuffer();
+  final intPart = parts[0];
+  for (int i = 0; i < intPart.length; i++) {
+    if (i > 0 && (intPart.length - i) % 3 == 0) buf.write(',');
+    buf.write(intPart[i]);
+  }
+  return '${neg ? '-' : ''}PKR $buf${parts.length > 1 ? '.${parts[1]}' : ''}';
+}
+
+// ── Model ─────────────────────────────────────────────────────────────
+class PosProductItem {
+  String id;
+  String name;
+  String sku;
+  String barcode;
+  String qrCode;
+  String productType;
+  String description;
+  String tags;
+  double costPrice;
+  double sellingPrice;
+  double landingCost;
+  String currency;
+  double taxRate;
+  String taxType;
+  String stockUnit;
+  double currentStock;
+  double minimumStock;
+  double maximumStock;
+  String categoryName;
+  String subCategoryName;
+  String brand;
+  String modelNumber;
+  String supplierName;
+  String supplierSku;
+  int leadTimeDays;
+  double reorderPoint;
+  String rackLocation;
+  String zone;
+  String palletNumber;
+  String shelfNumber;
+  String storageCondition;
+  double weight;
+  String weightUnit;
+  String size;
+  String color;
+  String material;
+  bool hasExpiry;
+  bool isBatchManaged;
+  bool isSerialManaged;
+  bool isExpiryManaged;
+  String expiryDate;
+  String manufacturingDate;
+  String batchNumber;
+  int shelfLife;
+  bool isBulkManaged;
+  bool hasIndividualTracking;
+  String bulkUnit;
+  double defaultBatchQuantity;
+
+  // Warehouse temp
+  String tempMin;
+  String tempMax;
+
+  // Physical dimensions & finish
+  String dimensionUnit;
+  String length;
+  String width;
+  String height;
+  String finish;
+
+  // Shipping
+  String hsCode;
+  String countryOfOrigin;
+  String shippingClass;
+  String freightClass;
+  String stackingLimit;
+  bool dangerousGoods;
+  String unNumber;
+  String handlingInstructions;
+
+  // Custom / Warranty & Return
+  String warrantyPeriod;
+  String warrantyUnit;
+  bool isReturnable;
+  int returnDays;
+  String notes;
+  bool isActive;
+
+  PosProductItem({
+    required this.id,
+    required this.name,
+    required this.sku,
+    this.barcode = '',
+    this.qrCode = '',
+    this.productType = 'Finished Good',
+    this.description = '',
+    this.tags = '',
+    this.costPrice = 0,
+    this.sellingPrice = 0,
+    this.landingCost = 0,
+    this.currency = 'PKR',
+    this.taxRate = 0,
+    this.taxType = 'Exclusive',
+    this.stockUnit = 'Pcs',
+    this.currentStock = 0,
+    this.minimumStock = 5,
+    this.maximumStock = 500,
+    this.categoryName = '',
+    this.subCategoryName = '',
+    this.brand = '',
+    this.modelNumber = '',
+    this.supplierName = '',
+    this.supplierSku = '',
+    this.leadTimeDays = 0,
+    this.reorderPoint = 10,
+    this.rackLocation = '',
+    this.zone = '',
+    this.palletNumber = '',
+    this.shelfNumber = '',
+    this.storageCondition = 'Ambient',
+    this.tempMin = '',
+    this.tempMax = '',
+    this.weight = 0,
+    this.weightUnit = 'KG',
+    this.dimensionUnit = 'CM',
+    this.length = '',
+    this.width = '',
+    this.height = '',
+    this.size = '',
+    this.color = '',
+    this.material = '',
+    this.finish = '',
+    this.hasExpiry = false,
+    this.isBatchManaged = false,
+    this.isSerialManaged = false,
+    this.isExpiryManaged = false,
+    this.expiryDate = '',
+    this.manufacturingDate = '',
+    this.batchNumber = '',
+    this.shelfLife = 0,
+    this.isBulkManaged = false,
+    this.hasIndividualTracking = false,
+    this.bulkUnit = 'Box',
+    this.defaultBatchQuantity = 0,
+    this.hsCode = '',
+    this.countryOfOrigin = 'Pakistan',
+    this.shippingClass = '',
+    this.freightClass = '',
+    this.stackingLimit = '',
+    this.dangerousGoods = false,
+    this.unNumber = '',
+    this.handlingInstructions = '',
+    this.warrantyPeriod = '',
+    this.warrantyUnit = 'Months',
+    this.isReturnable = true,
+    this.returnDays = 7,
+    this.notes = '',
+    this.isActive = true,
+  });
+}
+
+final _productCategories = <String>[
+  'Beverages',
+  'Snacks',
+  'Grocery',
+  'Dairy',
+  'Personal Care',
+  'Electronics',
+];
+
+final _productSubCategories = <String, List<String>>{
+  'Beverages': ['Hot Drinks', 'Cold Drinks'],
+  'Snacks': ['Chips & Crisps', 'Biscuits & Cookies'],
+  'Grocery': ['Sugar & Salt', 'Cooking Oil & Ghee'],
+  'Dairy': ['Milk', 'Eggs'],
+  'Personal Care': [],
+  'Electronics': [],
+};
+
+const _productSuppliers = [
+  'ABC Textiles',
+  'Metro Distribution',
+  'TechSource',
+  'Lahore Dairy Farms',
+];
+
+final _products = <PosProductItem>[
+  PosProductItem(
+    id: 'p1',
+    name: 'Tapal Danedar 900g',
+    sku: 'BEV-TAP-900',
+    barcode: '8961014210012',
+    qrCode: 'QR-BEV-TAP-900',
+    costPrice: 1280,
+    sellingPrice: 1450,
+    taxRate: 18,
+    stockUnit: 'Pcs',
+    currentStock: 42,
+    minimumStock: 10,
+    categoryName: 'Beverages',
+    subCategoryName: 'Hot Drinks',
+    brand: 'Tapal',
+    supplierName: 'Metro Distribution',
+    rackLocation: 'A1',
+    zone: 'Zone A',
+  ),
+  PosProductItem(
+    id: 'p2',
+    name: 'Coca-Cola 1.5L',
+    sku: 'BEV-CC-1500',
+    barcode: '5449000000439',
+    qrCode: 'QR-BEV-CC-1500',
+    costPrice: 165,
+    sellingPrice: 190,
+    taxRate: 18,
+    stockUnit: 'Pcs',
+    currentStock: 120,
+    minimumStock: 24,
+    categoryName: 'Beverages',
+    subCategoryName: 'Cold Drinks',
+    brand: 'Coca-Cola',
+    supplierName: 'Metro Distribution',
+    rackLocation: 'A2',
+    zone: 'Zone A',
+    storageCondition: 'Cold',
+  ),
+  PosProductItem(
+    id: 'p3',
+    name: 'Lays Classic Salted 60g',
+    sku: 'SNK-LAY-60',
+    barcode: '8961003024115',
+    costPrice: 80,
+    sellingPrice: 100,
+    stockUnit: 'Pcs',
+    currentStock: 8,
+    minimumStock: 15,
+    categoryName: 'Snacks',
+    subCategoryName: 'Chips & Crisps',
+    brand: 'Lays',
+    supplierName: 'Metro Distribution',
+    rackLocation: 'B1',
+    zone: 'Zone B',
+    hasExpiry: true,
+    expiryDate: '2027-04-15',
+  ),
+  PosProductItem(
+    id: 'p4',
+    name: 'Dalda Cooking Oil 5L',
+    sku: 'GRO-DAL-5L',
+    barcode: '8961008200105',
+    costPrice: 2450,
+    sellingPrice: 2680,
+    stockUnit: 'Pcs',
+    currentStock: 18,
+    minimumStock: 6,
+    categoryName: 'Grocery',
+    subCategoryName: 'Cooking Oil & Ghee',
+    brand: 'Dalda',
+    supplierName: 'Metro Distribution',
+    rackLocation: 'A1',
+    zone: 'Zone B',
+  ),
+  PosProductItem(
+    id: 'p5',
+    name: 'Olpers Full Cream Milk 1L',
+    sku: 'DRY-OLP-1L',
+    barcode: '8961003110016',
+    costPrice: 265,
+    sellingPrice: 295,
+    stockUnit: 'Pcs',
+    currentStock: 0,
+    minimumStock: 12,
+    categoryName: 'Dairy',
+    subCategoryName: 'Milk',
+    brand: 'Olpers',
+    supplierName: 'Lahore Dairy Farms',
+    hasExpiry: true,
+    isBatchManaged: true,
+    expiryDate: '2027-01-20',
+  ),
+  PosProductItem(
+    id: 'p6',
+    name: 'USB-C Fast Charger 25W',
+    sku: 'ELC-CHG-25W',
+    barcode: '6921732880251',
+    costPrice: 1150,
+    sellingPrice: 1650,
+    taxRate: 18,
+    stockUnit: 'Pcs',
+    currentStock: 14,
+    minimumStock: 5,
+    categoryName: 'Electronics',
+    brand: 'TechSource',
+    supplierName: 'TechSource',
+    isSerialManaged: true,
+    rackLocation: 'B1',
+    zone: 'Zone C',
+  ),
+];
+
+// ── Products Screen ───────────────────────────────────────────────────
+class ProductsScreen extends StatefulWidget {
+  final bool embedded;
+  const ProductsScreen({super.key, this.embedded = true});
+
+  @override
+  State<ProductsScreen> createState() => _ProductsScreenState();
+}
+
+class _ProductsScreenState extends State<ProductsScreen> {
+  final _searchCtrl = TextEditingController();
+  String _search = '';
+  String _stockFilter = 'all'; // all | in_stock | low | out
+
+  bool get _wide => MediaQuery.sizeOf(context).width >= 800;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProducts();
+  }
+
+  Future<void> _loadProducts() async {
+    final rows = await PosDataService.instance.loadProducts(forceRefresh: true);
+    if (!mounted || rows.isEmpty) return;
+    setState(() {
+      _products
+        ..clear()
+        ..addAll(rows.map((p) {
+          final cat = p['category'] is Map ? p['category'] as Map : null;
+          final sup = p['supplier'] is Map ? p['supplier'] as Map : null;
+          return PosProductItem(
+            id: (p['id'] ?? p['_id'] ?? '').toString(),
+            name: (p['name'] ?? 'Product').toString(),
+            sku: (p['sku'] ?? '').toString(),
+            barcode: (p['barcode'] ?? '').toString(),
+            description: (p['description'] ?? '').toString(),
+            costPrice: double.tryParse('${p['costPrice'] ?? p['cost'] ?? 0}') ?? 0,
+            sellingPrice:
+                double.tryParse('${p['sellingPrice'] ?? p['price'] ?? 0}') ?? 0,
+            currentStock:
+                double.tryParse('${p['stockQuantity'] ?? p['quantity'] ?? 0}') ??
+                    0,
+            minimumStock:
+                double.tryParse('${p['minStock'] ?? p['minimumStock'] ?? 5}') ??
+                    5,
+            stockUnit: (p['unit'] ?? p['stockUnit'] ?? 'Pcs').toString(),
+            categoryName:
+                (cat?['name'] ?? p['categoryName'] ?? '').toString(),
+            supplierName:
+                (sup?['name'] ?? p['supplierName'] ?? '').toString(),
+            hasExpiry: p['hasExpiry'] == true,
+            isExpiryManaged: p['isExpiryManaged'] == true,
+            expiryDate: (p['expiryDate'] ?? '').toString(),
+            batchNumber: (p['batchNumber'] ?? '').toString(),
+            isActive: p['isActive'] != false,
+          );
+        }));
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  List<PosProductItem> get _visible {
+    return _products.where((p) {
+      if (_stockFilter == 'in_stock' && p.currentStock <= 0) return false;
+      if (_stockFilter == 'low' &&
+          !(p.currentStock > 0 && p.currentStock <= p.minimumStock)) {
+        return false;
+      }
+      if (_stockFilter == 'out' && p.currentStock > 0) return false;
+      if (_search.isEmpty) return true;
+      final hay =
+          '${p.name} ${p.sku} ${p.barcode} ${p.categoryName} ${p.supplierName}'
+              .toLowerCase();
+      return hay.contains(_search);
+    }).toList();
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 1600),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final body = Column(
+      children: [
+        _toolbar(),
+        Expanded(child: _wide ? _tableView() : _cardList()),
+      ],
+    );
+    if (widget.embedded) {
+      return ColoredBox(color: ProdColors.bg, child: body);
+    }
+    return Scaffold(
+      backgroundColor: ProdColors.bg,
+      appBar: AppBar(
+        backgroundColor: ProdColors.brand,
+        foregroundColor: Colors.white,
+        title: const Text('Products'),
+      ),
+      body: body,
+    );
+  }
+
+  Widget _toolbar() {
+    final lowCount = _products
+        .where((p) => p.currentStock > 0 && p.currentStock <= p.minimumStock)
+        .length;
+    final outCount = _products.where((p) => p.currentStock <= 0).length;
+
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Products',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: ProdColors.ink,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _openScanLookup,
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
+                label: Text(_wide ? 'Scan QR/Barcode' : 'Scan'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: ProdColors.brand,
+                  side: const BorderSide(color: ProdColors.line),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  minimumSize: const Size(0, 38),
+                  textStyle: const TextStyle(
+                      fontWeight: FontWeight.w700, fontSize: 12.5),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 38,
+                child: ElevatedButton.icon(
+                  onPressed: () => _openProductForm(null),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Add Product'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: ProdColors.brand,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    textStyle: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 13),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _searchCtrl,
+            decoration: _fieldDeco(
+              hint: 'Search by name, SKU, or barcode...',
+              icon: Icons.search_rounded,
+            ),
+            onChanged: (v) =>
+                setState(() => _search = v.trim().toLowerCase()),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _filterChip('All (${_products.length})', 'all'),
+              _filterChip('In Stock', 'in_stock'),
+              _filterChip('Low Stock ($lowCount)', 'low'),
+              _filterChip('Out of Stock ($outCount)', 'out'),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _filterChip(String label, String value) {
+    final active = _stockFilter == value;
+    return ChoiceChip(
+      label: Text(label),
+      selected: active,
+      onSelected: (_) => setState(() => _stockFilter = value),
+      selectedColor: ProdColors.brand,
+      labelStyle: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+        color: active ? Colors.white : ProdColors.ink,
+      ),
+      visualDensity: VisualDensity.compact,
+    );
+  }
+
+  Widget _empty() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.inventory_2_outlined, size: 48, color: ProdColors.line),
+            const SizedBox(height: 10),
+            Text(
+              _products.isEmpty
+                  ? 'No products found'
+                  : 'No products match this search or filter.',
+              style: const TextStyle(color: ProdColors.muted, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _cardList() {
+    final rows = _visible;
+    if (rows.isEmpty) return _empty();
+    return ListView.separated(
+      padding: const EdgeInsets.all(14),
+      itemCount: rows.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (_, i) => _productCard(rows[i]),
+    );
+  }
+
+  Widget _productCard(PosProductItem p) {
+    final stockColor = p.currentStock <= 0
+        ? ProdColors.red
+        : (p.currentStock <= p.minimumStock
+            ? ProdColors.amber
+            : ProdColors.green);
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => _openProductForm(p),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: ProdColors.card,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: ProdColors.line),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: ProdColors.brand.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.inventory_2_rounded,
+                  color: ProdColors.brand, size: 22),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    p.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: ProdColors.ink),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${p.sku}${p.categoryName.isNotEmpty ? ' · ${p.categoryName}' : ''}',
+                    style: const TextStyle(
+                        fontSize: 11.5, color: ProdColors.muted),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      _badge(_pkr(p.sellingPrice), ProdColors.brand),
+                      _badge(
+                          '${_fmtNum(p.currentStock)} ${p.stockUnit}',
+                          stockColor),
+                      if (p.taxRate > 0)
+                        _badge('Tax ${p.taxRate.toStringAsFixed(0)}%',
+                            ProdColors.muted),
+                      _badge(
+                        p.isActive ? 'Active' : 'Inactive',
+                        p.isActive ? ProdColors.green : ProdColors.red,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _iconBtn(Icons.edit_outlined, () => _openProductForm(p),
+                    ProdColors.ink),
+                _iconBtn(Icons.delete_outline_rounded, () => _deleteProduct(p),
+                    ProdColors.red),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tableView() {
+    final rows = _visible;
+    if (rows.isEmpty) return _empty();
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(14),
+      child: Container(
+        decoration: BoxDecoration(
+          color: ProdColors.card,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: ProdColors.line),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: DataTable(
+            headingRowColor: WidgetStateProperty.all(ProdColors.bg),
+            columns: const [
+              DataColumn(label: Text('SKU')),
+              DataColumn(label: Text('Name')),
+              DataColumn(label: Text('Category')),
+              DataColumn(label: Text('Supplier')),
+              DataColumn(label: Text('Price'), numeric: true),
+              DataColumn(label: Text('Tax'), numeric: true),
+              DataColumn(label: Text('Stock'), numeric: true),
+              DataColumn(label: Text('Status')),
+              DataColumn(label: Text('Actions')),
+            ],
+            rows: [
+              for (final p in rows)
+                DataRow(
+                  cells: [
+                    DataCell(Text(p.sku,
+                        style: const TextStyle(
+                            fontFamily: 'monospace', fontSize: 12))),
+                    DataCell(Text(p.name,
+                        style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(
+                        p.categoryName.isEmpty ? '—' : p.categoryName)),
+                    DataCell(Text(
+                        p.supplierName.isEmpty ? '—' : p.supplierName)),
+                    DataCell(Text(_pkr(p.sellingPrice))),
+                    DataCell(Text(p.taxRate > 0
+                        ? '${p.taxRate.toStringAsFixed(1)}%'
+                        : '—')),
+                    DataCell(
+                      _badge(
+                        '${_fmtNum(p.currentStock)} ${p.stockUnit}',
+                        p.currentStock <= 0
+                            ? ProdColors.red
+                            : (p.currentStock <= p.minimumStock
+                                ? ProdColors.amber
+                                : ProdColors.green),
+                      ),
+                    ),
+                    DataCell(
+                      _badge(
+                        p.isActive ? 'Active' : 'Inactive',
+                        p.isActive ? ProdColors.green : ProdColors.red,
+                      ),
+                    ),
+                    DataCell(
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _iconBtn(Icons.edit_outlined,
+                              () => _openProductForm(p), ProdColors.ink),
+                          _iconBtn(Icons.delete_outline_rounded,
+                              () => _deleteProduct(p), ProdColors.red),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _badge(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        text,
+        style:
+            TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
+      ),
+    );
+  }
+
+  Widget _iconBtn(IconData icon, VoidCallback onTap, Color color) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: SizedBox(
+        width: 34,
+        height: 34,
+        child: Icon(icon, size: 18, color: color),
+      ),
+    );
+  }
+
+  String _fmtNum(double v) =>
+      v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+  Future<void> _openScanLookup() async {
+    final ctrl = TextEditingController();
+    final code = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('Scan QR / Barcode',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: _fieldDeco(
+            hint: 'Scan or type barcode, QR, or SKU...',
+            icon: Icons.qr_code_scanner_rounded,
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: ProdColors.brand,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Find'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (code == null || code.isEmpty || !mounted) return;
+    final lower = code.toLowerCase();
+    final match = _products.cast<PosProductItem?>().firstWhere(
+          (p) =>
+              p!.barcode.toLowerCase() == lower ||
+              p.qrCode.toLowerCase() == lower ||
+              p.sku.toLowerCase() == lower,
+          orElse: () => null,
+        );
+    if (match != null) {
+      _openProductForm(match);
+    } else {
+      _searchCtrl.text = code;
+      setState(() => _search = lower);
+      _toast('No exact match — filtered by "$code"');
+    }
+  }
+
+  // ── Full-page Product Form (mirrors desktop products.js) ────────────
+  Future<void> _openProductForm(PosProductItem? existing) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ProductFormPage(existing: existing),
+      ),
+    );
+    if (saved == true && mounted) {
+      setState(() {});
+      _toast(existing == null ? 'Product added' : 'Product updated');
+    }
+  }
+
+  void _deleteProduct(PosProductItem p) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('Delete product?',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        content: Text('Delete “${p.name}” (${p.sku})?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              setState(() => _products.remove(p));
+              _toast('Product deleted');
+            },
+            child: const Text('Delete',
+                style: TextStyle(color: ProdColors.red)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  InputDecoration _fieldDeco({required String hint, IconData? icon}) {
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: const TextStyle(fontSize: 13, color: ProdColors.muted),
+      prefixIcon: icon == null
+          ? null
+          : Icon(icon, size: 20, color: ProdColors.muted),
+      filled: true,
+      fillColor: ProdColors.bg,
+      contentPadding:
+          const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: ProdColors.line),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: ProdColors.line),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: ProdColors.brand),
+      ),
+    );
+  }
+}
+
+// ── Full-Page Add / Edit Product Screen ───────────────────────────────
+class ProductFormPage extends StatefulWidget {
+  final PosProductItem? existing;
+  const ProductFormPage({super.key, this.existing});
+
+  @override
+  State<ProductFormPage> createState() => _ProductFormPageState();
+}
+
+class _ProductFormPageState extends State<ProductFormPage> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _skuCtrl;
+  late final TextEditingController _barcodeCtrl;
+  late final TextEditingController _qrCtrl;
+  late final TextEditingController _descCtrl;
+  late final TextEditingController _tagsCtrl;
+  late final TextEditingController _costCtrl;
+  late final TextEditingController _sellCtrl;
+  late final TextEditingController _landingCtrl;
+  late final TextEditingController _taxRateCtrl;
+  late final TextEditingController _curStockCtrl;
+  late final TextEditingController _minStockCtrl;
+  late final TextEditingController _maxStockCtrl;
+  late final TextEditingController _brandCtrl;
+  late final TextEditingController _modelCtrl;
+  late final TextEditingController _suppSkuCtrl;
+  late final TextEditingController _leadCtrl;
+  late final TextEditingController _reorderCtrl;
+  late final TextEditingController _palletCtrl;
+  late final TextEditingController _shelfCtrl;
+  late final TextEditingController _tempMinCtrl;
+  late final TextEditingController _tempMaxCtrl;
+  late final TextEditingController _weightCtrl;
+  late final TextEditingController _lengthCtrl;
+  late final TextEditingController _widthCtrl;
+  late final TextEditingController _heightCtrl;
+  late final TextEditingController _colorCtrl;
+  late final TextEditingController _materialCtrl;
+  late final TextEditingController _finishCtrl;
+  late final TextEditingController _expiryCtrl;
+  late final TextEditingController _mfgDateCtrl;
+  late final TextEditingController _batchCtrl;
+  late final TextEditingController _shelfLifeCtrl;
+  late final TextEditingController _defBatchQtyCtrl;
+  late final TextEditingController _hsCodeCtrl;
+  late final TextEditingController _freightClassCtrl;
+  late final TextEditingController _stackLimitCtrl;
+  late final TextEditingController _unNumberCtrl;
+  late final TextEditingController _handlingCtrl;
+  late final TextEditingController _warrantyPeriodCtrl;
+  late final TextEditingController _returnDaysCtrl;
+  late final TextEditingController _notesCtrl;
+
+  late String _prodType;
+  late String _currency;
+  late String _taxType;
+  late String _stockUnit;
+  late String _category;
+  late String _subCategory;
+  late String _supplier;
+  late String _rack;
+  late String _zone;
+  late String _storageCond;
+  late String _weightUnit;
+  late String _dimensionUnit;
+  late String _size;
+  late String _bulkUnit;
+  late String _countryOfOrigin;
+  late String _shippingClass;
+  late String _warrantyUnit;
+  late bool _hasExpiry;
+  late bool _isBatch;
+  late bool _isSerial;
+  late bool _isExpiryManaged;
+  late bool _isBulkManaged;
+  late bool _hasIndividualTracking;
+  late bool _dangerousGoods;
+  late bool _isReturnable;
+  int _activeTab = 0;
+  String? _error;
+
+  bool get _isNew => widget.existing == null;
+  bool get _wide => MediaQuery.sizeOf(context).width >= 700;
+
+  String _fmtNum(double v) =>
+      v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.existing;
+    _nameCtrl = TextEditingController(text: p?.name ?? '');
+    _skuCtrl = TextEditingController(text: p?.sku ?? '');
+    _barcodeCtrl = TextEditingController(text: p?.barcode ?? '');
+    _qrCtrl = TextEditingController(text: p?.qrCode ?? '');
+    _descCtrl = TextEditingController(text: p?.description ?? '');
+    _tagsCtrl = TextEditingController(text: p?.tags ?? '');
+    _costCtrl = TextEditingController(
+        text: p != null && p.costPrice > 0 ? _fmtNum(p.costPrice) : '');
+    _sellCtrl = TextEditingController(
+        text: p != null && p.sellingPrice > 0 ? _fmtNum(p.sellingPrice) : '');
+    _landingCtrl = TextEditingController(
+        text: p != null && p.landingCost > 0 ? _fmtNum(p.landingCost) : '');
+    _taxRateCtrl = TextEditingController(
+        text: p != null && p.taxRate > 0 ? _fmtNum(p.taxRate) : '0');
+    _curStockCtrl = TextEditingController(text: _fmtNum(p?.currentStock ?? 0));
+    _minStockCtrl = TextEditingController(
+        text: p != null ? _fmtNum(p.minimumStock) : '5');
+    _maxStockCtrl = TextEditingController(
+        text: p != null ? _fmtNum(p.maximumStock) : '500');
+    _brandCtrl = TextEditingController(text: p?.brand ?? '');
+    _modelCtrl = TextEditingController(text: p?.modelNumber ?? '');
+    _suppSkuCtrl = TextEditingController(text: p?.supplierSku ?? '');
+    _leadCtrl = TextEditingController(
+        text: p != null && p.leadTimeDays > 0 ? '${p.leadTimeDays}' : '');
+    _reorderCtrl = TextEditingController(
+        text: p != null ? _fmtNum(p.reorderPoint) : '10');
+    _palletCtrl = TextEditingController(text: p?.palletNumber ?? '');
+    _shelfCtrl = TextEditingController(text: p?.shelfNumber ?? '');
+    _tempMinCtrl = TextEditingController(text: p?.tempMin ?? '');
+    _tempMaxCtrl = TextEditingController(text: p?.tempMax ?? '');
+    _weightCtrl = TextEditingController(
+        text: p != null && p.weight > 0 ? _fmtNum(p.weight) : '');
+    _lengthCtrl = TextEditingController(text: p?.length ?? '');
+    _widthCtrl = TextEditingController(text: p?.width ?? '');
+    _heightCtrl = TextEditingController(text: p?.height ?? '');
+    _colorCtrl = TextEditingController(text: p?.color ?? '');
+    _materialCtrl = TextEditingController(text: p?.material ?? '');
+    _finishCtrl = TextEditingController(text: p?.finish ?? '');
+    _expiryCtrl = TextEditingController(text: p?.expiryDate ?? '');
+    _mfgDateCtrl = TextEditingController(text: p?.manufacturingDate ?? '');
+    _batchCtrl = TextEditingController(text: p?.batchNumber ?? '');
+    _shelfLifeCtrl = TextEditingController(
+        text: p != null && p.shelfLife > 0 ? '${p.shelfLife}' : '');
+    _defBatchQtyCtrl = TextEditingController(
+        text: p != null && p.defaultBatchQuantity > 0
+            ? _fmtNum(p.defaultBatchQuantity)
+            : '');
+    _hsCodeCtrl = TextEditingController(text: p?.hsCode ?? '');
+    _freightClassCtrl = TextEditingController(text: p?.freightClass ?? '');
+    _stackLimitCtrl = TextEditingController(text: p?.stackingLimit ?? '');
+    _unNumberCtrl = TextEditingController(text: p?.unNumber ?? '');
+    _handlingCtrl = TextEditingController(text: p?.handlingInstructions ?? '');
+    _warrantyPeriodCtrl = TextEditingController(text: p?.warrantyPeriod ?? '');
+    _returnDaysCtrl = TextEditingController(
+        text: p != null ? '${p.returnDays}' : '7');
+    _notesCtrl = TextEditingController(text: p?.notes ?? '');
+
+    _prodType = p?.productType ?? 'Finished Good';
+    _currency = p?.currency ?? 'PKR';
+    _taxType = p?.taxType ?? 'Exclusive';
+    _stockUnit = p?.stockUnit ?? 'Pcs';
+    _category = p?.categoryName ?? '';
+    _subCategory = p?.subCategoryName ?? '';
+    _supplier = p?.supplierName ?? '';
+    _rack = p?.rackLocation ?? '';
+    _zone = p?.zone ?? '';
+    _storageCond = p?.storageCondition ?? 'Ambient';
+    _weightUnit = p?.weightUnit ?? 'KG';
+    _dimensionUnit = p?.dimensionUnit ?? 'CM';
+    _size = p?.size ?? '';
+    _bulkUnit = p?.bulkUnit ?? 'Box';
+    _countryOfOrigin = p?.countryOfOrigin ?? 'Pakistan';
+    _shippingClass = p?.shippingClass ?? '';
+    _warrantyUnit = p?.warrantyUnit ?? 'Months';
+    _hasExpiry = p?.hasExpiry ?? false;
+    _isBatch = p?.isBatchManaged ?? false;
+    _isSerial = p?.isSerialManaged ?? false;
+    _isExpiryManaged = p?.isExpiryManaged ?? false;
+    _isBulkManaged = p?.isBulkManaged ?? false;
+    _hasIndividualTracking = p?.hasIndividualTracking ?? false;
+    _dangerousGoods = p?.dangerousGoods ?? false;
+    _isReturnable = p?.isReturnable ?? true;
+  }
+
+  @override
+  void dispose() {
+    for (final c in [
+      _nameCtrl,
+      _skuCtrl,
+      _barcodeCtrl,
+      _qrCtrl,
+      _descCtrl,
+      _tagsCtrl,
+      _costCtrl,
+      _sellCtrl,
+      _landingCtrl,
+      _taxRateCtrl,
+      _curStockCtrl,
+      _minStockCtrl,
+      _maxStockCtrl,
+      _brandCtrl,
+      _modelCtrl,
+      _suppSkuCtrl,
+      _leadCtrl,
+      _reorderCtrl,
+      _palletCtrl,
+      _shelfCtrl,
+      _tempMinCtrl,
+      _tempMaxCtrl,
+      _weightCtrl,
+      _lengthCtrl,
+      _widthCtrl,
+      _heightCtrl,
+      _colorCtrl,
+      _materialCtrl,
+      _finishCtrl,
+      _expiryCtrl,
+      _mfgDateCtrl,
+      _batchCtrl,
+      _shelfLifeCtrl,
+      _defBatchQtyCtrl,
+      _hsCodeCtrl,
+      _freightClassCtrl,
+      _stackLimitCtrl,
+      _unNumberCtrl,
+      _handlingCtrl,
+      _warrantyPeriodCtrl,
+      _returnDaysCtrl,
+      _notesCtrl,
+    ]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  String _genSku() {
+    final raw = _nameCtrl.text
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9]'), '')
+        .toUpperCase();
+    final prefix =
+        raw.isEmpty ? 'PRD' : raw.substring(0, raw.length.clamp(0, 6));
+    final tail = DateTime.now().millisecondsSinceEpoch.toString();
+    return '$prefix-${tail.substring(tail.length - 6)}';
+  }
+
+  void _save() {
+    final name = _nameCtrl.text.trim();
+    final sku = _skuCtrl.text.trim();
+    final cost = double.tryParse(_costCtrl.text.trim()) ?? 0;
+    final sell = double.tryParse(_sellCtrl.text.trim()) ?? 0;
+    if (name.isEmpty) {
+      setState(() {
+        _activeTab = 0;
+        _error = 'Product name is required';
+      });
+      return;
+    }
+    if (sku.isEmpty) {
+      setState(() {
+        _activeTab = 0;
+        _error = 'SKU is required';
+      });
+      return;
+    }
+    if (sell <= 0) {
+      setState(() {
+        _activeTab = 1;
+        _error = 'Selling price must be > 0';
+      });
+      return;
+    }
+
+    final target = widget.existing ??
+        PosProductItem(
+          id: 'p${DateTime.now().millisecondsSinceEpoch}',
+          name: name,
+          sku: sku,
+        );
+    target.name = name;
+    target.sku = sku;
+    target.barcode = _barcodeCtrl.text.trim();
+    target.qrCode = _qrCtrl.text.trim();
+    target.productType = _prodType;
+    target.description = _descCtrl.text.trim();
+    target.tags = _tagsCtrl.text.trim();
+    target.costPrice = cost;
+    target.sellingPrice = sell;
+    target.landingCost = double.tryParse(_landingCtrl.text.trim()) ?? 0;
+    target.currency = _currency;
+    target.taxRate = double.tryParse(_taxRateCtrl.text.trim()) ?? 0;
+    target.taxType = _taxType;
+    target.stockUnit = _stockUnit;
+    if (_isNew) {
+      target.currentStock = double.tryParse(_curStockCtrl.text.trim()) ?? 0;
+    }
+    target.minimumStock = double.tryParse(_minStockCtrl.text.trim()) ?? 0;
+    target.maximumStock = double.tryParse(_maxStockCtrl.text.trim()) ?? 0;
+    target.categoryName = _category;
+    target.subCategoryName = _subCategory;
+    target.brand = _brandCtrl.text.trim();
+    target.modelNumber = _modelCtrl.text.trim();
+    target.supplierName = _supplier;
+    target.supplierSku = _suppSkuCtrl.text.trim();
+    target.leadTimeDays = int.tryParse(_leadCtrl.text.trim()) ?? 0;
+    target.reorderPoint = double.tryParse(_reorderCtrl.text.trim()) ?? 0;
+    target.rackLocation = _rack;
+    target.zone = _zone;
+    target.palletNumber = _palletCtrl.text.trim();
+    target.shelfNumber = _shelfCtrl.text.trim();
+    target.storageCondition = _storageCond;
+    target.tempMin = _tempMinCtrl.text.trim();
+    target.tempMax = _tempMaxCtrl.text.trim();
+    target.weight = double.tryParse(_weightCtrl.text.trim()) ?? 0;
+    target.weightUnit = _weightUnit;
+    target.dimensionUnit = _dimensionUnit;
+    target.length = _lengthCtrl.text.trim();
+    target.width = _widthCtrl.text.trim();
+    target.height = _heightCtrl.text.trim();
+    target.size = _size;
+    target.color = _colorCtrl.text.trim();
+    target.material = _materialCtrl.text.trim();
+    target.finish = _finishCtrl.text.trim();
+    target.hasExpiry = _hasExpiry;
+    target.isBatchManaged = _isBatch;
+    target.isSerialManaged = _isSerial;
+    target.isExpiryManaged = _isExpiryManaged;
+    target.expiryDate = _expiryCtrl.text.trim();
+    target.manufacturingDate = _mfgDateCtrl.text.trim();
+    target.batchNumber = _batchCtrl.text.trim();
+    target.shelfLife = int.tryParse(_shelfLifeCtrl.text.trim()) ?? 0;
+    target.isBulkManaged = _isBulkManaged;
+    target.hasIndividualTracking = _hasIndividualTracking;
+    target.bulkUnit = _bulkUnit;
+    target.defaultBatchQuantity =
+        double.tryParse(_defBatchQtyCtrl.text.trim()) ?? 0;
+    target.hsCode = _hsCodeCtrl.text.trim();
+    target.countryOfOrigin = _countryOfOrigin;
+    target.shippingClass = _shippingClass;
+    target.freightClass = _freightClassCtrl.text.trim();
+    target.stackingLimit = _stackLimitCtrl.text.trim();
+    target.dangerousGoods = _dangerousGoods;
+    target.unNumber = _unNumberCtrl.text.trim();
+    target.handlingInstructions = _handlingCtrl.text.trim();
+    target.warrantyPeriod = _warrantyPeriodCtrl.text.trim();
+    target.warrantyUnit = _warrantyUnit;
+    target.isReturnable = _isReturnable;
+    target.returnDays = int.tryParse(_returnDaysCtrl.text.trim()) ?? 7;
+    target.notes = _notesCtrl.text.trim();
+    if (_isNew) _products.insert(0, target);
+
+    Navigator.of(context).pop(true);
+  }
+
+  Future<void> _quickAddCategory({required bool isSub}) async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(isSub ? 'Add sub-category' : 'Add category',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: _boxDeco().copyWith(hintText: 'Name *'),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: ProdColors.brand,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Add & select'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty) return;
+    setState(() {
+      if (isSub) {
+        final list =
+            _productSubCategories.putIfAbsent(_category, () => <String>[]);
+        if (!list.contains(name)) list.add(name);
+        _subCategory = name;
+      } else {
+        if (!_productCategories.contains(name)) {
+          _productCategories.add(name);
+          _productSubCategories[name] = <String>[];
+        }
+        _category = name;
+        _subCategory = '';
+      }
+    });
+  }
+
+  Future<void> _pickDate(TextEditingController ctrl,
+      {bool autoCalcExpiry = false}) async {
+    final now = DateTime.now();
+    final initial = DateTime.tryParse(ctrl.text.trim()) ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2040),
+    );
+    if (picked == null) return;
+    final iso =
+        '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+    setState(() {
+      ctrl.text = iso;
+      if (autoCalcExpiry) _autoFillExpiry();
+    });
+  }
+
+  void _autoFillExpiry() {
+    final mfg = DateTime.tryParse(_mfgDateCtrl.text.trim());
+    final days = int.tryParse(_shelfLifeCtrl.text.trim()) ?? 0;
+    if (mfg != null && days > 0) {
+      final exp = mfg.add(Duration(days: days));
+      _expiryCtrl.text =
+          '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}';
+    }
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 1400),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final subs = _category.isNotEmpty
+        ? (_productSubCategories[_category] ?? const <String>[])
+        : const <String>[];
+    const tabLabels = [
+      'Basic Info',
+      'Pricing & Stock',
+      'Category & Supplier',
+      'Warehouse',
+      'Physical',
+      'Expiry & Batch',
+      'Shipping',
+      'Barcode',
+      'Custom',
+    ];
+
+    return Scaffold(
+      backgroundColor: ProdColors.bg,
+      appBar: AppBar(
+        backgroundColor: ProdColors.brand,
+        foregroundColor: Colors.white,
+        title: Text(_isNew ? 'Add Product' : 'Edit Product'),
+      ),
+      body: Column(
+        children: [
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: tabLabels.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, i) {
+                  final active = _activeTab == i;
+                  return ChoiceChip(
+                    label: Text(tabLabels[i]),
+                    selected: active,
+                    selectedColor: ProdColors.brand,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: active ? Colors.white : ProdColors.ink,
+                    ),
+                    onSelected: (_) => setState(() => _activeTab = i),
+                  );
+                },
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: ProdColors.line),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 860),
+                  child: Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: ProdColors.line),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_activeTab == 0) ...[
+                          _field('Product Name *', _nameCtrl),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Expanded(child: _field('SKU *', _skuCtrl)),
+                              const SizedBox(width: 8),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: OutlinedButton(
+                                  onPressed: () =>
+                                      setState(() => _skuCtrl.text = _genSku()),
+                                  child: const Text('Auto'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          _codeCard(
+                            title: 'Barcode',
+                            subtitle:
+                                'Scan an existing product barcode, or auto-generate from SKU. This number is used on sales.',
+                            fieldLabel: 'Barcode number',
+                            ctrl: _barcodeCtrl,
+                            isQr: false,
+                          ),
+                          _codeCard(
+                            title: 'Product QR',
+                            subtitle:
+                                'Scan an existing QR, or auto-generate from SKU. This number is used on sales.',
+                            fieldLabel: 'QR number',
+                            ctrl: _qrCtrl,
+                            isQr: true,
+                          ),
+                          _dropdown(
+                            'Product Type',
+                            _prodType,
+                            const ['Finished Good', 'Raw Material', 'Service'],
+                            (v) => setState(
+                                () => _prodType = v ?? 'Finished Good'),
+                          ),
+                          _field('Description', _descCtrl, lines: 2),
+                          _field('Tags (comma separated)', _tagsCtrl),
+                        ] else if (_activeTab == 1) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Cost Price *', _costCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field('Selling Price *', _sellCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Landing Cost', _landingCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _dropdown(
+                                  'Currency *',
+                                  _currency,
+                                  const ['PKR', 'USD', 'EUR', 'GBP'],
+                                  (v) =>
+                                      setState(() => _currency = v ?? 'PKR'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Tax Rate (%)', _taxRateCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _dropdown(
+                                  'Tax Type',
+                                  _taxType,
+                                  const ['Exclusive', 'Inclusive'],
+                                  (v) => setState(
+                                      () => _taxType = v ?? 'Exclusive'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _dropdown(
+                                  'Stock Unit',
+                                  _stockUnit,
+                                  const ['Pcs', 'KG', 'Meter', 'Box'],
+                                  (v) =>
+                                      setState(() => _stockUnit = v ?? 'Pcs'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field(
+                                  'Current Stock',
+                                  _curStockCtrl,
+                                  readOnly: !_isNew,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                          decimal: true),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Minimum Stock', _minStockCtrl,
+                                    keyboard: TextInputType.number),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field('Maximum Stock', _maxStockCtrl,
+                                    keyboard: TextInputType.number),
+                              ),
+                            ],
+                          ),
+                        ] else if (_activeTab == 2) ...[
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Expanded(
+                                child: _dropdown(
+                                  'Category *',
+                                  _category.isEmpty ? null : _category,
+                                  _productCategories,
+                                  (v) => setState(() {
+                                    _category = v ?? '';
+                                    _subCategory = '';
+                                  }),
+                                  hint: 'Select category...',
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: OutlinedButton(
+                                  onPressed: () =>
+                                      _quickAddCategory(isSub: false),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(44, 44),
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  child: const Icon(Icons.add_rounded),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Expanded(
+                                child: _dropdown(
+                                  'Sub-Category',
+                                  subs.contains(_subCategory)
+                                      ? _subCategory
+                                      : null,
+                                  subs,
+                                  (v) =>
+                                      setState(() => _subCategory = v ?? ''),
+                                  hint: _category.isEmpty
+                                      ? 'Select category first'
+                                      : 'Select sub-category...',
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: OutlinedButton(
+                                  onPressed: _category.isEmpty
+                                      ? null
+                                      : () => _quickAddCategory(isSub: true),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(44, 44),
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  child: const Icon(Icons.add_rounded),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(child: _field('Brand', _brandCtrl)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                  child: _field('Model Number', _modelCtrl)),
+                            ],
+                          ),
+                          _dropdown(
+                            'Supplier *',
+                            _productSuppliers.contains(_supplier)
+                                ? _supplier
+                                : null,
+                            _productSuppliers,
+                            (v) => setState(() => _supplier = v ?? ''),
+                            hint: 'Select supplier...',
+                          ),
+                          _field('Supplier SKU', _suppSkuCtrl),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Lead Time (Days)', _leadCtrl,
+                                    keyboard: TextInputType.number),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field('Reorder Point', _reorderCtrl,
+                                    keyboard: TextInputType.number),
+                              ),
+                            ],
+                          ),
+                        ] else if (_activeTab == 3) ...[
+                          // Warehouse Tab
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _dropdown(
+                                  'Rack Location',
+                                  _rack.isEmpty ? null : _rack,
+                                  const ['A1', 'A2', 'B1', 'B2'],
+                                  (v) => setState(() => _rack = v ?? ''),
+                                  hint: 'Select rack...',
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _dropdown(
+                                  'Zone',
+                                  _zone.isEmpty ? null : _zone,
+                                  const ['Zone A', 'Zone B', 'Zone C'],
+                                  (v) => setState(() => _zone = v ?? ''),
+                                  hint: 'Select zone...',
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                  child: _field('Pallet Number', _palletCtrl)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                  child: _field('Shelf Number', _shelfCtrl)),
+                            ],
+                          ),
+                          _dropdown(
+                            'Storage Condition',
+                            _storageCond,
+                            const ['Ambient', 'Cold', 'Frozen'],
+                            (v) => setState(
+                                () => _storageCond = v ?? 'Ambient'),
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Temp Min (°C)', _tempMinCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true, signed: true)),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field('Temp Max (°C)', _tempMaxCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true, signed: true)),
+                              ),
+                            ],
+                          ),
+                        ] else if (_activeTab == 4) ...[
+                          // Physical Tab
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Weight', _weightCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _dropdown(
+                                  'Weight Unit',
+                                  _weightUnit,
+                                  const ['KG', 'LB', 'Gram'],
+                                  (v) => setState(
+                                      () => _weightUnit = v ?? 'KG'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _dropdown(
+                                  'Dimension Unit',
+                                  _dimensionUnit,
+                                  const ['CM', 'MM', 'Inch', 'Meter'],
+                                  (v) => setState(
+                                      () => _dimensionUnit = v ?? 'CM'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field('Length', _lengthCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field('Width', _widthCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field('Height', _heightCtrl,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true)),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _dropdown(
+                                  'Size',
+                                  _size.isEmpty ? null : _size,
+                                  const ['S', 'M', 'L', 'XL'],
+                                  (v) => setState(() => _size = v ?? ''),
+                                  hint: 'Select size...',
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(child: _field('Color', _colorCtrl)),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                  child: _field('Material', _materialCtrl)),
+                              const SizedBox(width: 10),
+                              Expanded(child: _field('Finish', _finishCtrl)),
+                            ],
+                          ),
+                        ] else if (_activeTab == 5) ...[
+                          // Expiry & Batch Tab
+                          _groupBox('Tracking Flags', [
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                SizedBox(
+                                  width: _wide ? 240 : double.infinity,
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('Has Expiry',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    value: _hasExpiry,
+                                    onChanged: (v) => setState(
+                                        () => _hasExpiry = v ?? false),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: _wide ? 240 : double.infinity,
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('Batch Managed',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    value: _isBatch,
+                                    onChanged: (v) =>
+                                        setState(() => _isBatch = v ?? false),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: _wide ? 240 : double.infinity,
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('Serial Managed',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    value: _isSerial,
+                                    onChanged: (v) => setState(
+                                        () => _isSerial = v ?? false),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: _wide ? 240 : double.infinity,
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('Expiry Managed',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    value: _isExpiryManaged,
+                                    onChanged: (v) => setState(
+                                        () => _isExpiryManaged = v ?? false),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ]),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _dateField(
+                                  'Expiry Date',
+                                  _expiryCtrl,
+                                  () => _pickDate(_expiryCtrl),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _dateField(
+                                  'Manufacturing Date',
+                                  _mfgDateCtrl,
+                                  () => _pickDate(_mfgDateCtrl,
+                                      autoCalcExpiry: true),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                  child: _field('Batch Number', _batchCtrl)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field(
+                                  'Shelf Life (Days)',
+                                  _shelfLifeCtrl,
+                                  keyboard: TextInputType.number,
+                                  onChanged: (_) =>
+                                      setState(_autoFillExpiry),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          _groupBox('Bulk Management (Cotton/Fabric)', [
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                SizedBox(
+                                  width: _wide ? 240 : double.infinity,
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('Bulk Managed',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    value: _isBulkManaged,
+                                    onChanged: (v) => setState(
+                                        () => _isBulkManaged = v ?? false),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: _wide ? 240 : double.infinity,
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('Individual Tracking',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    value: _hasIndividualTracking,
+                                    onChanged: (v) => setState(() =>
+                                        _hasIndividualTracking = v ?? false),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _dropdown(
+                                    'Bulk Unit',
+                                    _bulkUnit,
+                                    const ['Bale', 'Box', 'Roll', 'Pallet'],
+                                    (v) => setState(
+                                        () => _bulkUnit = v ?? 'Box'),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: _field('Default Batch Quantity',
+                                      _defBatchQtyCtrl,
+                                      keyboard: TextInputType.number),
+                                ),
+                              ],
+                            ),
+                          ]),
+                        ] else if (_activeTab == 6) ...[
+                          // Shipping Tab
+                          Row(
+                            children: [
+                              Expanded(
+                                  child: _field('HS Code', _hsCodeCtrl)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _dropdown(
+                                  'Country of Origin',
+                                  _countryOfOrigin,
+                                  const [
+                                    'Pakistan',
+                                    'China',
+                                    'USA',
+                                    'Turkey',
+                                    'India'
+                                  ],
+                                  (v) => setState(() =>
+                                      _countryOfOrigin = v ?? 'Pakistan'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _dropdown(
+                                  'Shipping Class',
+                                  _shippingClass.isEmpty
+                                      ? null
+                                      : _shippingClass,
+                                  const [
+                                    'Standard',
+                                    'Fragile',
+                                    'Heavy',
+                                    'Express'
+                                  ],
+                                  (v) => setState(
+                                      () => _shippingClass = v ?? ''),
+                                  hint: 'Select class...',
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                  child: _field(
+                                      'Freight Class', _freightClassCtrl)),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field(
+                                    'Stacking Limit', _stackLimitCtrl,
+                                    keyboard: TextInputType.number),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field('UN Number', _unNumberCtrl),
+                              ),
+                            ],
+                          ),
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Dangerous Goods',
+                                style: TextStyle(fontSize: 13.5)),
+                            value: _dangerousGoods,
+                            onChanged: (v) =>
+                                setState(() => _dangerousGoods = v ?? false),
+                          ),
+                          _field('Handling Instructions', _handlingCtrl),
+                        ] else if (_activeTab == 7) ...[
+                          // Barcode & QR Tab
+                          _barcodeTab(),
+                        ] else ...[
+                          // Custom Tab
+                          _groupBox('Warranty & Return', [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _field(
+                                      'Warranty Period', _warrantyPeriodCtrl,
+                                      keyboard: TextInputType.number),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: _dropdown(
+                                    'Warranty Unit',
+                                    _warrantyUnit,
+                                    const ['Days', 'Months', 'Years'],
+                                    (v) => setState(
+                                        () => _warrantyUnit = v ?? 'Months'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('Is Returnable',
+                                        style: TextStyle(fontSize: 13.5)),
+                                    value: _isReturnable,
+                                    onChanged: (v) => setState(
+                                        () => _isReturnable = v ?? true),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: _field('Return Days', _returnDaysCtrl,
+                                      keyboard: TextInputType.number),
+                                ),
+                              ],
+                            ),
+                          ]),
+                          _groupBox('Additional Notes', [
+                            _field('Notes', _notesCtrl, lines: 3),
+                          ]),
+                        ],
+                        if (_error != null) ...[
+                          const SizedBox(height: 8),
+                          Text(_error!,
+                              style: const TextStyle(
+                                  color: ProdColors.red, fontSize: 12.5)),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(top: BorderSide(color: ProdColors.line)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: const Text('Cancel'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: ElevatedButton(
+                  onPressed: _save,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: ProdColors.brand,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: const Text('Save Product',
+                      style: TextStyle(fontWeight: FontWeight.w800)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _field(
+    String label,
+    TextEditingController ctrl, {
+    TextInputType? keyboard,
+    int lines = 1,
+    bool readOnly = false,
+    ValueChanged<String>? onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(label,
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ),
+          TextField(
+            controller: ctrl,
+            keyboardType: keyboard,
+            maxLines: lines,
+            readOnly: readOnly,
+            onChanged: onChanged,
+            decoration: _boxDeco(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dateField(
+    String label,
+    TextEditingController ctrl,
+    VoidCallback onPick,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(label,
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ),
+          TextField(
+            controller: ctrl,
+            readOnly: true,
+            onTap: onPick,
+            decoration: _boxDeco().copyWith(
+              hintText: 'YYYY-MM-DD',
+              suffixIcon: IconButton(
+                onPressed: onPick,
+                icon: const Icon(Icons.calendar_today_outlined, size: 18),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _groupBox(String title, List<Widget> children) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: ProdColors.bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: ProdColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: ProdColors.ink)),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _codeCard({
+    required String title,
+    required String subtitle,
+    required String fieldLabel,
+    required TextEditingController ctrl,
+    required bool isQr,
+  }) {
+    final val = ctrl.text.trim();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: ProdColors.bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: ProdColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 2),
+                    Text(subtitle,
+                        style: const TextStyle(
+                            fontSize: 11.5, color: ProdColors.muted)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  if (_skuCtrl.text.trim().isEmpty) {
+                    _skuCtrl.text = _genSku();
+                  }
+                  setState(() {
+                    ctrl.text =
+                        '${isQr ? 'QR' : 'BC'}-${_skuCtrl.text.trim()}';
+                  });
+                },
+                icon: const Icon(Icons.autorenew_rounded, size: 16),
+                label: const Text('Auto'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: ProdColors.brand,
+                  side: const BorderSide(color: ProdColors.brand),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                  textStyle: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: ctrl,
+            onChanged: (_) => setState(() {}),
+            decoration: _boxDeco().copyWith(
+              labelText: fieldLabel,
+              hintText: isQr
+                  ? 'Scan or auto-generate a QR number'
+                  : 'Scan or auto-generate a barcode',
+            ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: ProdColors.line),
+            ),
+            child: Column(
+              children: [
+                if (val.isNotEmpty) ...[
+                  Text(
+                    val,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Ready for POS / sales scanning',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: ProdColors.green),
+                  ),
+                ] else
+                  Text(
+                    isQr
+                        ? 'Scan a QR or auto-generate from SKU'
+                        : 'Scan a barcode or auto-generate from SKU',
+                    style: const TextStyle(
+                        fontSize: 11.5, color: ProdColors.muted),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _barcodeTab() {
+    final bc = _barcodeCtrl.text.trim().isNotEmpty
+        ? _barcodeCtrl.text.trim()
+        : _skuCtrl.text.trim();
+    final qr = _qrCtrl.text.trim();
+    final sku = _skuCtrl.text.trim();
+
+    final barcodePanel = _codePanel(
+      heading: 'BARCODE',
+      code: bc,
+      formatLabel: 'CODE128',
+      emptyLabel: 'No barcode assigned',
+      codeRowLabel: 'Barcode No.',
+      sku: sku,
+      onAuto: () {
+        if (_skuCtrl.text.trim().isEmpty) _skuCtrl.text = _genSku();
+        setState(() => _barcodeCtrl.text = 'BC-${_skuCtrl.text.trim()}');
+      },
+      onPrint: () => _toast(
+          bc.isEmpty ? 'No barcode to print' : 'Barcode $bc sent to printer'),
+    );
+
+    final qrPanel = _codePanel(
+      heading: 'QR CODE',
+      code: qr,
+      formatLabel: 'QR Code',
+      emptyLabel: 'No QR code assigned',
+      codeRowLabel: 'QR Code',
+      sku: sku,
+      onAuto: () {
+        if (_skuCtrl.text.trim().isEmpty) _skuCtrl.text = _genSku();
+        setState(() => _qrCtrl.text = 'QR-${_skuCtrl.text.trim()}');
+      },
+      onPrint: () => _toast(
+          qr.isEmpty ? 'No QR code to print' : 'QR $qr sent to printer'),
+    );
+
+    if (_wide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: barcodePanel),
+          const SizedBox(width: 16),
+          Expanded(child: qrPanel),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        barcodePanel,
+        const SizedBox(height: 16),
+        qrPanel,
+      ],
+    );
+  }
+
+  Widget _codePanel({
+    required String heading,
+    required String code,
+    required String formatLabel,
+    required String emptyLabel,
+    required String codeRowLabel,
+    required String sku,
+    required VoidCallback onAuto,
+    required VoidCallback onPrint,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: ProdColors.bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: ProdColors.line),
+      ),
+      child: Column(
+        children: [
+          Text(
+            heading,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: ProdColors.muted,
+              letterSpacing: 0.8,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 110),
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: ProdColors.line),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (code.isNotEmpty) ...[
+                  Text(
+                    code,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.5,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(formatLabel,
+                      style: const TextStyle(
+                          fontSize: 11.5, color: ProdColors.muted)),
+                ] else
+                  Text(emptyLabel,
+                      style: const TextStyle(
+                          fontSize: 13, color: ProdColors.muted)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          _kvRow(codeRowLabel, code.isEmpty ? '—' : code, mono: true),
+          _kvRow('Format', formatLabel),
+          _kvRow('SKU', sku.isEmpty ? '—' : sku, mono: true),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                onPressed: onAuto,
+                icon: const Icon(Icons.autorenew_rounded, size: 16),
+                label: const Text('Auto generate'),
+              ),
+              OutlinedButton.icon(
+                onPressed: onPrint,
+                icon: const Icon(Icons.print_outlined, size: 16),
+                label: const Text('Print'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _kvRow(String k, String v, {bool mono = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(k,
+              style: const TextStyle(fontSize: 12.5, color: ProdColors.muted)),
+          Text(
+            v,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontFamily: mono ? 'monospace' : null,
+              fontWeight: FontWeight.w600,
+              color: ProdColors.ink,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dropdown(
+    String label,
+    String? value,
+    List<String> items,
+    ValueChanged<String?> onChanged, {
+    String? hint,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(label,
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ),
+          DropdownButtonFormField<String>(
+            initialValue: value,
+            isDense: true,
+            hint: hint == null ? null : Text(hint),
+            decoration: _boxDeco(),
+            items: [
+              for (final item in items)
+                DropdownMenuItem(value: item, child: Text(item)),
+            ],
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  InputDecoration _boxDeco() {
+    return InputDecoration(
+      filled: true,
+      fillColor: ProdColors.bg,
+      isDense: true,
+      contentPadding:
+          const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: ProdColors.line),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: ProdColors.line),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: ProdColors.brand),
+      ),
+    );
+  }
+}
+
