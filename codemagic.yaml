@@ -1,0 +1,23 @@
+workflows:
+  android-apk-workflow:
+    name: Bisonstechs POS Android APK
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      java: 17
+    scripts:
+      - name: Get Flutter dependencies
+        script: |
+          flutter pub get
+      - name: Analyze & run unit tests
+        script: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test test/auth_logic_test.dart
+      - name: Build Android release APK
+        script: |
+          flutter build apk --release
+    artifacts:
+      - build/**/outputs/**/*.apk
+      - build/**/outputs/**/mapping.txt
+      - flutter_drive.log

@@ -343,7 +343,6 @@ class PosDataService {
       }
     }
 
-    // 2. Refresh catalog
     await MasterSyncService.instance.refreshCatalog(token);
   }
 

@@ -12,7 +12,6 @@ class ApiClient {
 
   final http.Client _client = http.Client();
 
-  /// Active company for this POS session — sent as X-Company-Id on every API call.
   String _activeCompanyId = '';
 
   String get activeCompanyId => _activeCompanyId;
