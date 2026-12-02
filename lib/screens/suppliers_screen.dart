@@ -3,15 +3,23 @@ import 'package:flutter/material.dart';
 
 // ── Colors aligned with desktop sell + Flutter POS shell ──────────────
 class SuppColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF10B981);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
   static const red = Color(0xFFEF4444);
   static const orange = Color(0xFFF97316);
+  static const pillBg = Color(0xFFF1F1F4);
+  static const pastelPalette = [
+    Color(0xFFBCE3F7),
+    Color(0xFFFDF196),
+    Color(0xFFC9F2A8),
+    Color(0xFFC5B9F5),
+    Color(0xFFF9B994),
+  ];
 }
 
 // ── Model ─────────────────────────────────────────────────────────────
@@ -215,14 +223,13 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: SuppColors.brand,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     textStyle: const TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 13,
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
+                    shape: const StadiumBorder(),
                   ),
                 ),
               ),
@@ -305,6 +312,10 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       selected: active,
       onSelected: (_) => setState(() => _filter = value),
       selectedColor: SuppColors.brand,
+      backgroundColor: SuppColors.pillBg,
+      side: const BorderSide(color: SuppColors.line),
+      shape: const StadiumBorder(),
+      showCheckmark: false,
       labelStyle: TextStyle(
         fontSize: 12,
         fontWeight: FontWeight.w700,
@@ -352,14 +363,17 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   Widget _supplierTile(PosSupplier s) {
     final active = s.status != 'inactive';
+    final pastel = SuppColors.pastelPalette[
+        (s.name.isEmpty ? 0 : s.name.codeUnitAt(0)) %
+            SuppColors.pastelPalette.length];
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(18),
       onTap: () => _openSupplierDetail(s),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: SuppColors.card,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(color: SuppColors.line),
         ),
         child: Row(
@@ -370,17 +384,15 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               height: 44,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: active
-                    ? SuppColors.brand.withValues(alpha: 0.12)
-                    : SuppColors.muted.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
+                color: active ? pastel : SuppColors.pillBg,
+                shape: BoxShape.circle,
               ),
               child: Text(
                 s.name.isNotEmpty ? s.name[0].toUpperCase() : '?',
                 style: TextStyle(
-                  fontSize: 20,
+                  fontSize: 18,
                   fontWeight: FontWeight.w800,
-                  color: active ? SuppColors.brand : SuppColors.muted,
+                  color: active ? SuppColors.ink : SuppColors.muted,
                 ),
               ),
             ),

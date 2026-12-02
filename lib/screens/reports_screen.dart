@@ -1,19 +1,21 @@
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:bisonstechs_pos_mobile/services/report_export_service.dart';
 import 'package:flutter/material.dart';
 
 // ── Colors aligned with desktop pos-reports.js + Flutter POS shell ────
 class RptColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF10B981);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
   static const red = Color(0xFFEF4444);
   static const orange = Color(0xFFF97316);
   static const purple = Color(0xFF8B5CF6);
+  static const pillBg = Color(0xFFF1F1F4);
 }
 
 String _pkr(double v) {
@@ -119,6 +121,207 @@ class _ReportsScreenState extends State<ReportsScreen> {
   String _report = 'summary'; // summary | items | categories | payments | returns
   final _searchCtrl = TextEditingController();
   String _search = '';
+  bool _exporting = false;
+
+  String get _presetLabel => switch (_preset) {
+        'today' => 'Today',
+        'yesterday' => 'Yesterday',
+        'week' => 'This week',
+        'month' => 'This month',
+        _ => 'Last 30 days',
+      };
+
+  ReportExportData _buildExportData() {
+    final sales = _filteredSales;
+    final returns = _filteredReturns;
+    final gross = sales.fold(0.0, (s, x) => s + x.gross);
+    final discounts = sales.fold(0.0, (s, x) => s + x.discount);
+    final refunds = returns.fold(0.0, (s, x) => s + x.amount);
+    final cogs = sales.fold(0.0, (s, x) => s + x.cost);
+    final tax = sales.fold(0.0, (s, x) => s + x.tax);
+    final netSales = gross - discounts - refunds;
+    final grossProfit = netSales - cogs;
+    final avgSale = sales.isEmpty ? 0.0 : netSales / sales.length;
+    final itemsSold = sales.fold(0.0, (s, x) => s + x.itemsCount);
+
+    final summary = <(String, String)>[
+      ('Gross sales', _pkr(gross)),
+      ('Refunds', _pkr(refunds)),
+      ('Discounts', _pkr(discounts)),
+      ('Net sales', _pkr(netSales)),
+      ('Gross profit', _pkr(grossProfit)),
+      ('Margin', _pct(grossProfit, netSales)),
+    ];
+
+    switch (_report) {
+      case 'items':
+        final byKey = <String, ({String name, String sku, double qty, double net, double profit})>{};
+        for (final s in sales) {
+          for (final l in s.lines) {
+            final cur = byKey[l.sku];
+            byKey[l.sku] = (
+              name: l.name,
+              sku: l.sku,
+              qty: (cur?.qty ?? 0) + l.qty,
+              net: (cur?.net ?? 0) + l.net,
+              profit: (cur?.profit ?? 0) + l.profit,
+            );
+          }
+        }
+        final itemRows = byKey.values
+            .where((r) =>
+                _search.isEmpty ||
+                r.name.toLowerCase().contains(_search) ||
+                r.sku.toLowerCase().contains(_search))
+            .toList()
+          ..sort((a, b) => b.net.compareTo(a.net));
+        return ReportExportData(
+          title: 'POS Sales by Item Report',
+          periodLabel: _presetLabel,
+          fileSlug: 'pos_items_report',
+          summaryRows: summary,
+          headers: const ['Item', 'SKU', 'Qty', 'Net Sales', 'Profit'],
+          rows: [
+            for (final r in itemRows)
+              [
+                r.name,
+                r.sku,
+                r.qty.toStringAsFixed(0),
+                _pkr(r.net),
+                _pkr(r.profit),
+              ],
+          ],
+        );
+
+      case 'categories':
+        final byCat = <String, ({double qty, double net, double profit})>{};
+        for (final s in sales) {
+          for (final l in s.lines) {
+            final cur = byCat[l.category];
+            byCat[l.category] = (
+              qty: (cur?.qty ?? 0) + l.qty,
+              net: (cur?.net ?? 0) + l.net,
+              profit: (cur?.profit ?? 0) + l.profit,
+            );
+          }
+        }
+        final cats = byCat.entries.toList()
+          ..sort((a, b) => b.value.net.compareTo(a.value.net));
+        return ReportExportData(
+          title: 'POS Sales by Category Report',
+          periodLabel: _presetLabel,
+          fileSlug: 'pos_categories_report',
+          summaryRows: summary,
+          headers: const ['Category', 'Qty', 'Net Sales', 'Profit'],
+          rows: [
+            for (final e in cats)
+              [
+                e.key,
+                e.value.qty.toStringAsFixed(0),
+                _pkr(e.value.net),
+                _pkr(e.value.profit),
+              ],
+          ],
+        );
+
+      case 'payments':
+        final byPay = <String, ({int count, double amount})>{};
+        for (final s in sales) {
+          final cur = byPay[s.paymentMethod];
+          byPay[s.paymentMethod] = (
+            count: (cur?.count ?? 0) + 1,
+            amount: (cur?.amount ?? 0) + s.total,
+          );
+        }
+        return ReportExportData(
+          title: 'POS Sales by Payment Method',
+          periodLabel: _presetLabel,
+          fileSlug: 'pos_payments_report',
+          summaryRows: summary,
+          headers: const ['Payment Method', 'Transactions', 'Total Amount'],
+          rows: [
+            for (final e in byPay.entries)
+              [e.key, '${e.value.count}', _pkr(e.value.amount)],
+          ],
+        );
+
+      case 'returns':
+        return ReportExportData(
+          title: 'POS Returns Report',
+          periodLabel: _presetLabel,
+          fileSlug: 'pos_returns_report',
+          summaryRows: summary,
+          headers: const ['Invoice', 'Date', 'Method', 'Reason', 'Amount'],
+          rows: [
+            for (final r in returns)
+              [
+                r.invoice,
+                r.at.toIso8601String().split('T').first,
+                r.method,
+                r.reason,
+                _pkr(r.amount),
+              ],
+          ],
+        );
+
+      default:
+        return ReportExportData(
+          title: 'POS Sales Summary Report',
+          periodLabel: _presetLabel,
+          fileSlug: 'pos_sales_summary',
+          summaryRows: [
+            ...summary,
+            ('Transactions', '${sales.length}'),
+            ('Items sold', itemsSold.toStringAsFixed(0)),
+            ('Average sale', _pkr(avgSale)),
+            ('Tax collected', _pkr(tax)),
+          ],
+          headers: const ['Invoice', 'Customer', 'Method', 'Items', 'Total'],
+          rows: [
+            for (final s in sales)
+              [
+                s.invoice,
+                s.customer,
+                s.paymentMethod,
+                s.itemsCount.toStringAsFixed(0),
+                _pkr(s.total),
+              ],
+          ],
+        );
+    }
+  }
+
+  Future<void> _handleExport({required bool asPdf}) async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final data = _buildExportData();
+      final res = asPdf
+          ? await ReportExportService.instance.exportPdf(data)
+          : await ReportExportService.instance.exportExcel(data);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.shared
+                ? '${asPdf ? 'PDF' : 'Excel'} report ready'
+                : 'Saved ${asPdf ? 'PDF' : 'Excel'}: ${res.filePath}',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Export failed: $e'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
 
   bool get _wide => MediaQuery.sizeOf(context).width >= 800;
 
@@ -281,6 +484,42 @@ class _ReportsScreenState extends State<ReportsScreen> {
               SizedBox(
                 height: 36,
                 child: OutlinedButton.icon(
+                  onPressed: _exporting ? null : () => _handleExport(asPdf: false),
+                  icon: const Icon(Icons.table_chart_outlined, size: 16),
+                  label: const Text('Excel'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: RptColors.ink,
+                    backgroundColor: RptColors.pillBg,
+                    side: const BorderSide(color: RptColors.line),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    textStyle: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 12.5),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                height: 36,
+                child: ElevatedButton.icon(
+                  onPressed: _exporting ? null : () => _handleExport(asPdf: true),
+                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                  label: const Text('PDF'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: RptColors.ink,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    textStyle: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 12.5),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              SizedBox(
+                height: 36,
+                child: OutlinedButton(
                   onPressed: () {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
@@ -291,14 +530,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     );
                     setState(() {});
                   },
-                  icon: const Icon(Icons.refresh_rounded, size: 17),
-                  label: const Text('Refresh'),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: RptColors.brand,
+                    backgroundColor: RptColors.pillBg,
                     side: const BorderSide(color: RptColors.line),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(36, 36),
+                    shape: const StadiumBorder(),
                   ),
+                  child: const Icon(Icons.refresh_rounded, size: 18),
                 ),
               ),
             ],
@@ -317,6 +557,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   label: Text(label),
                   selected: active,
                   selectedColor: RptColors.brand,
+                  backgroundColor: RptColors.pillBg,
+                  side: const BorderSide(color: RptColors.line),
+                  shape: const StadiumBorder(),
+                  showCheckmark: false,
                   labelStyle: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -342,6 +586,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   label: Text(label),
                   selected: active,
                   selectedColor: RptColors.ink,
+                  backgroundColor: RptColors.pillBg,
+                  side: const BorderSide(color: RptColors.line),
+                  shape: const StadiumBorder(),
+                  showCheckmark: false,
                   labelStyle: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,

@@ -204,7 +204,8 @@ String _fmtTime(DateTime d) {
 
 // ── Restaurant Module Screen (Separate module with Sidebar) ──────────
 class RestaurantModuleScreen extends StatefulWidget {
-  const RestaurantModuleScreen({super.key});
+  final String initialSection;
+  const RestaurantModuleScreen({super.key, this.initialSection = 'kds'});
 
   @override
   State<RestaurantModuleScreen> createState() =>
@@ -213,7 +214,7 @@ class RestaurantModuleScreen extends StatefulWidget {
 
 class _RestaurantModuleScreenState extends State<RestaurantModuleScreen> {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
-  String _section = 'kds'; // kds | ready | order
+  late String _section = widget.initialSection; // kds | ready | order
 
   // KDS state
   String _stationFilter = '';

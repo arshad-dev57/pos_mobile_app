@@ -1,16 +1,25 @@
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:bisonstechs_pos_mobile/widgets/barcode_scanner_page.dart';
 import 'package:flutter/material.dart';
 
 class ProdColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF10B981);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
   static const red = Color(0xFFEF4444);
   static const amber = Color(0xFFF59E0B);
+  static const pillBg = Color(0xFFF1F1F4);
+  static const pastelPalette = [
+    Color(0xFFBCE3F7),
+    Color(0xFFFDF196),
+    Color(0xFFC9F2A8),
+    Color(0xFFC5B9F5),
+    Color(0xFFF9B994),
+  ];
 }
 
 String _pkr(double v) {
@@ -240,6 +249,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
             name: (p['name'] ?? 'Product').toString(),
             sku: (p['sku'] ?? '').toString(),
             barcode: (p['barcode'] ?? '').toString(),
+            qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
             description: (p['description'] ?? '').toString(),
             costPrice: double.tryParse('${p['costPrice'] ?? p['cost'] ?? 0}') ?? 0,
             sellingPrice:
@@ -351,13 +361,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 label: Text(_wide ? 'Scan QR/Barcode' : 'Scan'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: ProdColors.brand,
+                  backgroundColor: ProdColors.pillBg,
                   side: const BorderSide(color: ProdColors.line),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                   minimumSize: const Size(0, 38),
                   textStyle: const TextStyle(
                       fontWeight: FontWeight.w700, fontSize: 12.5),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
+                  shape: const StadiumBorder(),
                 ),
               ),
               const SizedBox(width: 8),
@@ -370,11 +380,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: ProdColors.brand,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     textStyle: const TextStyle(
                         fontWeight: FontWeight.w700, fontSize: 13),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
+                    shape: const StadiumBorder(),
                   ),
                 ),
               ),
@@ -413,6 +423,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
       selected: active,
       onSelected: (_) => setState(() => _stockFilter = value),
       selectedColor: ProdColors.brand,
+      backgroundColor: ProdColors.pillBg,
+      side: const BorderSide(color: ProdColors.line),
+      shape: const StadiumBorder(),
+      showCheckmark: false,
       labelStyle: TextStyle(
         fontSize: 12,
         fontWeight: FontWeight.w700,
@@ -460,14 +474,17 @@ class _ProductsScreenState extends State<ProductsScreen> {
         : (p.currentStock <= p.minimumStock
             ? ProdColors.amber
             : ProdColors.green);
+    final pastel = ProdColors.pastelPalette[
+        (p.name.isEmpty ? 0 : p.name.codeUnitAt(0)) %
+            ProdColors.pastelPalette.length];
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(18),
       onTap: () => _openProductForm(p),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: ProdColors.card,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(color: ProdColors.line),
         ),
         child: Row(
@@ -478,11 +495,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
               height: 44,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: ProdColors.brand.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(10),
+                color: pastel,
+                shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.inventory_2_rounded,
-                  color: ProdColors.brand, size: 22),
+              child: const Icon(Icons.inventory_2_outlined,
+                  color: ProdColors.ink, size: 21),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -663,6 +680,17 @@ class _ProductsScreenState extends State<ProductsScreen> {
           decoration: _fieldDeco(
             hint: 'Scan or type barcode, QR, or SKU...',
             icon: Icons.qr_code_scanner_rounded,
+          ).copyWith(
+            suffixIcon: IconButton(
+              tooltip: 'Open camera scanner',
+              icon: const Icon(Icons.camera_alt_rounded, color: ProdColors.brand),
+              onPressed: () async {
+                final scanned = await BarcodeScannerPage.scan(ctx);
+                if (scanned != null && scanned.isNotEmpty && ctx.mounted) {
+                  Navigator.pop(ctx, scanned);
+                }
+              },
+            ),
           ),
           onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
         ),
@@ -680,7 +708,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
         ],
       ),
     );
-    ctrl.dispose();
+    Future.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     if (code == null || code.isEmpty || !mounted) return;
     final lower = code.toLowerCase();
     final match = _products.cast<PosProductItem?>().firstWhere(
@@ -1111,6 +1139,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
       'name': target.name,
       'sku': target.sku,
       'barcode': target.barcode,
+      'qrCode': target.qrCode,
       'description': target.description,
       'costPrice': target.costPrice,
       'sellingPrice': target.sellingPrice,
@@ -1157,7 +1186,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
         ],
       ),
     );
-    ctrl.dispose();
+    Future.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     if (name == null || name.isEmpty) return;
     setState(() {
       if (isSub) {
@@ -2103,6 +2132,30 @@ class _ProductFormPageState extends State<ProductFormPage> {
                 ),
               ),
               const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final scanned = await BarcodeScannerPage.scan(
+                    context,
+                    title: isQr ? 'Scan Product QR' : 'Scan Product Barcode',
+                    subtitle: isQr
+                        ? 'Point camera at the product QR code'
+                        : 'Point camera at the product barcode',
+                  );
+                  if (scanned == null || scanned.isEmpty || !mounted) return;
+                  setState(() => ctrl.text = scanned);
+                },
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                label: const Text('Scan'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: ProdColors.brand,
+                  side: const BorderSide(color: ProdColors.brand),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                  textStyle: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+              ),
+              const SizedBox(width: 6),
               OutlinedButton.icon(
                 onPressed: () {
                   if (_skuCtrl.text.trim().isEmpty) {

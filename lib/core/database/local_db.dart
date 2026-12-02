@@ -269,5 +269,68 @@ class LocalDb {
 
   Future<void> saveReceiptSettings(Map<String, dynamic>? settings) =>
       writeJson('receipt_settings.json', settings);
+
+  Future<Map<String, dynamic>> getPosSettings() async {
+    return readJson<Map<String, dynamic>>('pos_settings.json', <String, dynamic>{});
+  }
+
+  Future<void> savePosSettings(Map<String, dynamic> settings) =>
+      writeJson('pos_settings.json', settings);
+
+  Future<Map<String, dynamic>> getRestaurantTokenSettings() async {
+    return readJson<Map<String, dynamic>>(
+        'restaurant_token_settings.json', <String, dynamic>{});
+  }
+
+  Future<void> saveRestaurantTokenSettings(Map<String, dynamic> settings) =>
+      writeJson('restaurant_token_settings.json', settings);
+
+  Future<int> getPendingSyncCount() async {
+    final lists = await Future.wait([
+      getSalesQueue(),
+      getReturnsQueue(),
+      _readMapList('queue_shifts.json'),
+      _readMapList('queue_stock.json'),
+      getSupplierQueue(),
+      getCustomerQueue(),
+    ]);
+    return lists.fold<int>(0, (sum, l) => sum + l.length);
+  }
+
+  Future<String?> exportLocalBackup() async {
+    if (_dbPath.isEmpty) return null;
+    try {
+      final backupDir = Directory(p.join(_basePath, 'backups'));
+      if (!await backupDir.exists()) {
+        await backupDir.create(recursive: true);
+      }
+      final payload = <String, dynamic>{
+        'companyId': _activeCompanyId,
+        'exportedAt': DateTime.now().toIso8601String(),
+        'posSettings': await getPosSettings(),
+        'receiptSettings': await getReceiptSettings(),
+        'tokenSettings': await getRestaurantTokenSettings(),
+        'products': await getProductsCache(),
+        'categories': await getCategoriesCache(),
+        'customers': await getCustomersCache(),
+        'suppliers': await getSuppliersCache(),
+        'salesQueue': await getSalesQueue(),
+        'returnsQueue': await getReturnsQueue(),
+        'heldQueue': await getHeldQueue(),
+        'stockMovements': await getStockMovements(),
+      };
+      final ts = DateTime.now()
+          .toIso8601String()
+          .replaceAll(':', '-')
+          .split('.')
+          .first;
+      final outFile = File(p.join(backupDir.path, 'bison_pos_backup_$ts.json'));
+      await outFile.writeAsString(jsonEncode(payload));
+      return outFile.path;
+    } catch (err) {
+      debugPrint('[LocalDb] exportLocalBackup failed: $err');
+      return null;
+    }
+  }
 }
 

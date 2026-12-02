@@ -1,23 +1,34 @@
+import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/restaurant_screen.dart';
+import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:bisonstechs_pos_mobile/widgets/barcode_scanner_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 // ── Colors aligned with desktop sell + Flutter POS shell ──────────────
 class SellColors {
-  static const brand = Color(0xFF014582);
-  static const brandDark = Color(0xFF01366A);
-  static const accent = Color(0xFF2563EB);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const brandDark = Color(0xFF111111);
+  static const accent = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF10B981);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
   static const red = Color(0xFFEF4444);
-  static const teal = Color(0xFF0F766E);
-  static const gold = Color(0xFFF5B642);
+  static const teal = Color(0xFF2C2C2E);
+  static const gold = Color(0xFFFDF196);
+  static const pastelPalette = [
+    Color(0xFFBCE3F7),
+    Color(0xFFFDF196),
+    Color(0xFFC9F2A8),
+    Color(0xFFC5B9F5),
+    Color(0xFFF9B994),
+  ];
 }
 
 // ── Models ────────────────────────────────────────────────────────────
@@ -38,6 +49,8 @@ class PosProduct {
   final String id;
   final String name;
   final String sku;
+  final String barcode;
+  final String qrCode;
   final String categoryId;
   final double price;
   final double stock;
@@ -47,6 +60,8 @@ class PosProduct {
     required this.id,
     required this.name,
     required this.sku,
+    this.barcode = '',
+    this.qrCode = '',
     required this.categoryId,
     required this.price,
     this.stock = 0,
@@ -104,6 +119,8 @@ class _SellScreenState extends State<SellScreen>
   final _customPriceCtrl = TextEditingController();
   final _customQtyCtrl = TextEditingController(text: '1');
   final _discountCtrl = TextEditingController(text: '0');
+  final _tableCtrl = TextEditingController(text: '1');
+  final _orderNotesCtrl = TextEditingController();
 
   late TabController _mobileTab;
 
@@ -111,6 +128,10 @@ class _SellScreenState extends State<SellScreen>
   String _search = '';
   String _scanStatus = 'Scanner ready — barcode scan karein';
   bool _scanOk = true;
+  String _orderType = 'dine_in';
+  bool _sendingKitchen = false;
+
+  bool get _isRestaurant => AuthController.instance.isRestaurantPos;
 
   final List<CartLine> _cart = [];
   List<PosCategory> _liveCategories = List.of(_categories);
@@ -154,6 +175,8 @@ class _SellScreenState extends State<SellScreen>
     _customPriceCtrl.dispose();
     _customQtyCtrl.dispose();
     _discountCtrl.dispose();
+    _tableCtrl.dispose();
+    _orderNotesCtrl.dispose();
     super.dispose();
   }
 
@@ -181,7 +204,9 @@ class _SellScreenState extends State<SellScreen>
                 (p) => PosProduct(
                   id: (p['id'] ?? p['_id'] ?? '').toString(),
                   name: (p['name'] ?? 'Product').toString(),
-                  sku: (p['sku'] ?? p['barcode'] ?? '').toString(),
+                  sku: (p['sku'] ?? '').toString(),
+                  barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
+                  qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
                   categoryId: (p['categoryId'] ?? '').toString(),
                   price: double.tryParse(
                         '${p['sellingPrice'] ?? p['price'] ?? 0}',
@@ -227,6 +252,8 @@ class _SellScreenState extends State<SellScreen>
             (p) =>
                 p.name.toLowerCase().contains(_search) ||
                 p.sku.toLowerCase().contains(_search) ||
+                p.barcode.toLowerCase().contains(_search) ||
+                p.qrCode.toLowerCase().contains(_search) ||
                 _liveCategories.any(
                   (c) =>
                       c.id == p.categoryId &&
@@ -378,6 +405,57 @@ class _SellScreenState extends State<SellScreen>
     if (!mounted) return;
     _toast('Sale held ($_itemCount items) — Held tab me available');
     _clearCart();
+  }
+
+  Future<void> _sendToKitchen() async {
+    if (!_isRestaurant || _sendingKitchen) return;
+    if (_cart.isEmpty) {
+      _toast('Add at least one item to the order');
+      return;
+    }
+    final token = AuthController.instance.session?.accessToken ?? '';
+    if (token.isEmpty) {
+      _toast('Session expired — please sign in again');
+      return;
+    }
+    setState(() => _sendingKitchen = true);
+    try {
+      final shift = await LocalDb.instance.getActiveShift();
+      final lines = _cart
+          .map((l) => {
+                'productId': l.productId.isEmpty ? null : l.productId,
+                'productName': l.name,
+                'sku': l.sku ?? '',
+                'quantity': l.qty,
+                'unitPrice': l.unitPrice,
+                'notes': '',
+              })
+          .toList();
+      final res = await PosApiService.instance.createRestaurantOrder(token, {
+        'tableLabel': _tableCtrl.text.trim(),
+        'orderType': _orderType,
+        'notes': _orderNotesCtrl.text.trim(),
+        if (shift?['locationId'] != null) 'locationId': shift!['locationId'],
+        if (shift?['id'] != null) 'shiftId': shift!['id'],
+        if (shift?['terminalId'] != null) 'terminalId': shift!['terminalId'],
+        'clientRequestId': 'pos-m-${DateTime.now().millisecondsSinceEpoch}',
+        'items': lines,
+      });
+      if (!mounted) return;
+      if (res.success) {
+        _clearCart();
+        _orderNotesCtrl.clear();
+        _toast(res.message.isNotEmpty
+            ? res.message
+            : 'Order sent to kitchen');
+      } else {
+        _toast(res.message.isNotEmpty
+            ? res.message
+            : 'Failed to send order to kitchen');
+      }
+    } finally {
+      if (mounted) setState(() => _sendingKitchen = false);
+    }
   }
 
   void _checkout({bool credit = false}) {
@@ -546,11 +624,13 @@ class _SellScreenState extends State<SellScreen>
   }
 
   void _handleScan(String code) {
-    final q = code.trim();
+    final q = code.trim().toLowerCase();
     if (q.isEmpty) return;
     PosProduct? match;
     for (final p in _liveProducts) {
-      if (p.sku.toLowerCase() == q.toLowerCase()) {
+      if (p.barcode.toLowerCase() == q ||
+          p.qrCode.toLowerCase() == q ||
+          p.sku.toLowerCase() == q) {
         match = p;
         break;
       }
@@ -566,9 +646,19 @@ class _SellScreenState extends State<SellScreen>
     } else {
       setState(() {
         _scanOk = false;
-        _scanStatus = 'No product for barcode: $q';
+        _scanStatus = 'No product for code: ${code.trim()}';
       });
     }
+  }
+
+  Future<void> _openCameraScanner() async {
+    final scanned = await BarcodeScannerPage.scan(
+      context,
+      title: 'Scan Product Barcode / QR',
+      subtitle: 'Point camera at product barcode or QR code to add to cart',
+    );
+    if (scanned == null || scanned.isEmpty || !mounted) return;
+    _handleScan(scanned);
   }
 
   void _toast(String msg) {
@@ -719,29 +809,98 @@ class _SellScreenState extends State<SellScreen>
                     child: TextField(
                       controller: _searchCtrl,
                       decoration: _fieldDeco(
-                        hint: 'Search by name, SKU or category...',
+                        hint: _isRestaurant
+                            ? 'Search menu items or category...'
+                            : 'Search by name, SKU or category...',
                         icon: Icons.search_rounded,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 150,
-                    child: TextField(
-                      controller: _scanCtrl,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 13,
-                        color: SellColors.brand,
+                  if (_isRestaurant) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const RestaurantModuleScreen(
+                              initialSection: 'ready',
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.room_service_rounded, size: 17),
+                      label: const Text('Ready'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFC2410C),
+                        side: const BorderSide(color: Color(0xFFFDBA74)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                       ),
-                      decoration: _fieldDeco(
-                        hint: 'Scan barcode',
-                        icon: Icons.qr_code_scanner_rounded,
-                        tinted: true,
-                      ),
-                      onSubmitted: _handleScan,
                     ),
-                  ),
+                    if (AuthController.instance.isManagerUser()) ...[
+                      const SizedBox(width: 6),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const RestaurantModuleScreen(
+                                initialSection: 'kds',
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.soup_kitchen_rounded, size: 17),
+                        label: const Text('KDS'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: SellColors.brand,
+                          side: const BorderSide(color: SellColors.line),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ] else ...[
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 140,
+                      child: TextField(
+                        controller: _scanCtrl,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 13,
+                          color: SellColors.brand,
+                        ),
+                        decoration: _fieldDeco(
+                          hint: 'Barcode / QR',
+                          icon: Icons.qr_code_scanner_rounded,
+                          tinted: true,
+                        ),
+                        onSubmitted: _handleScan,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      height: 42,
+                      child: ElevatedButton.icon(
+                        onPressed: _openCameraScanner,
+                        icon: const Icon(Icons.camera_alt_rounded, size: 17),
+                        label: const Text('Scan'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: SellColors.brand,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          shape: const StadiumBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 8),
@@ -856,27 +1015,29 @@ class _SellScreenState extends State<SellScreen>
       itemCount: cats.length,
       itemBuilder: (_, i) {
         final c = cats[i];
+        final pastel =
+            SellColors.pastelPalette[i % SellColors.pastelPalette.length];
         return InkWell(
           onTap: () => _openCategory(c.id),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: SellColors.line, width: 2),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: SellColors.line),
             ),
             padding: const EdgeInsets.all(12),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  width: 56,
-                  height: 56,
+                  width: 52,
+                  height: 52,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF1F5F9),
-                    borderRadius: BorderRadius.circular(12),
+                    color: pastel,
+                    shape: BoxShape.circle,
                   ),
-                  child: Icon(c.icon, color: SellColors.brand, size: 28),
+                  child: Icon(c.icon, color: SellColors.ink, size: 25),
                 ),
                 const SizedBox(height: 10),
                 Text(
@@ -948,11 +1109,11 @@ class _SellScreenState extends State<SellScreen>
         final out = p.trackStock && p.stock <= 0;
         return InkWell(
           onTap: () => _onProductTap(p),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(18),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(18),
               border: Border.all(color: SellColors.line),
             ),
             padding: const EdgeInsets.all(10),
@@ -964,12 +1125,23 @@ class _SellScreenState extends State<SellScreen>
                     width: double.infinity,
                     decoration: BoxDecoration(
                       color: SellColors.bg,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(
-                      p.icon,
-                      size: 36,
-                      color: SellColors.brand.withValues(alpha: 0.7),
+                    child: Center(
+                      child: Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: SellColors.pastelPalette[
+                              (i - extra) % SellColors.pastelPalette.length],
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          p.icon,
+                          size: 24,
+                          color: SellColors.ink,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1057,6 +1229,67 @@ class _SellScreenState extends State<SellScreen>
             ),
           ),
           const Divider(height: 1, color: SellColors.line),
+
+          if (_isRestaurant)
+            Container(
+              color: const Color(0xFFFFF7ED),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 90,
+                        child: TextField(
+                          controller: _tableCtrl,
+                          decoration: _fieldDeco(hint: 'Table #'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Container(
+                          height: 42,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: SellColors.line),
+                          ),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              value: _orderType,
+                              isExpanded: true,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: SellColors.ink,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              items: const [
+                                DropdownMenuItem(
+                                    value: 'dine_in', child: Text('Dine in')),
+                                DropdownMenuItem(
+                                    value: 'takeaway', child: Text('Takeaway')),
+                                DropdownMenuItem(
+                                    value: 'delivery', child: Text('Delivery')),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setState(() => _orderType = v);
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _orderNotesCtrl,
+                    decoration: _fieldDeco(
+                        hint: 'Kitchen notes (e.g. extra spicy, no onion)…'),
+                  ),
+                ],
+              ),
+            ),
 
           // Customer
           Padding(
@@ -1440,18 +1673,41 @@ class _SellScreenState extends State<SellScreen>
             const Divider(height: 16),
             _totalRow('Total', _pkr(_grandTotal), bold: true),
             const SizedBox(height: 12),
+            if (_isRestaurant) ...[
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed:
+                      disabled || _sendingKitchen ? null : _sendToKitchen,
+                  icon: const Icon(Icons.soup_kitchen_rounded, size: 18),
+                  label: Text(
+                    _sendingKitchen ? 'Sending to kitchen…' : 'Send to Kitchen',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFC2410C),
+                    disabledBackgroundColor: SellColors.line,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
             SizedBox(
               width: double.infinity,
-              height: 50,
+              height: 48,
               child: ElevatedButton(
                 onPressed: disabled ? null : () => _checkout(),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: SellColors.brand,
                   disabledBackgroundColor: SellColors.line,
                   foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                  elevation: 0,
+                  shape: const StadiumBorder(),
                 ),
                 child: Text(
                   disabled ? 'Checkout' : 'Checkout — ${_pkr(_grandTotal)}',
@@ -1473,9 +1729,8 @@ class _SellScreenState extends State<SellScreen>
                         backgroundColor: SellColors.teal,
                         disabledBackgroundColor: SellColors.line,
                         foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                        elevation: 0,
+                        shape: const StadiumBorder(),
                       ),
                       child: const Text(
                         'Credit sale',
@@ -1492,12 +1747,9 @@ class _SellScreenState extends State<SellScreen>
                       onPressed: disabled ? null : _holdSale,
                       style: OutlinedButton.styleFrom(
                         foregroundColor: SellColors.brand,
-                        side: BorderSide(
-                          color: disabled ? SellColors.line : SellColors.brand,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                        backgroundColor: const Color(0xFFF1F1F4),
+                        side: const BorderSide(color: SellColors.line),
+                        shape: const StadiumBorder(),
                       ),
                       child: const Text(
                         'Hold Sale',

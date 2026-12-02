@@ -55,7 +55,7 @@ class _SignInPageState extends State<SignInPage> {
         break;
       case LoginOutcome.openPos:
         Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const PosHomePage(initialIndex: 1)),
+          MaterialPageRoute(builder: (_) => PosHomePage.resolveEntryScreen()),
         );
         break;
       case LoginOutcome.openShift:

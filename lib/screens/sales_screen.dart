@@ -1,143 +1,203 @@
+import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
+import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
-// ── Colors aligned with desktop sales.html + Flutter POS shell ─────────
 class SalesColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF16A34A);
-  static const orange = Color(0xFFEA580C);
-  static const blue = Color(0xFF2563EB);
-  static const red = Color(0xFFDC2626);
-  static const purple = Color(0xFF6D28D9);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
+  static const red = Color(0xFFEF4444);
+  static const orange = Color(0xFFF59E0B);
+  static const blue = Color(0xFF111111);
+  static const purple = Color(0xFF111111);
+  static const pillBg = Color(0xFFF1F1F4);
 }
 
-String _pkr(double v) {
-  final neg = v < 0;
-  final s = v.abs().toStringAsFixed(v.abs() % 1 == 0 ? 0 : 2);
-  final parts = s.split('.');
-  final buf = StringBuffer();
-  final intPart = parts[0];
-  for (int i = 0; i < intPart.length; i++) {
-    if (i > 0 && (intPart.length - i) % 3 == 0) buf.write(',');
-    buf.write(intPart[i]);
-  }
-  return '${neg ? '-' : ''}PKR $buf${parts.length > 1 ? '.${parts[1]}' : ''}';
+String _pkr(num v) => 'PKR ${v.toDouble().toStringAsFixed(2)}';
+
+double _numVal(dynamic v, [double fallback = 0]) {
+  if (v is num) return v.toDouble();
+  return double.tryParse('${v ?? ''}') ?? fallback;
 }
 
-String _when(DateTime d) {
-  const m = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-  ];
-  final hh = d.hour % 12 == 0 ? 12 : d.hour % 12;
-  final mm = d.minute.toString().padLeft(2, '0');
-  final ap = d.hour < 12 ? 'AM' : 'PM';
-  return '${m[d.month - 1]} ${d.day}, $hh:$mm $ap';
-}
-
-// ── Models ────────────────────────────────────────────────────────────
-class SaleOrderItem {
+class _SaleLine {
   final String name;
   final String sku;
-  int quantity;
+  final double qty;
   final double unitPrice;
-  final double taxRate;
+  final double costPrice;
+  final double lineTotal;
 
-  SaleOrderItem({
+  const _SaleLine({
     required this.name,
     required this.sku,
-    required this.quantity,
+    required this.qty,
     required this.unitPrice,
-    this.taxRate = 0,
+    required this.costPrice,
+    required this.lineTotal,
   });
 
-  double get subtotal => quantity * unitPrice;
-  double get taxAmount => subtotal * (taxRate / 100);
-  double get lineTotal => subtotal + taxAmount;
+  double get profit => lineTotal - qty * costPrice;
 }
 
-class PosSaleOrder {
+class _SalePayment {
+  final String method;
+  final double amount;
+
+  const _SalePayment({required this.method, required this.amount});
+}
+
+class _SaleRow {
   final String id;
-  final String orderNumber;
-  final bool isPos;
+  final String invoiceNumber;
+  final DateTime? createdAt;
   final String customerName;
-  final String customerPhone;
-  final String customerEmail;
-  String status;
-  String paymentStatus;
-  final String priority;
-  final String paymentMethod;
-  final String shippingAddress;
-  final double shippingCost;
-  final double discountAmount;
-  final String notes;
-  final DateTime date;
-  final List<SaleOrderItem> items;
+  final String cashierName;
+  final double discount;
+  final double tax;
+  final double total;
+  final bool isCredit;
+  final List<_SaleLine> items;
+  final List<_SalePayment> payments;
+  final Map<String, dynamic> raw;
 
-  PosSaleOrder({
+  const _SaleRow({
     required this.id,
-    required this.orderNumber,
-    this.isPos = false,
+    required this.invoiceNumber,
+    required this.createdAt,
     required this.customerName,
-    this.customerPhone = '',
-    this.customerEmail = '',
-    required this.status,
-    required this.paymentStatus,
-    this.priority = 'Medium',
-    this.paymentMethod = 'Cash',
-    this.shippingAddress = '',
-    this.shippingCost = 0,
-    this.discountAmount = 0,
-    this.notes = '',
-    required this.date,
+    required this.cashierName,
+    required this.discount,
+    required this.tax,
+    required this.total,
+    required this.isCredit,
     required this.items,
+    required this.payments,
+    required this.raw,
   });
 
-  double get itemsSubtotal => items.fold(0.0, (s, i) => s + i.subtotal);
-  double get totalTax => items.fold(0.0, (s, i) => s + i.taxAmount);
-  double get grandTotal =>
-      (itemsSubtotal + totalTax + shippingCost - discountAmount)
-          .clamp(0, double.infinity);
+  double get qtyTotal => items.fold(0.0, (s, i) => s + i.qty);
+  double get costTotal => items.fold(0.0, (s, i) => s + i.qty * i.costPrice);
+  double get profit => total - costTotal;
+
+  String get itemsSummary {
+    if (items.isEmpty) return '—';
+    final first = items.first.name;
+    if (items.length == 1) return first;
+    return '$first +${items.length - 1} more';
+  }
+
+  String get paymentLabel {
+    if (payments.isNotEmpty) {
+      return payments
+          .map((p) => p.method)
+          .where((m) => m.isNotEmpty)
+          .join(', ');
+    }
+    final pm = (raw['paymentMethod'] ?? '').toString().trim();
+    if (pm.isNotEmpty) return pm;
+    return isCredit ? 'Credit' : 'Cash';
+  }
+
+  String get dateFormatted {
+    final d = createdAt;
+    if (d == null) return '—';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final h = d.hour == 0 ? 12 : (d.hour > 12 ? d.hour - 12 : d.hour);
+    final m = d.minute.toString().padLeft(2, '0');
+    final ap = d.hour < 12 ? 'AM' : 'PM';
+    return '${d.day} ${months[d.month - 1]} ${d.year}, $h:$m $ap';
+  }
+
+  factory _SaleRow.fromMap(Map<String, dynamic> r) {
+    final rawItems = r['items'] is List ? r['items'] as List : const [];
+    final items = rawItems.whereType<Map>().map((i) {
+      final qty = _numVal(i['quantity'] ?? i['qty'], 1);
+      final price = _numVal(i['unitPrice'] ?? i['price'], 0);
+      final cost = _numVal(i['costPrice'] ?? i['cost'], 0);
+      final line = _numVal(
+        i['lineTotal'] ?? i['total'],
+        qty * price,
+      );
+      return _SaleLine(
+        name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
+        sku: (i['sku'] ?? i['barcode'] ?? '').toString(),
+        qty: qty,
+        unitPrice: price,
+        costPrice: cost,
+        lineTotal: line,
+      );
+    }).toList();
+
+    final rawPays = r['payments'] is List ? r['payments'] as List : const [];
+    final payments = rawPays.whereType<Map>().map((p) {
+      return _SalePayment(
+        method: (p['paymentMethod'] ?? p['method'] ?? 'Cash').toString(),
+        amount: _numVal(p['amount'], 0),
+      );
+    }).toList();
+
+    final custMap = r['customer'] is Map ? r['customer'] as Map : null;
+    final userMap = r['user'] is Map
+        ? r['user'] as Map
+        : (r['cashier'] is Map ? r['cashier'] as Map : null);
+    final cashierFirst = (userMap?['firstName'] ?? '').toString().trim();
+    final cashierLast = (userMap?['lastName'] ?? '').toString().trim();
+    final cashierFull = '$cashierFirst $cashierLast'.trim();
+    final cashier = (r['cashierName'] ??
+            (cashierFull.isNotEmpty
+                ? cashierFull
+                : (userMap?['name'] ?? userMap?['email'] ?? 'Cashier')))
+        .toString()
+        .trim();
+
+    final isCredit = r['isCredit'] == true ||
+        (r['paymentMethod'] ?? '').toString().toLowerCase() == 'credit' ||
+        payments.any((p) => p.method.toLowerCase() == 'credit');
+
+    final inv = (r['invoiceNumber'] ??
+            r['orderNumber'] ??
+            r['id'] ??
+            r['_id'] ??
+            '—')
+        .toString();
+
+    return _SaleRow(
+      id: (r['id'] ?? r['_id'] ?? inv).toString(),
+      invoiceNumber: inv,
+      createdAt:
+          DateTime.tryParse((r['createdAt'] ?? r['date'] ?? '').toString()),
+      customerName:
+          (r['customerName'] ?? custMap?['name'] ?? 'Walk-in').toString(),
+      cashierName: cashier.isEmpty ? 'Cashier' : cashier,
+      discount: _numVal(r['discountAmount'] ?? r['discount'], 0),
+      tax: _numVal(r['taxAmount'] ?? r['totalTax'] ?? r['tax'], 0),
+      total: _numVal(r['totalAmount'] ?? r['grandTotal'] ?? r['total'], 0),
+      isCredit: isCredit,
+      items: items,
+      payments: payments,
+      raw: Map<String, dynamic>.from(r),
+    );
+  }
 }
 
-const _validTransitions = <String, List<String>>{
-  'Draft': ['Pending', 'Cancelled'],
-  'Pending': ['Processing', 'Cancelled'],
-  'Processing': ['Packed', 'Cancelled'],
-  'Packed': ['Shipped', 'Cancelled'],
-  'Shipped': ['In Transit', 'Delivered', 'Cancelled'],
-  'In Transit': ['Delivered', 'Cancelled'],
-  'Delivered': ['Returned'],
-  'Cancelled': [],
-  'Returned': [],
-  'On Hold': ['Pending', 'Processing', 'Cancelled'],
-};
+class _CashierStat {
+  final String name;
+  int count = 0;
+  double total = 0;
+  double credit = 0;
+  _CashierStat(this.name);
+}
 
-const _orderProducts = <(String name, String sku, double price, double tax)>[
-  ('Tapal Danedar 900g', 'BEV-TAP-900', 1450, 18),
-  ('Coca-Cola 1.5L', 'BEV-CC-1500', 190, 18),
-  ('Lays Classic Salted 60g', 'SNK-LAY-60', 100, 0),
-  ('Dalda Cooking Oil 5L', 'GRO-DAL-5L', 2680, 0),
-  ('Olpers Full Cream Milk 1L', 'DRY-OLP-1L', 295, 0),
-  ('USB-C Fast Charger 25W', 'ELC-CHG-25W', 1650, 18),
-];
-
-const _orderCustomers = <(String name, String phone, String email)>[
-  ('Walk-in Customer', '', ''),
-  ('Ayesha Traders', '0300 1234567', 'orders@ayeshatraders.pk'),
-  ('Bilal Ahmed', '0321 9876543', 'bilal.ahmed@gmail.com'),
-  ('Hassan Store', '0311 5558899', 'hassan.store@pk.com'),
-  ('Faisal Electronics', '0345 4441122', 'info@faisalelec.pk'),
-];
-
-final _orders = <PosSaleOrder>[];
-
-// ── Sales Orders Screen ───────────────────────────────────────────────
+// ── Sales Register Screen (mirrors accounting-desktop #tab-sales) ───────
 class SalesScreen extends StatefulWidget {
   final bool embedded;
   const SalesScreen({super.key, this.embedded = true});
@@ -149,61 +209,17 @@ class SalesScreen extends StatefulWidget {
 class _SalesScreenState extends State<SalesScreen> {
   final _searchCtrl = TextEditingController();
   String _search = '';
-  String _statusFilter = '';
-  String _paymentFilter = '';
-  String _priorityFilter = '';
-  List<PosSaleOrder> _liveOrders = List.of(_orders);
-
-  bool get _wide => MediaQuery.sizeOf(context).width >= 800;
+  DateTime? _dateFrom;
+  DateTime? _dateTo;
+  int _pageSize = 25;
+  int _page = 1;
+  bool _loading = false;
+  List<_SaleRow> _allSales = const [];
 
   @override
   void initState() {
     super.initState();
     _loadSales();
-  }
-
-  Future<void> _loadSales() async {
-    final rows = await PosDataService.instance.loadSales();
-    if (!mounted || rows.isEmpty) return;
-    setState(() {
-      _liveOrders = rows.map((r) {
-        final rawItems = r['items'] is List ? r['items'] as List : const [];
-        final cust = r['customer'] is Map ? r['customer'] as Map : null;
-        return PosSaleOrder(
-          id: (r['id'] ?? r['_id'] ?? '').toString(),
-          orderNumber:
-              (r['invoiceNumber'] ?? r['orderNumber'] ?? r['id'] ?? '#POS')
-                  .toString(),
-          customerName: (r['customerName'] ??
-                  cust?['name'] ??
-                  'Walk-in Customer')
-              .toString(),
-          customerEmail: (cust?['email'] ?? '').toString(),
-          customerPhone: (cust?['phone'] ?? '').toString(),
-          status: (r['status'] ?? 'Completed').toString(),
-          paymentStatus: (r['paymentStatus'] ?? 'Paid').toString(),
-          priority: (r['priority'] ?? 'Medium').toString(),
-          paymentMethod: (r['paymentMethod'] ?? 'Cash').toString(),
-          date: DateTime.tryParse(
-                  (r['createdAt'] ?? r['orderDate'] ?? '').toString()) ??
-              DateTime.now(),
-          items: rawItems
-              .whereType<Map>()
-              .map((i) => SaleOrderItem(
-                    name:
-                        (i['name'] ?? i['productName'] ?? 'Item').toString(),
-                    sku: (i['sku'] ?? '').toString(),
-                    quantity: int.tryParse(
-                            '${i['quantity'] ?? i['qty'] ?? 1}') ??
-                        1,
-                    unitPrice: double.tryParse(
-                            '${i['unitPrice'] ?? i['price'] ?? 0}') ??
-                        0,
-                  ))
-              .toList(),
-        );
-      }).toList();
-    });
   }
 
   @override
@@ -212,192 +228,436 @@ class _SalesScreenState extends State<SalesScreen> {
     super.dispose();
   }
 
-  List<PosSaleOrder> get _visible {
-    return _liveOrders.where((o) {
-      if (_statusFilter.isNotEmpty && o.status != _statusFilter) return false;
-      if (_paymentFilter.isNotEmpty && o.paymentStatus != _paymentFilter) {
-        return false;
+  Future<void> _loadSales() async {
+    setState(() => _loading = true);
+    try {
+      final rows = await PosDataService.instance.loadSales(
+        query: {'page': '1', 'limit': '200'},
+      );
+      if (!mounted) return;
+      setState(() {
+        _allSales = rows.map(_SaleRow.fromMap).toList();
+      });
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  List<_SaleRow> get _filtered {
+    return _allSales.where((s) {
+      if (_dateFrom != null && s.createdAt != null) {
+        final d = DateTime(
+            s.createdAt!.year, s.createdAt!.month, s.createdAt!.day);
+        final from =
+            DateTime(_dateFrom!.year, _dateFrom!.month, _dateFrom!.day);
+        if (d.isBefore(from)) return false;
       }
-      if (_priorityFilter.isNotEmpty && o.priority != _priorityFilter) {
-        return false;
+      if (_dateTo != null && s.createdAt != null) {
+        final d = DateTime(
+            s.createdAt!.year, s.createdAt!.month, s.createdAt!.day);
+        final to = DateTime(_dateTo!.year, _dateTo!.month, _dateTo!.day);
+        if (d.isAfter(to)) return false;
       }
-      if (_search.isEmpty) return true;
-      final hay =
-          '${o.orderNumber} ${o.customerName} ${o.customerEmail} ${o.customerPhone}'
-              .toLowerCase();
-      return hay.contains(_search);
+      if (_search.isNotEmpty) {
+        final q = _search;
+        final hit = s.invoiceNumber.toLowerCase().contains(q) ||
+            s.customerName.toLowerCase().contains(q) ||
+            s.cashierName.toLowerCase().contains(q) ||
+            s.items.any(
+              (i) =>
+                  i.name.toLowerCase().contains(q) ||
+                  i.sku.toLowerCase().contains(q),
+            );
+        if (!hit) return false;
+      }
+      return true;
     }).toList();
   }
 
-  Color _statusColor(String status) {
-    return switch (status) {
-      'Pending' => SalesColors.orange,
-      'Processing' || 'Packed' || 'Shipped' || 'In Transit' => SalesColors.blue,
-      'Delivered' || 'Completed' => SalesColors.green,
-      'Cancelled' || 'Returned' => SalesColors.red,
-      _ => SalesColors.muted,
-    };
-  }
-
-  Color _paymentColor(String status) {
-    return switch (status) {
-      'Paid' => SalesColors.green,
-      'Partial' => SalesColors.blue,
-      'Pending' => SalesColors.orange,
-      'Refunded' => SalesColors.red,
-      _ => SalesColors.muted,
-    };
-  }
+  bool get _wide => MediaQuery.of(context).size.width >= 900;
 
   void _toast(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg),
         behavior: SnackBarBehavior.floating,
-        duration: const Duration(milliseconds: 1600),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
 
+  Future<void> _pickDate({required bool isFrom}) async {
+    final initial =
+        (isFrom ? _dateFrom : _dateTo) ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isFrom) {
+        _dateFrom = picked;
+      } else {
+        _dateTo = picked;
+      }
+      _page = 1;
+    });
+  }
+
+  String _fmtShortDate(DateTime? d, String placeholder) {
+    if (d == null) return placeholder;
+    final mm = d.month.toString().padLeft(2, '0');
+    final dd = d.day.toString().padLeft(2, '0');
+    return '${d.year}-$mm-$dd';
+  }
+
   @override
   Widget build(BuildContext context) {
-    final body = Column(
+    final visible = _filtered;
+    final totalInvoices = visible.length;
+    final grossSales = visible.fold(0.0, (s, r) => s + r.total);
+    final estProfit = visible.fold(0.0, (s, r) => s + r.profit);
+    final creditSales =
+        visible.where((r) => r.isCredit).fold(0.0, (s, r) => s + r.total);
+
+    final byUser = <String, _CashierStat>{};
+    for (final s in visible) {
+      final stat = byUser.putIfAbsent(
+          s.cashierName, () => _CashierStat(s.cashierName));
+      stat.count += 1;
+      stat.total += s.total;
+      if (s.isCredit) stat.credit += s.total;
+    }
+    final cashiers = byUser.values.toList()
+      ..sort((a, b) => b.total.compareTo(a.total));
+
+    final pages = (totalInvoices / _pageSize).ceil().clamp(1, 9999);
+    final currentPage = _page.clamp(1, pages);
+    final start = (currentPage - 1) * _pageSize;
+    final end = (start + _pageSize).clamp(0, totalInvoices);
+    final pageRows = visible.sublist(start, end);
+
+    final content = ListView(
+      padding: EdgeInsets.all(_wide ? 20 : 14),
       children: [
-        _toolbar(),
-        Expanded(child: _wide ? _tableView() : _cardList()),
+        // Header
+        Row(
+          children: [
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Sales register',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      color: SalesColors.ink,
+                    ),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    'Invoice register with item, cost and profit detail',
+                    style: TextStyle(fontSize: 12.5, color: SalesColors.muted),
+                  ),
+                ],
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _loading ? null : _loadSales,
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Refresh'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: SalesColors.brand,
+                side: const BorderSide(color: SalesColors.line),
+                backgroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        // 5 KPI cards (Invoices, Gross sales, Est. profit, Credit sales, Cashiers)
+        LayoutBuilder(
+          builder: (context, c) {
+            final cols = c.maxWidth >= 900 ? 5 : (c.maxWidth >= 520 ? 3 : 2);
+            const gap = 10.0;
+            final w = (c.maxWidth - gap * (cols - 1)) / cols;
+            final kpis = [
+              ('Invoices', '$totalInvoices', SalesColors.ink),
+              ('Gross sales', _pkr(grossSales), SalesColors.brand),
+              (
+                'Est. profit',
+                _pkr(estProfit),
+                estProfit >= 0 ? SalesColors.green : SalesColors.red
+              ),
+              ('Credit sales', _pkr(creditSales), SalesColors.orange),
+              ('Cashiers', '${cashiers.length}', SalesColors.purple),
+            ];
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (final k in kpis)
+                  SizedBox(
+                    width: w,
+                    child: _kpiCard(k.$1, k.$2, k.$3),
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 14),
+
+        // Toolbar + Table / Cards panel
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: SalesColors.line),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Toolbar
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: _wide ? 280 : double.infinity,
+                    child: TextField(
+                      controller: _searchCtrl,
+                      decoration: _fieldDeco(
+                        hint: 'Search invoice, customer, item, SKU…',
+                        icon: Icons.search_rounded,
+                      ),
+                      onChanged: (v) => setState(() {
+                        _search = v.trim().toLowerCase();
+                        _page = 1;
+                      }),
+                    ),
+                  ),
+                  _dateChip(
+                    label: _fmtShortDate(_dateFrom, 'From date'),
+                    onTap: () => _pickDate(isFrom: true),
+                  ),
+                  const Text('–', style: TextStyle(color: SalesColors.muted)),
+                  _dateChip(
+                    label: _fmtShortDate(_dateTo, 'To date'),
+                    onTap: () => _pickDate(isFrom: false),
+                  ),
+                  if (_dateFrom != null || _dateTo != null)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _dateFrom = null;
+                        _dateTo = null;
+                        _page = 1;
+                      }),
+                      child: const Text('Clear dates'),
+                    ),
+                  SizedBox(
+                    width: 135,
+                    child: DropdownButtonFormField<int>(
+                      initialValue: _pageSize,
+                      isDense: true,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: SalesColors.bg,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: SalesColors.line),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: SalesColors.line),
+                        ),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 10, child: Text('10 / page')),
+                        DropdownMenuItem(value: 25, child: Text('25 / page')),
+                        DropdownMenuItem(value: 50, child: Text('50 / page')),
+                        DropdownMenuItem(value: 100, child: Text('100 / page')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() {
+                            _pageSize = v;
+                            _page = 1;
+                          });
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 32),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (pageRows.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 36),
+                  child: Center(
+                    child: Text(
+                      'No POS sales found for this filter.',
+                      style: TextStyle(color: SalesColors.muted, fontSize: 13),
+                    ),
+                  ),
+                )
+              else if (_wide)
+                _desktopTable(pageRows, visible)
+              else
+                Column(
+                  children: [
+                    for (final s in pageRows) ...[
+                      _mobileSaleCard(s),
+                      const SizedBox(height: 10),
+                    ],
+                  ],
+                ),
+
+              if (visible.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      'Showing ${start + 1} to $end of $totalInvoices entries',
+                      style: const TextStyle(
+                          fontSize: 12.5, color: SalesColors.muted),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        OutlinedButton(
+                          onPressed: currentPage <= 1
+                              ? null
+                              : () => setState(() => _page = currentPage - 1),
+                          child: const Text('Previous'),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Text(
+                            'Page $currentPage / $pages',
+                            style: const TextStyle(
+                                fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        OutlinedButton(
+                          onPressed: currentPage >= pages
+                              ? null
+                              : () => setState(() => _page = currentPage + 1),
+                          child: const Text('Next'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // By cashier panel
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: SalesColors.line),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'By cashier',
+                style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: SalesColors.ink),
+              ),
+              const SizedBox(height: 10),
+              if (cashiers.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 14),
+                  child: Center(
+                    child: Text(
+                      'No cashier sales yet.',
+                      style: TextStyle(color: SalesColors.muted, fontSize: 13),
+                    ),
+                  ),
+                )
+              else
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: DataTable(
+                    headingRowHeight: 38,
+                    dataRowMinHeight: 40,
+                    dataRowMaxHeight: 44,
+                    columns: const [
+                      DataColumn(label: Text('Cashier')),
+                      DataColumn(label: Text('Sales'), numeric: true),
+                      DataColumn(label: Text('Total'), numeric: true),
+                      DataColumn(label: Text('Credit'), numeric: true),
+                    ],
+                    rows: [
+                      for (final c in cashiers)
+                        DataRow(cells: [
+                          DataCell(Text(c.name,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600))),
+                          DataCell(Text('${c.count}')),
+                          DataCell(Text(_pkr(c.total),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700))),
+                          DataCell(Text(_pkr(c.credit))),
+                        ]),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
       ],
     );
+
     if (widget.embedded) {
-      return ColoredBox(color: SalesColors.bg, child: body);
+      return ColoredBox(color: SalesColors.bg, child: content);
     }
     return Scaffold(
       backgroundColor: SalesColors.bg,
       appBar: AppBar(
         backgroundColor: SalesColors.brand,
         foregroundColor: Colors.white,
-        title: const Text('Sales Orders'),
+        title: const Text('Sales register'),
       ),
-      body: body,
-    );
-  }
-
-  Widget _toolbar() {
-    final pending = _orders.where((o) => o.status == 'Pending').length;
-    final processing = _orders.where((o) => o.status == 'Processing').length;
-    final delivered = _orders.where((o) => o.status == 'Delivered').length;
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Sales Orders',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: SalesColors.ink,
-                  ),
-                ),
-              ),
-              SizedBox(
-                height: 38,
-                child: ElevatedButton.icon(
-                  onPressed: _openCreateOrder,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Create Order'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: SalesColors.brand,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    textStyle: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 13),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                  child: _kpiCard('Pending', '$pending', SalesColors.orange)),
-              const SizedBox(width: 8),
-              Expanded(
-                  child:
-                      _kpiCard('Processing', '$processing', SalesColors.blue)),
-              const SizedBox(width: 8),
-              Expanded(
-                  child:
-                      _kpiCard('Delivered', '$delivered', SalesColors.green)),
-            ],
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _searchCtrl,
-            decoration: _fieldDeco(
-              hint: 'Search orders, invoice #, customer...',
-              icon: Icons.search_rounded,
-            ),
-            onChanged: (v) =>
-                setState(() => _search = v.trim().toLowerCase()),
-          ),
-          const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                _filterDrop(
-                  'Status',
-                  _statusFilter,
-                  const [
-                    '',
-                    'Draft',
-                    'Pending',
-                    'Processing',
-                    'Packed',
-                    'Shipped',
-                    'Delivered',
-                    'Cancelled',
-                  ],
-                  (v) => setState(() => _statusFilter = v ?? ''),
-                ),
-                const SizedBox(width: 8),
-                _filterDrop(
-                  'Payment',
-                  _paymentFilter,
-                  const ['', 'Pending', 'Paid', 'Partial', 'Refunded'],
-                  (v) => setState(() => _paymentFilter = v ?? ''),
-                ),
-                const SizedBox(width: 8),
-                _filterDrop(
-                  'Priority',
-                  _priorityFilter,
-                  const ['', 'Low', 'Medium', 'High', 'Urgent'],
-                  (v) => setState(() => _priorityFilter = v ?? ''),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+      body: content,
     );
   }
 
   Widget _kpiCard(String label, String value, Color color) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: SalesColors.bg,
-        borderRadius: BorderRadius.circular(12),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: SalesColors.line),
       ),
       child: Column(
@@ -405,154 +665,222 @@ class _SalesScreenState extends State<SalesScreen> {
         children: [
           Text(label,
               style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
                   color: SalesColors.muted)),
-          const SizedBox(height: 2),
-          Text(value,
-              style: TextStyle(
-                  fontSize: 19, fontWeight: FontWeight.w800, color: color)),
+          const SizedBox(height: 5),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 16, fontWeight: FontWeight.w800, color: color),
+          ),
         ],
       ),
     );
   }
 
-  Widget _filterDrop(
-    String label,
-    String value,
-    List<String> options,
-    ValueChanged<String?> onChanged,
-  ) {
-    return SizedBox(
-      width: 135,
-      child: DropdownButtonFormField<String>(
-        initialValue: value,
-        isDense: true,
-        decoration: InputDecoration(
-          filled: true,
-          fillColor: SalesColors.bg,
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: SalesColors.line),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: SalesColors.line),
-          ),
+  Widget _dateChip({required String label, required VoidCallback onTap}) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: SalesColors.pillBg,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: SalesColors.line),
         ),
-        items: [
-          for (final opt in options)
-            DropdownMenuItem(
-              value: opt,
-              child: Text(opt.isEmpty ? 'All $label' : opt,
-                  style: const TextStyle(fontSize: 12.5)),
-            ),
-        ],
-        onChanged: onChanged,
-      ),
-    );
-  }
-
-  Widget _empty() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.receipt_long_outlined,
-                size: 48, color: SalesColors.line),
-            const SizedBox(height: 10),
-            const Text('No sales orders match this filter.',
-                style: TextStyle(color: SalesColors.muted, fontSize: 13)),
+            const Icon(Icons.calendar_today_rounded,
+                size: 14, color: SalesColors.ink),
+            const SizedBox(width: 6),
+            Text(label,
+                style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: SalesColors.ink)),
           ],
         ),
       ),
     );
   }
 
-  Widget _cardList() {
-    final rows = _visible;
-    if (rows.isEmpty) return _empty();
-    return ListView.separated(
-      padding: const EdgeInsets.all(14),
-      itemCount: rows.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (_, i) => _orderCard(rows[i]),
+  Widget _desktopTable(List<_SaleRow> pageRows, List<_SaleRow> allVisible) {
+    final pageQty = pageRows.fold(0.0, (n, s) => n + s.qtyTotal);
+    final pageDisc = pageRows.fold(0.0, (n, s) => n + s.discount);
+    final pageTax = pageRows.fold(0.0, (n, s) => n + s.tax);
+    final pageTotal = pageRows.fold(0.0, (n, s) => n + s.total);
+    final pageProfit = pageRows.fold(0.0, (n, s) => n + s.profit);
+
+    final grandQty = allVisible.fold(0.0, (n, s) => n + s.qtyTotal);
+    final grandDisc = allVisible.fold(0.0, (n, s) => n + s.discount);
+    final grandTax = allVisible.fold(0.0, (n, s) => n + s.tax);
+    final grandTotal = allVisible.fold(0.0, (n, s) => n + s.total);
+    final grandProfit = allVisible.fold(0.0, (n, s) => n + s.profit);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: DataTable(
+        headingRowColor: WidgetStateProperty.all(SalesColors.bg),
+        columns: const [
+          DataColumn(label: Text('Invoice')),
+          DataColumn(label: Text('Date')),
+          DataColumn(label: Text('Customer')),
+          DataColumn(label: Text('Items')),
+          DataColumn(label: Text('Qty'), numeric: true),
+          DataColumn(label: Text('Discount'), numeric: true),
+          DataColumn(label: Text('Tax'), numeric: true),
+          DataColumn(label: Text('Total'), numeric: true),
+          DataColumn(label: Text('Est. profit'), numeric: true),
+          DataColumn(label: Text('Payment')),
+          DataColumn(label: Text('Cashier')),
+        ],
+        rows: [
+          for (final s in pageRows)
+            DataRow(
+              onSelectChanged: (_) => _openSaleDetail(s),
+              cells: [
+                DataCell(Text(s.invoiceNumber,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: SalesColors.brand))),
+                DataCell(Text(s.dateFormatted,
+                    style: const TextStyle(fontSize: 12))),
+                DataCell(Text(s.customerName)),
+                DataCell(SizedBox(
+                  width: 150,
+                  child: Text(s.itemsSummary, overflow: TextOverflow.ellipsis),
+                )),
+                DataCell(Text(s.qtyTotal.toStringAsFixed(0))),
+                DataCell(Text(
+                    s.discount > 0 ? '-${_pkr(s.discount)}' : '—')),
+                DataCell(Text(s.tax > 0 ? _pkr(s.tax) : '—')),
+                DataCell(Text(_pkr(s.total),
+                    style: const TextStyle(fontWeight: FontWeight.w800))),
+                DataCell(Text(
+                  _pkr(s.profit),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: s.profit >= 0 ? SalesColors.green : SalesColors.red,
+                  ),
+                )),
+                DataCell(Text(s.paymentLabel)),
+                DataCell(Text(s.cashierName)),
+              ],
+            ),
+          DataRow(
+            color: WidgetStateProperty.all(SalesColors.bg),
+            cells: [
+              const DataCell(Text('Page total',
+                  style: TextStyle(fontWeight: FontWeight.w800))),
+              const DataCell(Text('')),
+              const DataCell(Text('')),
+              const DataCell(Text('')),
+              DataCell(Text(pageQty.toStringAsFixed(0),
+                  style: const TextStyle(fontWeight: FontWeight.w700))),
+              DataCell(Text(_pkr(pageDisc))),
+              DataCell(Text(_pkr(pageTax))),
+              DataCell(Text(_pkr(pageTotal),
+                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              DataCell(Text(_pkr(pageProfit),
+                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              const DataCell(Text('')),
+              const DataCell(Text('')),
+            ],
+          ),
+          DataRow(
+            color: WidgetStateProperty.all(const Color(0xFFEFF6FF)),
+            cells: [
+              DataCell(Text('Grand total (${allVisible.length})',
+                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              const DataCell(Text('')),
+              const DataCell(Text('')),
+              const DataCell(Text('')),
+              DataCell(Text(grandQty.toStringAsFixed(0),
+                  style: const TextStyle(fontWeight: FontWeight.w700))),
+              DataCell(Text(_pkr(grandDisc))),
+              DataCell(Text(_pkr(grandTax))),
+              DataCell(Text(_pkr(grandTotal),
+                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              DataCell(Text(_pkr(grandProfit),
+                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              const DataCell(Text('')),
+              const DataCell(Text('')),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _orderCard(PosSaleOrder o) {
+  Widget _mobileSaleCard(_SaleRow s) {
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () => _openOrderDetail(o),
+      onTap: () => _openSaleDetail(s),
+      borderRadius: BorderRadius.circular(18),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: SalesColors.card,
-          borderRadius: BorderRadius.circular(14),
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(color: SalesColors.line),
         ),
-        child: Row(
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(o.orderNumber,
-                          style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: SalesColors.brand)),
-                      if (o.isPos) ...[
-                        const SizedBox(width: 6),
-                        _pill('POS', SalesColors.purple),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(o.customerName,
-                      style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: SalesColors.ink)),
-                  const SizedBox(height: 2),
-                  Text('${_when(o.date)} · ${o.items.length} item(s)',
-                      style: const TextStyle(
-                          fontSize: 11.5, color: SalesColors.muted)),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      _pill(o.status, _statusColor(o.status)),
-                      _pill(o.paymentStatus, _paymentColor(o.paymentStatus)),
-                      _pill(o.priority, SalesColors.muted),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
+            Row(
               children: [
-                Text(_pkr(o.grandTotal),
+                Expanded(
+                  child: Text(
+                    s.invoiceNumber,
                     style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        color: SalesColors.ink)),
-                const SizedBox(height: 8),
-                IconButton(
-                  tooltip: 'Delete',
-                  onPressed: () => _deleteOrder(o),
-                  icon: const Icon(Icons.delete_outline_rounded,
-                      color: SalesColors.red, size: 20),
+                      fontWeight: FontWeight.w800,
+                      color: SalesColors.brand,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+                Text(
+                  _pkr(s.total),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14.5,
+                    color: SalesColors.ink,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${s.customerName} · ${s.itemsSummary}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, color: SalesColors.ink),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${s.dateFormatted} · ${s.paymentLabel} · ${s.cashierName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        const TextStyle(fontSize: 11.5, color: SalesColors.muted),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Profit: ${_pkr(s.profit)}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: s.profit >= 0 ? SalesColors.green : SalesColors.red,
+                  ),
                 ),
               ],
             ),
@@ -562,75 +890,214 @@ class _SalesScreenState extends State<SalesScreen> {
     );
   }
 
-  Widget _tableView() {
-    final rows = _visible;
-    if (rows.isEmpty) return _empty();
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
-      child: Container(
-        decoration: BoxDecoration(
-          color: SalesColors.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: SalesColors.line),
+  void _openSaleDetail(_SaleRow s) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(ctx).size.height * 0.88,
         ),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
         child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: DataTable(
-            headingRowColor: WidgetStateProperty.all(SalesColors.bg),
-            columns: const [
-              DataColumn(label: Text('Order #')),
-              DataColumn(label: Text('Customer')),
-              DataColumn(label: Text('Status')),
-              DataColumn(label: Text('Payment')),
-              DataColumn(label: Text('Priority')),
-              DataColumn(label: Text('Total'), numeric: true),
-              DataColumn(label: Text('Date')),
-              DataColumn(label: Text('Actions')),
-            ],
-            rows: [
-              for (final o in rows)
-                DataRow(
-                  cells: [
-                    DataCell(
-                      Text(o.orderNumber,
-                          style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontWeight: FontWeight.w700,
-                              color: SalesColors.brand)),
-                      onTap: () => _openOrderDetail(o),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: SalesColors.line,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Sale details',
+                            style: TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.w800)),
+                        Text('${s.itemsSummary} · ${s.paymentLabel}',
+                            style: const TextStyle(
+                                fontSize: 12, color: SalesColors.muted)),
+                      ],
                     ),
-                    DataCell(Text(o.customerName,
-                        style: const TextStyle(fontWeight: FontWeight.w600))),
-                    DataCell(_pill(o.status, _statusColor(o.status))),
-                    DataCell(
-                        _pill(o.paymentStatus, _paymentColor(o.paymentStatus))),
-                    DataCell(_pill(o.priority, SalesColors.muted)),
-                    DataCell(Text(_pkr(o.grandTotal),
-                        style: const TextStyle(fontWeight: FontWeight.w700))),
-                    DataCell(Text(_when(o.date),
-                        style: const TextStyle(
-                            fontSize: 12, color: SalesColors.muted))),
-                    DataCell(
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'View',
-                            onPressed: () => _openOrderDetail(o),
-                            icon: const Icon(Icons.visibility_outlined,
-                                size: 18, color: SalesColors.brand),
-                          ),
-                          IconButton(
-                            tooltip: 'Delete',
-                            onPressed: () => _deleteOrder(o),
-                            icon: const Icon(Icons.delete_outline_rounded,
-                                size: 18, color: SalesColors.red),
-                          ),
-                        ],
-                      ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+              const Divider(color: SalesColors.line),
+              Wrap(
+                spacing: 16,
+                runSpacing: 8,
+                children: [
+                  _metaItem('Invoice', s.invoiceNumber),
+                  _metaItem('Date', s.dateFormatted),
+                  _metaItem('Cashier', s.cashierName),
+                  _metaItem('Customer', s.customerName),
+                  _metaItem('Payment', s.paymentLabel),
+                  _metaItem('Total', _pkr(s.total)),
+                ],
+              ),
+              const SizedBox(height: 14),
+              const Text('Line items',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DataTable(
+                  headingRowHeight: 36,
+                  dataRowMinHeight: 36,
+                  dataRowMaxHeight: 42,
+                  columns: const [
+                    DataColumn(label: Text('Item')),
+                    DataColumn(label: Text('Stock code')),
+                    DataColumn(label: Text('Qty'), numeric: true),
+                    DataColumn(label: Text('Price'), numeric: true),
+                    DataColumn(label: Text('Cost'), numeric: true),
+                    DataColumn(label: Text('Profit'), numeric: true),
+                    DataColumn(label: Text('Total'), numeric: true),
+                  ],
+                  rows: [
+                    for (final item in s.items)
+                      DataRow(cells: [
+                        DataCell(Text(item.name)),
+                        DataCell(Text(item.sku.isEmpty ? '—' : item.sku)),
+                        DataCell(Text(item.qty.toStringAsFixed(0))),
+                        DataCell(Text(_pkr(item.unitPrice))),
+                        DataCell(Text(_pkr(item.costPrice))),
+                        DataCell(Text(_pkr(item.profit))),
+                        DataCell(Text(_pkr(item.lineTotal),
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w700))),
+                      ]),
+                    DataRow(
+                      color: WidgetStateProperty.all(SalesColors.bg),
+                      cells: [
+                        const DataCell(Text('Sale totals',
+                            style: TextStyle(fontWeight: FontWeight.w800))),
+                        const DataCell(Text('')),
+                        DataCell(Text(s.qtyTotal.toStringAsFixed(0))),
+                        const DataCell(Text('')),
+                        DataCell(Text(_pkr(s.costTotal))),
+                        DataCell(Text(_pkr(s.profit),
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w800))),
+                        DataCell(Text(_pkr(s.total),
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w800))),
+                      ],
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 14),
+              const Text('Payments',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 6),
+              if (s.payments.isEmpty)
+                Text('${s.paymentLabel}: ${_pkr(s.total)}',
+                    style: const TextStyle(fontSize: 13))
+              else
+                for (final p in s.payments)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(p.method, style: const TextStyle(fontSize: 13)),
+                        Text(_pkr(p.amount),
+                            style: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final ok = await showDialog<bool>(
+                          context: ctx,
+                          builder: (d) => AlertDialog(
+                            title: const Text('Delete sale?'),
+                            content: const Text(
+                                'Are you sure you want to delete this sale? This action cannot be undone.'),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(d, false),
+                                child: const Text('Cancel'),
+                              ),
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(d, true),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: SalesColors.red,
+                                  foregroundColor: Colors.white,
+                                ),
+                                child: const Text('Delete'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok != true || !ctx.mounted) return;
+                        final token =
+                            AuthController.instance.session?.accessToken ?? '';
+                        if (token.isEmpty) {
+                          _toast('Offline or not signed in');
+                          return;
+                        }
+                        final res = await PosApiService.instance.voidSale(
+                          token,
+                          s.id,
+                          {'reason': 'Deleted by user'},
+                        );
+                        if (!ctx.mounted) return;
+                        if (res.success) {
+                          Navigator.of(ctx).pop();
+                          _toast('Sale deleted');
+                          _loadSales();
+                        } else {
+                          _toast(res.message.isNotEmpty
+                              ? res.message
+                              : 'Failed to delete sale');
+                        }
+                      },
+                      icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                      label: const Text('Delete'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: SalesColors.red,
+                        side: const BorderSide(color: SalesColors.red),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: SalesColors.brand,
+                        foregroundColor: Colors.white,
+                      ),
+                      child: const Text('Close'),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -638,60 +1105,22 @@ class _SalesScreenState extends State<SalesScreen> {
     );
   }
 
-  Widget _pill(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(text,
-          style: TextStyle(
-              fontSize: 11, fontWeight: FontWeight.w700, color: color)),
-    );
-  }
-
-  Future<void> _openOrderDetail(PosSaleOrder o) async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => SaleOrderDetailPage(order: o),
-      ),
-    );
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _openCreateOrder() async {
-    final createdNumber = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => const CreateSalesOrderPage(),
-      ),
-    );
-    if (createdNumber != null && mounted) {
-      setState(() {});
-      _toast('Order $createdNumber created');
-    }
-  }
-
-  void _deleteOrder(PosSaleOrder o) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text('Delete order?',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-        content: Text('Delete ${o.orderNumber} (${o.customerName})?'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() => _orders.remove(o));
-              _toast('Order deleted');
-            },
-            child: const Text('Delete',
-                style: TextStyle(color: SalesColors.red)),
-          ),
+  Widget _metaItem(String label, String val) {
+    return SizedBox(
+      width: 150,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label,
+              style:
+                  const TextStyle(fontSize: 11, color: SalesColors.muted)),
+          Text(val,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: SalesColors.ink)),
         ],
       ),
     );
@@ -701,656 +1130,13 @@ class _SalesScreenState extends State<SalesScreen> {
     return InputDecoration(
       hintText: hint,
       hintStyle: const TextStyle(fontSize: 13, color: SalesColors.muted),
-      prefixIcon: icon == null
-          ? null
-          : Icon(icon, size: 20, color: SalesColors.muted),
-      filled: true,
-      fillColor: SalesColors.bg,
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SalesColors.line),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SalesColors.line),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SalesColors.brand),
-      ),
-    );
-  }
-}
-
-// ── Full-Page Order Detail Screen ─────────────────────────────────────
-class SaleOrderDetailPage extends StatefulWidget {
-  final PosSaleOrder order;
-  const SaleOrderDetailPage({super.key, required this.order});
-
-  @override
-  State<SaleOrderDetailPage> createState() => _SaleOrderDetailPageState();
-}
-
-class _SaleOrderDetailPageState extends State<SaleOrderDetailPage> {
-  Color _statusColor(String status) {
-    return switch (status) {
-      'Pending' => SalesColors.orange,
-      'Processing' || 'Packed' || 'Shipped' || 'In Transit' => SalesColors.blue,
-      'Delivered' || 'Completed' => SalesColors.green,
-      'Cancelled' || 'Returned' => SalesColors.red,
-      _ => SalesColors.muted,
-    };
-  }
-
-  Color _paymentColor(String status) {
-    return switch (status) {
-      'Paid' => SalesColors.green,
-      'Partial' => SalesColors.blue,
-      'Pending' => SalesColors.orange,
-      'Refunded' => SalesColors.red,
-      _ => SalesColors.muted,
-    };
-  }
-
-  Widget _pill(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(text,
-          style: TextStyle(
-              fontSize: 11.5, fontWeight: FontWeight.w700, color: color)),
-    );
-  }
-
-  Widget _sumRow(String label, String val) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label,
-              style: const TextStyle(fontSize: 13, color: SalesColors.muted)),
-          Text(val,
-              style:
-                  const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final o = widget.order;
-    final transitions =
-        o.isPos ? const <String>[] : (_validTransitions[o.status] ?? []);
-
-    return Scaffold(
-      backgroundColor: SalesColors.bg,
-      appBar: AppBar(
-        backgroundColor: SalesColors.brand,
-        foregroundColor: Colors.white,
-        title: Text(o.orderNumber),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: SalesColors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(o.customerName,
-                      style: const TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 2),
-                  Text(_when(o.date),
-                      style: const TextStyle(
-                          fontSize: 12.5, color: SalesColors.muted)),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      _pill(o.status, _statusColor(o.status)),
-                      _pill(o.paymentStatus, _paymentColor(o.paymentStatus)),
-                      _pill(o.priority, SalesColors.muted),
-                      _pill(o.paymentMethod, SalesColors.brand),
-                    ],
-                  ),
-                  if (o.shippingAddress.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Text('Shipping: ${o.shippingAddress}',
-                        style: const TextStyle(
-                            fontSize: 13, color: SalesColors.muted)),
-                  ],
-                  if (transitions.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    const Text('Update Status',
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final next in transitions)
-                          OutlinedButton(
-                            onPressed: () {
-                              setState(() => o.status = next);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Order updated to $next'),
-                                  behavior: SnackBarBehavior.floating,
-                                ),
-                              );
-                            },
-                            child: Text('Mark $next'),
-                          ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 18),
-                  const Text('Items',
-                      style:
-                          TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 8),
-                  for (final item in o.items)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: SalesColors.bg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: SalesColors.line),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(item.name,
-                                    style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 13)),
-                                Text(
-                                    '${item.quantity} × ${_pkr(item.unitPrice)}'
-                                    '${item.taxRate > 0 ? ' (+${item.taxRate.toStringAsFixed(0)}% tax)' : ''}',
-                                    style: const TextStyle(
-                                        fontSize: 11.5,
-                                        color: SalesColors.muted)),
-                              ],
-                            ),
-                          ),
-                          Text(_pkr(item.lineTotal),
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  color: SalesColors.brand)),
-                        ],
-                      ),
-                    ),
-                  const Divider(height: 24, color: SalesColors.line),
-                  _sumRow('Subtotal', _pkr(o.itemsSubtotal)),
-                  if (o.totalTax > 0) _sumRow('Tax', _pkr(o.totalTax)),
-                  if (o.shippingCost > 0)
-                    _sumRow('Shipping', _pkr(o.shippingCost)),
-                  if (o.discountAmount > 0)
-                    _sumRow('Discount', '-${_pkr(o.discountAmount)}'),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Grand Total',
-                          style: TextStyle(
-                              fontSize: 15, fontWeight: FontWeight.w800)),
-                      Text(_pkr(o.grandTotal),
-                          style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                              color: SalesColors.brand)),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ── Full-Page Create Sales Order Screen ───────────────────────────────
-class CreateSalesOrderPage extends StatefulWidget {
-  const CreateSalesOrderPage({super.key});
-
-  @override
-  State<CreateSalesOrderPage> createState() => _CreateSalesOrderPageState();
-}
-
-class _CreateSalesOrderPageState extends State<CreateSalesOrderPage> {
-  var _customer = _orderCustomers.first;
-  var _selectedProd = _orderProducts.first;
-  final _qtyCtrl = TextEditingController(text: '1');
-  final _shipAddrCtrl = TextEditingController();
-  final _shipCostCtrl = TextEditingController(text: '0');
-  final _discCtrl = TextEditingController(text: '0');
-  final _notesCtrl = TextEditingController();
-  var _priority = 'Medium';
-  var _payMethod = 'Cash';
-  var _payStatus = 'Pending';
-  final _items = <SaleOrderItem>[];
-  String? _error;
-
-  @override
-  void dispose() {
-    _qtyCtrl.dispose();
-    _shipAddrCtrl.dispose();
-    _shipCostCtrl.dispose();
-    _discCtrl.dispose();
-    _notesCtrl.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    if (_items.isEmpty) {
-      setState(() => _error = 'Please add at least one item.');
-      return;
-    }
-    final ship = double.tryParse(_shipCostCtrl.text.trim()) ?? 0;
-    final disc = double.tryParse(_discCtrl.text.trim()) ?? 0;
-    final num = 'SO-${2046 + _orders.length}';
-    _orders.insert(
-      0,
-      PosSaleOrder(
-        id: 'o${DateTime.now().millisecondsSinceEpoch}',
-        orderNumber: num,
-        customerName: _customer.$1,
-        customerPhone: _customer.$2,
-        customerEmail: _customer.$3,
-        status: 'Pending',
-        paymentStatus: _payStatus,
-        priority: _priority,
-        paymentMethod: _payMethod,
-        shippingAddress: _shipAddrCtrl.text.trim(),
-        shippingCost: ship,
-        discountAmount: disc,
-        notes: _notesCtrl.text.trim(),
-        date: DateTime.now(),
-        items: _items,
-      ),
-    );
-    Navigator.of(context).pop(num);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final subtotal = _items.fold(0.0, (s, i) => s + i.subtotal);
-    final tax = _items.fold(0.0, (s, i) => s + i.taxAmount);
-    final ship = double.tryParse(_shipCostCtrl.text.trim()) ?? 0;
-    final disc = double.tryParse(_discCtrl.text.trim()) ?? 0;
-    final grand = (subtotal + tax + ship - disc).clamp(0, double.infinity);
-
-    return Scaffold(
-      backgroundColor: SalesColors.bg,
-      appBar: AppBar(
-        backgroundColor: SalesColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('Create Sales Order'),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: SalesColors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Customer',
-                      style: TextStyle(
-                          fontSize: 12.5, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<(String, String, String)>(
-                    initialValue: _customer,
-                    isDense: true,
-                    decoration: _boxDeco(),
-                    items: [
-                      for (final c in _orderCustomers)
-                        DropdownMenuItem(value: c, child: Text(c.$1)),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _customer = v);
-                    },
-                  ),
-                  const SizedBox(height: 14),
-                  const Text('Add Item',
-                      style: TextStyle(
-                          fontSize: 12.5, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: DropdownButtonFormField<
-                            (String, String, double, double)>(
-                          initialValue: _selectedProd,
-                          isDense: true,
-                          decoration: _boxDeco(),
-                          items: [
-                            for (final p in _orderProducts)
-                              DropdownMenuItem(
-                                value: p,
-                                child: Text('${p.$1} (${_pkr(p.$3)})',
-                                    overflow: TextOverflow.ellipsis),
-                              ),
-                          ],
-                          onChanged: (v) {
-                            if (v != null) setState(() => _selectedProd = v);
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        width: 64,
-                        child: TextField(
-                          controller: _qtyCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: _boxDeco(),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        onPressed: () {
-                          final qty = int.tryParse(_qtyCtrl.text.trim()) ?? 1;
-                          if (qty <= 0) return;
-                          setState(() {
-                            _error = null;
-                            final idx = _items
-                                .indexWhere((i) => i.sku == _selectedProd.$2);
-                            if (idx >= 0) {
-                              _items[idx].quantity += qty;
-                            } else {
-                              _items.add(SaleOrderItem(
-                                name: _selectedProd.$1,
-                                sku: _selectedProd.$2,
-                                quantity: qty,
-                                unitPrice: _selectedProd.$3,
-                                taxRate: _selectedProd.$4,
-                              ));
-                            }
-                          });
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: SalesColors.brand,
-                          foregroundColor: Colors.white,
-                        ),
-                        child: const Text('Add'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  for (int i = 0; i < _items.length; i++)
-                    ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(_items[i].name,
-                          style: const TextStyle(fontWeight: FontWeight.w700)),
-                      subtitle: Text(
-                          '${_items[i].quantity} × ${_pkr(_items[i].unitPrice)}'),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(_pkr(_items[i].lineTotal),
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700)),
-                          IconButton(
-                            icon: const Icon(Icons.close_rounded,
-                                size: 18, color: SalesColors.red),
-                            onPressed: () =>
-                                setState(() => _items.removeAt(i)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _drop(
-                          'Priority',
-                          _priority,
-                          const ['Low', 'Medium', 'High', 'Urgent'],
-                          (v) => setState(() => _priority = v ?? 'Medium'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _drop(
-                          'Payment Status',
-                          _payStatus,
-                          const ['Pending', 'Paid', 'Partial'],
-                          (v) => setState(() => _payStatus = v ?? 'Pending'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  _drop(
-                    'Payment Method',
-                    _payMethod,
-                    const ['Cash', 'Bank Transfer', 'Credit Card', 'Online'],
-                    (v) => setState(() => _payMethod = v ?? 'Cash'),
-                  ),
-                  _field('Shipping Address', _shipAddrCtrl),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _field(
-                          'Shipping Cost',
-                          _shipCostCtrl,
-                          keyboard: TextInputType.number,
-                          onChanged: (_) => setState(() {}),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _field(
-                          'Discount (PKR)',
-                          _discCtrl,
-                          keyboard: TextInputType.number,
-                          onChanged: (_) => setState(() {}),
-                        ),
-                      ),
-                    ],
-                  ),
-                  _field('Notes', _notesCtrl, lines: 2),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: SalesColors.bg,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: SalesColors.line),
-                    ),
-                    child: Column(
-                      children: [
-                        _sumRow('Subtotal', _pkr(subtotal)),
-                        _sumRow('Tax', _pkr(tax)),
-                        _sumRow('Shipping', _pkr(ship)),
-                        _sumRow('Discount', '-${_pkr(disc)}'),
-                        const Divider(color: SalesColors.line),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('Grand Total',
-                                style: TextStyle(fontWeight: FontWeight.w800)),
-                            Text(_pkr(grand.toDouble()),
-                                style: const TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w800,
-                                    color: SalesColors.brand)),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 8),
-                    Text(_error!,
-                        style: const TextStyle(
-                            color: SalesColors.red, fontSize: 12.5)),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(top: BorderSide(color: SalesColors.line)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: const Text('Cancel'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: ElevatedButton(
-                  onPressed: _submit,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: SalesColors.brand,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size.fromHeight(48),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: const Text('Create Order',
-                      style: TextStyle(fontWeight: FontWeight.w800)),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _sumRow(String label, String val) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label,
-              style: const TextStyle(fontSize: 13, color: SalesColors.muted)),
-          Text(val,
-              style:
-                  const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-        ],
-      ),
-    );
-  }
-
-  Widget _field(
-    String label,
-    TextEditingController ctrl, {
-    TextInputType? keyboard,
-    int lines = 1,
-    ValueChanged<String>? onChanged,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
-          ),
-          TextField(
-            controller: ctrl,
-            keyboardType: keyboard,
-            maxLines: lines,
-            onChanged: onChanged,
-            decoration: _boxDeco(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _drop(
-    String label,
-    String value,
-    List<String> items,
-    ValueChanged<String?> onChanged,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
-          ),
-          DropdownButtonFormField<String>(
-            initialValue: value,
-            isDense: true,
-            decoration: _boxDeco(),
-            items: [
-              for (final item in items)
-                DropdownMenuItem(value: item, child: Text(item)),
-            ],
-            onChanged: onChanged,
-          ),
-        ],
-      ),
-    );
-  }
-
-  InputDecoration _boxDeco() {
-    return InputDecoration(
+      prefixIcon:
+          icon == null ? null : Icon(icon, size: 19, color: SalesColors.muted),
       filled: true,
       fillColor: SalesColors.bg,
       isDense: true,
       contentPadding:
-          const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: SalesColors.line),
@@ -1366,4 +1152,3 @@ class _CreateSalesOrderPageState extends State<CreateSalesOrderPage> {
     );
   }
 }
-

@@ -3,16 +3,24 @@ import 'package:flutter/material.dart';
 
 // ── Colors aligned with desktop sell + Flutter POS shell ──────────────
 class CustColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF10B981);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
   static const red = Color(0xFFEF4444);
   static const orange = Color(0xFFF97316);
   static const purple = Color(0xFF8B5CF6);
+  static const pillBg = Color(0xFFF1F1F4);
+  static const pastelPalette = [
+    Color(0xFFBCE3F7),
+    Color(0xFFFDF196),
+    Color(0xFFC9F2A8),
+    Color(0xFFC5B9F5),
+    Color(0xFFF9B994),
+  ];
 }
 
 String _pkr(double v) {
@@ -382,14 +390,13 @@ class _CustomersScreenState extends State<CustomersScreen> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: CustColors.brand,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     textStyle: const TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 13,
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
+                    shape: const StadiumBorder(),
                   ),
                 ),
               ),
@@ -503,6 +510,10 @@ class _CustomersScreenState extends State<CustomersScreen> {
       selected: active,
       onSelected: (_) => setState(() => _filter = value),
       selectedColor: CustColors.brand,
+      backgroundColor: CustColors.pillBg,
+      side: const BorderSide(color: CustColors.line),
+      shape: const StadiumBorder(),
+      showCheckmark: false,
       labelStyle: TextStyle(
         fontSize: 12,
         fontWeight: FontWeight.w700,
@@ -669,18 +680,19 @@ class _CustomersScreenState extends State<CustomersScreen> {
   }
 
   Widget _avatar(String name, {double size = 42}) {
+    final idx = name.isEmpty ? 0 : name.codeUnitAt(0) % CustColors.pastelPalette.length;
     return Container(
       width: size,
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: CustColors.brand,
-        borderRadius: BorderRadius.circular(size / 3),
+        color: CustColors.pastelPalette[idx],
+        shape: BoxShape.circle,
       ),
       child: Text(
         _initials(name),
         style: TextStyle(
-          color: Colors.white,
+          color: CustColors.ink,
           fontWeight: FontWeight.w800,
           fontSize: size * 0.34,
         ),

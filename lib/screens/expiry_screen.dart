@@ -2,21 +2,22 @@ import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
 class ExpiryColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF15803D);
-  static const greenBg = Color(0xFFF0FDF4);
-  static const greenBorder = Color(0xFFBBF7D0);
-  static const orange = Color(0xFFC2410C);
-  static const orangeBg = Color(0xFFFFF7ED);
-  static const orangeBorder = Color(0xFFFED7AA);
-  static const red = Color(0xFFB91C1C);
-  static const redBg = Color(0xFFFEF2F2);
-  static const redBorder = Color(0xFFFECACA);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF111111);
+  static const greenBg = Color(0xFFC9F2A8);
+  static const greenBorder = Color(0xFFEAEAEE);
+  static const orange = Color(0xFF111111);
+  static const orangeBg = Color(0xFFFDF196);
+  static const orangeBorder = Color(0xFFEAEAEE);
+  static const red = Color(0xFF111111);
+  static const redBg = Color(0xFFF9B994);
+  static const redBorder = Color(0xFFEAEAEE);
+  static const pillBg = Color(0xFFF1F1F4);
 }
 
 // ── Expiry state enum ────────────────────────────────────────────────
@@ -277,13 +278,12 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
       icon: const Icon(Icons.refresh_rounded, size: 18),
       label: const Text('Refresh'),
       style: OutlinedButton.styleFrom(
-        foregroundColor: ExpiryColors.muted,
+        foregroundColor: ExpiryColors.ink,
+        backgroundColor: ExpiryColors.pillBg,
         side: const BorderSide(color: ExpiryColors.line),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-        ),
+        shape: const StadiumBorder(),
       ),
     );
   }
@@ -382,7 +382,7 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: borderColor),
       ),
       child: Column(
@@ -427,14 +427,14 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
   Widget _filterChip(String label, String value) {
     final active = _filter == value;
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(20),
       onTap: () => setState(() => _filter = value),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
-          color: active ? ExpiryColors.brand : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
+          color: active ? ExpiryColors.brand : ExpiryColors.pillBg,
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(
             color: active ? ExpiryColors.brand : ExpiryColors.line,
           ),
@@ -444,7 +444,7 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
-            color: active ? Colors.white : ExpiryColors.muted,
+            color: active ? Colors.white : ExpiryColors.ink,
           ),
         ),
       ),

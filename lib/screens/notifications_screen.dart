@@ -1,0 +1,347 @@
+import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
+import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
+import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _NotifEntry {
+  final String id;
+  final String category; // 'stock' | 'expiry' | 'system'
+  final String title;
+  final String body;
+  final DateTime? time;
+  final bool isCritical;
+
+  const _NotifEntry({
+    required this.id,
+    required this.category,
+    required this.title,
+    required this.body,
+    this.time,
+    this.isCritical = false,
+  });
+}
+
+class NotificationsScreen extends StatefulWidget {
+  const NotificationsScreen({super.key});
+
+  @override
+  State<NotificationsScreen> createState() => _NotificationsScreenState();
+}
+
+class _NotificationsScreenState extends State<NotificationsScreen> {
+  static const _brand = Color(0xFF111111);
+  static const _bg = Color(0xFFF7F7F8);
+  static const _line = Color(0xFFEAEAEE);
+  static const _ink = Color(0xFF111111);
+  static const _muted = Color(0xFF8E8E93);
+  static const _pillBg = Color(0xFFF1F1F4);
+  static const _pBlue = Color(0xFFBCE3F7);
+  static const _pYellow = Color(0xFFFDF196);
+  static const _pCoral = Color(0xFFF9B994);
+
+  String _filter = 'all'; // all | stock | expiry | system
+  bool _loading = true;
+  List<_NotifEntry> _entries = const [];
+  Set<String> _readIds = <String>{};
+
+  String get _readPrefsKey {
+    final cid = AuthController.instance.activeCompanyId;
+    return 'read_notifications_${cid.isEmpty ? 'default' : cid}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load({bool triggerPush = false}) async {
+    setState(() => _loading = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedRead = prefs.getStringList(_readPrefsKey) ?? const <String>[];
+
+      if (triggerPush) {
+        await StockAlertService.instance.checkAndNotify();
+      }
+
+      final stockAlerts = await StockAlertService.instance.getActiveAlerts();
+      final list = <_NotifEntry>[
+        for (final a in stockAlerts)
+          _NotifEntry(
+            id: a.id,
+            category: (a.type == 'expired' || a.type == 'near_expiry')
+                ? 'expiry'
+                : 'stock',
+            title: a.title,
+            body: a.body,
+            time: a.detectedAt,
+            isCritical: a.type == 'out_of_stock' || a.type == 'expired',
+          ),
+      ];
+
+      final token = AuthController.instance.session?.accessToken ?? '';
+      if (token.isNotEmpty) {
+        final res = await PosApiService.instance.getNotifications(
+          token,
+          query: {'limit': '50'},
+        );
+        if (res.success && res.data != null) {
+          final rawList = res.data is List
+              ? res.data as List
+              : (res.data is Map && (res.data as Map)['notifications'] is List
+                  ? (res.data as Map)['notifications'] as List
+                  : (res.data is Map && (res.data as Map)['data'] is List
+                      ? (res.data as Map)['data'] as List
+                      : const []));
+          for (final item in rawList.whereType<Map>()) {
+            final id = (item['id'] ?? item['_id'] ?? '').toString();
+            final title = (item['title'] ?? 'Notification').toString();
+            final body = (item['message'] ?? item['body'] ?? '').toString();
+            if (id.isEmpty && title.isEmpty) continue;
+            list.add(_NotifEntry(
+              id: id.isEmpty ? title : 'srv_$id',
+              category: 'system',
+              title: title,
+              body: body,
+              time: DateTime.tryParse(
+                  (item['createdAt'] ?? item['date'] ?? '').toString()),
+            ));
+          }
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _readIds = savedRead.toSet();
+        _entries = list;
+      });
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _markRead(String id) async {
+    if (_readIds.contains(id)) return;
+    setState(() => _readIds.add(id));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_readPrefsKey, _readIds.toList());
+  }
+
+  Future<void> _markAllRead() async {
+    setState(() {
+      _readIds = _entries.map((e) => e.id).toSet();
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_readPrefsKey, _readIds.toList());
+  }
+
+  List<_NotifEntry> get _filtered {
+    if (_filter == 'all') return _entries;
+    return _entries.where((e) => e.category == _filter).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = _filtered;
+    final unreadCount =
+        _entries.where((e) => !_readIds.contains(e.id)).length;
+
+    return Scaffold(
+      backgroundColor: _bg,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        foregroundColor: _ink,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
+        title: Text(
+          unreadCount > 0 ? 'Notifications ($unreadCount)' : 'Notifications',
+          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+        ),
+        actions: [
+          if (unreadCount > 0)
+            TextButton(
+              onPressed: _markAllRead,
+              child: const Text(
+                'Mark all read',
+                style: TextStyle(color: _ink, fontWeight: FontWeight.w700),
+              ),
+            ),
+          IconButton(
+            tooltip: 'Check alerts now',
+            onPressed: _loading ? null : () => _load(triggerPush: true),
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _chip('all', 'All (${_entries.length})'),
+                  const SizedBox(width: 8),
+                  _chip(
+                    'stock',
+                    'Low Stock (${_entries.where((e) => e.category == 'stock').length})',
+                  ),
+                  const SizedBox(width: 8),
+                  _chip(
+                    'expiry',
+                    'Expiry (${_entries.where((e) => e.category == 'expiry').length})',
+                  ),
+                  const SizedBox(width: 8),
+                  _chip(
+                    'system',
+                    'System (${_entries.where((e) => e.category == 'system').length})',
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: _line),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : visible.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: const [
+                            Icon(Icons.notifications_off_outlined,
+                                size: 48, color: _line),
+                            SizedBox(height: 10),
+                            Text(
+                              'No notifications right now',
+                              style: TextStyle(color: _muted, fontSize: 13.5),
+                            ),
+                          ],
+                        ),
+                      )
+                    : RefreshIndicator(
+                        onRefresh: () => _load(triggerPush: true),
+                        child: ListView.separated(
+                          padding: const EdgeInsets.all(14),
+                          itemCount: visible.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (_, i) => _card(visible[i]),
+                        ),
+                      ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _chip(String key, String label) {
+    final active = _filter == key;
+    return ChoiceChip(
+      label: Text(label),
+      selected: active,
+      onSelected: (_) => setState(() => _filter = key),
+      selectedColor: _brand,
+      showCheckmark: false,
+      shape: const StadiumBorder(),
+      labelStyle: TextStyle(
+        color: active ? Colors.white : _ink,
+        fontWeight: FontWeight.w700,
+        fontSize: 12.5,
+      ),
+      backgroundColor: _pillBg,
+      side: BorderSide(color: active ? _brand : _line),
+    );
+  }
+
+  Widget _card(_NotifEntry n) {
+    final read = _readIds.contains(n.id);
+    final IconData icon;
+    final Color circleBg;
+    if (n.category == 'expiry') {
+      icon = Icons.event_busy_outlined;
+      circleBg = n.isCritical ? _pCoral : _pYellow;
+    } else if (n.category == 'stock') {
+      icon = Icons.inventory_2_outlined;
+      circleBg = n.isCritical ? _pCoral : _pYellow;
+    } else {
+      icon = Icons.notifications_none_rounded;
+      circleBg = _pBlue;
+    }
+
+    return InkWell(
+      onTap: () => _markRead(n.id),
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: read ? _line : _ink,
+            width: read ? 1 : 1.3,
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: circleBg,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: _ink, size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          n.title,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight:
+                                read ? FontWeight.w600 : FontWeight.w800,
+                            color: _ink,
+                          ),
+                        ),
+                      ),
+                      if (!read)
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            color: _ink,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (n.body.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      n.body,
+                      style: const TextStyle(fontSize: 12.5, color: _muted),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+

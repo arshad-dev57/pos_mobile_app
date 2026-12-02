@@ -59,7 +59,7 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
     if (_ctrl.hasOpenShift) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => const PosHomePage(initialIndex: 1),
+          builder: (_) => PosHomePage.resolveEntryScreen(),
         ),
       );
     }
@@ -78,7 +78,7 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
     if (!mounted || !ok) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => const PosHomePage(initialIndex: 1),
+        builder: (_) => PosHomePage.resolveEntryScreen(),
       ),
     );
   }
@@ -88,7 +88,7 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
     if (!mounted || !ok) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => const PosHomePage(initialIndex: 1),
+        builder: (_) => PosHomePage.resolveEntryScreen(),
       ),
     );
   }

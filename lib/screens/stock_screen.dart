@@ -3,15 +3,16 @@ import 'package:flutter/material.dart';
 
 // ── Colors aligned with desktop Stock In + Flutter POS shell ────────────
 class StockColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF10B981);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
   static const red = Color(0xFFEF4444);
   static const amber = Color(0xFFF59E0B);
+  static const pillBg = Color(0xFFF1F1F4);
 }
 
 String _pkr(double v) {
@@ -282,9 +283,10 @@ class _StockScreenState extends State<StockScreen> {
               ),
               const SizedBox(height: 10),
               Container(
+                padding: const EdgeInsets.all(3),
                 decoration: BoxDecoration(
-                  color: StockColors.bg,
-                  borderRadius: BorderRadius.circular(12),
+                  color: StockColors.pillBg,
+                  borderRadius: BorderRadius.circular(24),
                 ),
                 child: Row(
                   children: [
@@ -316,14 +318,14 @@ class _StockScreenState extends State<StockScreen> {
   Widget _tabBtn(String label, String value) {
     final active = _mobileTab == value;
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(20),
       onTap: () => setState(() => _mobileTab = value),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(vertical: 9),
         decoration: BoxDecoration(
           color: active ? StockColors.brand : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(20),
         ),
         child: Text(
           label,
@@ -734,7 +736,7 @@ class _StockScreenState extends State<StockScreen> {
     return Container(
       decoration: BoxDecoration(
         color: StockColors.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: StockColors.line),
       ),
       child: Column(
@@ -780,10 +782,10 @@ class _StockScreenState extends State<StockScreen> {
 
   Widget _movementTile(StockMovement m) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: StockColors.bg,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: StockColors.line),
       ),
       child: Row(

@@ -1,24 +1,27 @@
+import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
+import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
 // ── Colors aligned with desktop POS Settings + Flutter POS shell ─────
 class SetColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF047857);
-  static const greenBg = Color(0xFFECFDF5);
-  static const blue = Color(0xFF1D4ED8);
-  static const blueBg = Color(0xFFEFF6FF);
-  static const orange = Color(0xFFC2410C);
-  static const orangeBg = Color(0xFFFFF7ED);
-  static const teal = Color(0xFF0F766E);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF111111);
+  static const greenBg = Color(0xFFC9F2A8);
+  static const blue = Color(0xFF111111);
+  static const blueBg = Color(0xFFBCE3F7);
+  static const orange = Color(0xFF111111);
+  static const orangeBg = Color(0xFFFDF196);
+  static const teal = Color(0xFF2C2C2E);
   static const amber = Color(0xFFB45309);
-  static const red = Color(0xFFDC2626);
-  static const redBg = Color(0xFFFEE2E2);
+  static const red = Color(0xFFEF4444);
+  static const redBg = Color(0xFFF9B994);
+  static const pillBg = Color(0xFFF1F1F4);
 }
 
 class _SettingsSectionMeta {
@@ -107,19 +110,113 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadSettings() async {
-    final s = await PosDataService.instance.getReceiptSettings();
-    if (!mounted || s == null) return;
+    final receipt = await PosDataService.instance.getReceiptSettings();
+    final pos = await PosDataService.instance.getPosSettings();
+    final isRestaurant = AuthController.instance.isRestaurantPos;
+    final tokenCfg = isRestaurant
+        ? await PosDataService.instance.getRestaurantTokenSettings()
+        : <String, dynamic>{};
+    final pending = await PosDataService.instance.getPendingSyncCount();
+    final online = await PosDataService.instance.checkOnline();
+    if (!mounted) return;
     setState(() {
-      _autoPrintThermal = s['autoPrintThermal'] == true;
-      _askCashReceived = s['askCashReceived'] != false;
-      _tokenEnabled = s['tokenEnabled'] == true;
-      if (s['tokenPrefix'] != null) {
-        _tokenPrefixCtrl.text = s['tokenPrefix'].toString();
+      _connectionStatus = online ? 'Online' : 'Offline';
+      _pendingSync = pending;
+
+      if (receipt != null) {
+        if (receipt['footerText'] != null) {
+          _tokenFooterCtrl.text = receipt['footerText'].toString();
+        } else if (receipt['receiptFooter'] != null) {
+          _tokenFooterCtrl.text = receipt['receiptFooter'].toString();
+        }
+        _receiptSyncStatus = 'Synced from server';
       }
-      if (s['receiptFooter'] != null) {
-        _tokenFooterCtrl.text = s['receiptFooter'].toString();
+
+      if (pos.isNotEmpty) {
+        if (pos['autoPrintThermal'] != null) {
+          _autoPrintThermal = pos['autoPrintThermal'] == true;
+        }
+        if (pos['askCashReceived'] != null) {
+          _askCashReceived = pos['askCashReceived'] != false;
+        }
+        if (pos['invoicePrefix'] != null) {
+          _invPrefixCtrl.text = pos['invoicePrefix'].toString();
+        }
+        if (pos['invoiceNext'] != null) {
+          _invNextCtrl.text = pos['invoiceNext'].toString();
+        }
+        if (pos['invoicePad'] != null) {
+          _invPadCtrl.text = pos['invoicePad'].toString();
+        }
+        if (pos['backupScheduled'] != null) {
+          _scheduledBackup = pos['backupScheduled'] == true;
+        }
+        if (pos['backupTime1'] != null) {
+          _backupTime1Ctrl.text = pos['backupTime1'].toString();
+        }
+        if (pos['backupTime2'] != null) {
+          _backupTime2Ctrl.text = pos['backupTime2'].toString();
+        }
+        if (pos['backupTime3'] != null) {
+          _backupTime3Ctrl.text = pos['backupTime3'].toString();
+        }
+        if (pos['oauthClientId'] != null) {
+          _oauthIdCtrl.text = pos['oauthClientId'].toString();
+        }
       }
-      _receiptSyncStatus = 'Synced from server';
+
+      if (tokenCfg.isNotEmpty) {
+        _tokenEnabled = tokenCfg['enabled'] == true;
+        _tokenPrintCustomer = tokenCfg['printCustomer'] != false;
+        _tokenPrintKitchen = tokenCfg['printKitchen'] != false;
+        if (tokenCfg['prefix'] != null) {
+          _tokenPrefixCtrl.text = tokenCfg['prefix'].toString();
+        }
+        if (tokenCfg['nextNumber'] != null) {
+          _tokenNextCtrl.text = tokenCfg['nextNumber'].toString();
+        }
+        if (tokenCfg['padLength'] != null) {
+          _tokenPadCtrl.text = tokenCfg['padLength'].toString();
+        }
+        if (tokenCfg['resetMode'] != null) {
+          _tokenResetMode = tokenCfg['resetMode'].toString();
+        }
+        if (tokenCfg['resetHour'] != null) {
+          _tokenResetHourCtrl.text = tokenCfg['resetHour'].toString();
+        }
+        if (tokenCfg['paperWidthMm'] != null) {
+          _tokenPaperWidth = tokenCfg['paperWidthMm'].toString();
+        }
+        if (tokenCfg['headerCustomer'] != null) {
+          _tokenHeaderCustCtrl.text = tokenCfg['headerCustomer'].toString();
+        }
+        if (tokenCfg['headerKitchen'] != null) {
+          _tokenHeaderKitchenCtrl.text = tokenCfg['headerKitchen'].toString();
+        }
+        if (tokenCfg['copyLabel'] != null) {
+          _tokenCopyLabelCtrl.text = tokenCfg['copyLabel'].toString();
+        }
+        if (tokenCfg['customerMessage'] != null) {
+          _tokenMsgCtrl.text = tokenCfg['customerMessage'].toString();
+        }
+        if (tokenCfg['customerHint'] != null) {
+          _tokenHintCtrl.text = tokenCfg['customerHint'].toString();
+        }
+        if (tokenCfg['footerText'] != null) {
+          _tokenFooterCtrl.text = tokenCfg['footerText'].toString();
+        }
+        if (tokenCfg['poweredBy'] != null) {
+          _tokenPoweredCtrl.text = tokenCfg['poweredBy'].toString();
+        }
+        _tokenShowLogo = tokenCfg['showLogo'] != false;
+        _tokenShowAddress = tokenCfg['showAddress'] != false;
+        _tokenShowPhone = tokenCfg['showPhone'] != false;
+        _tokenShowDatetime = tokenCfg['showDateTime'] != false;
+        _tokenShowTable = tokenCfg['showTable'] != false;
+        _tokenShowTicket = tokenCfg['showTicket'] != false;
+        _tokenShowItemsCust = tokenCfg['showItemsOnCustomer'] == true;
+        _tokenShowCashier = tokenCfg['showCashier'] == true;
+      }
     });
   }
   bool _tokenShowTicket = true;
@@ -133,15 +230,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _invPadCtrl = TextEditingController(text: '6');
 
   // Cloud sync
-  final String _connectionStatus = 'Online';
+  String _connectionStatus = 'Checking…';
   int _pendingSync = 0;
   int _failedSync = 0;
-  String _lastPush = 'Today, 11:30 AM';
-  String _lastGet = 'Today, 10:15 AM';
-  final List<String> _syncLogs = [
-    'Synced 42 products from ERP cloud.',
-    'Pushed 6 completed sales to cloud.',
-  ];
+  String _lastPush = 'Never';
+  String _lastGet = 'Never';
+  final List<String> _syncLogs = [];
 
   // Backup
   bool _scheduledBackup = false;
@@ -151,10 +245,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _oauthIdCtrl = TextEditingController();
   final _oauthSecretCtrl = TextEditingController();
   String _selectedDriveBackup = '';
-  final List<String> _driveBackups = [
-    'bison_pos_backup_2026_11_29.zip',
-    'bison_pos_backup_2026_11_28.zip',
-  ];
+  final List<String> _driveBackups = [];
 
   bool get _wide => MediaQuery.sizeOf(context).width >= 800;
 
@@ -388,6 +479,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   label: Text(s.title),
                   selected: active,
                   selectedColor: SetColors.brand,
+                  backgroundColor: SetColors.pillBg,
+                  side: const BorderSide(color: SetColors.line),
+                  shape: const StadiumBorder(),
+                  showCheckmark: false,
                   labelStyle: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
@@ -446,8 +541,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               (v) => setState(() => _autoPrintThermal = v),
             ),
             const SizedBox(height: 12),
-            _btn('Save receipt print', SetColors.brand,
-                () => _toast('Receipt print setting saved')),
+            _btn('Save receipt print', SetColors.brand, () async {
+              await PosDataService.instance.savePosSettings({
+                'autoPrintThermal': _autoPrintThermal,
+              });
+              _toast('Receipt print setting saved');
+            }),
           ],
         ),
         // Card 2: Receipt template
@@ -464,10 +563,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _btn('↻ Sync receipt from web', SetColors.brand, () {
-                  setState(() => _receiptSyncStatus =
-                      'Synced just now from web admin');
-                  _toast('Receipt template synced');
+                _btn('↻ Sync receipt from web', SetColors.brand, () async {
+                  final receipt =
+                      await PosDataService.instance.getReceiptSettings();
+                  if (!mounted) return;
+                  setState(() {
+                    _receiptSyncStatus = receipt != null
+                        ? 'Synced just now from web admin'
+                        : 'Offline — using local receipt cache';
+                  });
+                  _toast(receipt != null
+                      ? 'Receipt template synced'
+                      : 'Could not reach server — using local cache');
                 }),
                 Text(_receiptSyncStatus,
                     style: const TextStyle(
@@ -482,12 +589,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               (v) => setState(() => _askCashReceived = v),
             ),
             const SizedBox(height: 12),
-            _btn('Save local option', SetColors.brand,
-                () => _toast('Local receipt option saved')),
+            _btn('Save local option', SetColors.brand, () async {
+              await PosDataService.instance.savePosSettings({
+                'askCashReceived': _askCashReceived,
+              });
+              _toast('Local receipt option saved');
+            }),
           ],
         ),
-        // Card 3: Restaurant token flow
-        _settingsCard(
+        // Card 3: Restaurant token flow (restaurant mode only)
+        if (AuthController.instance.isRestaurantPos)
+          _settingsCard(
           title: '3. Restaurant token flow',
           tag: 'Restaurant',
           tagColor: SetColors.orange,
@@ -610,8 +722,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  _btn('Save token settings', SetColors.brand,
-                      () => _toast('Token settings saved')),
+                  _btn('Save token settings', SetColors.brand, () async {
+                    await PosDataService.instance.saveRestaurantTokenSettings({
+                      'enabled': _tokenEnabled,
+                      'printCustomer': _tokenPrintCustomer,
+                      'printKitchen': _tokenPrintKitchen,
+                      'prefix': _tokenPrefixCtrl.text.trim(),
+                      'nextNumber':
+                          int.tryParse(_tokenNextCtrl.text.trim()) ?? 1,
+                      'padLength': int.tryParse(_tokenPadCtrl.text.trim()) ?? 3,
+                      'resetMode': _tokenResetMode,
+                      'resetHour':
+                          int.tryParse(_tokenResetHourCtrl.text.trim()) ?? 0,
+                      'paperWidthMm': int.tryParse(_tokenPaperWidth) ?? 80,
+                      'headerCustomer': _tokenHeaderCustCtrl.text.trim(),
+                      'headerKitchen': _tokenHeaderKitchenCtrl.text.trim(),
+                      'copyLabel': _tokenCopyLabelCtrl.text.trim(),
+                      'customerMessage': _tokenMsgCtrl.text.trim(),
+                      'customerHint': _tokenHintCtrl.text.trim(),
+                      'footerText': _tokenFooterCtrl.text.trim(),
+                      'poweredBy': _tokenPoweredCtrl.text.trim(),
+                      'showLogo': _tokenShowLogo,
+                      'showAddress': _tokenShowAddress,
+                      'showPhone': _tokenShowPhone,
+                      'showDateTime': _tokenShowDatetime,
+                      'showTable': _tokenShowTable,
+                      'showTicket': _tokenShowTicket,
+                      'showItemsOnCustomer': _tokenShowItemsCust,
+                      'showCashier': _tokenShowCashier,
+                    });
+                    _toast('Token settings saved');
+                  }),
                   _btn(
                     _showTokenPreview
                         ? 'Hide preview'
@@ -620,8 +761,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     () => setState(
                         () => _showTokenPreview = !_showTokenPreview),
                   ),
-                  _btn('Reset counter now', SetColors.teal, () {
+                  _btn('Reset counter now', SetColors.teal, () async {
                     setState(() => _tokenNextCtrl.text = '1');
+                    final existing = await PosDataService.instance
+                        .getRestaurantTokenSettings();
+                    await PosDataService.instance.saveRestaurantTokenSettings({
+                      ...existing,
+                      'nextNumber': 1,
+                    });
                     _toast('Token counter reset to 1');
                   }),
                 ],
@@ -724,10 +871,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _btn('Save serial settings', SetColors.brand,
-                    () => _toast('Invoice serial settings saved')),
-                _btn('Fix empty / temp invoices', SetColors.teal,
-                    () => _toast('Temp invoices renumbered')),
+                _btn('Save serial settings', SetColors.brand, () async {
+                  await PosDataService.instance.savePosSettings({
+                    'invoicePrefix': _invPrefixCtrl.text.trim(),
+                    'invoiceNext': int.tryParse(_invNextCtrl.text.trim()) ?? 1,
+                    'invoicePad': int.tryParse(_invPadCtrl.text.trim()) ?? 6,
+                  });
+                  _toast('Invoice serial settings saved');
+                }),
+                _btn('Fix empty / temp invoices', SetColors.teal, () async {
+                  final queue = await LocalDb.instance.getSalesQueue();
+                  final prefix = _invPrefixCtrl.text.trim().isEmpty
+                      ? 'INV'
+                      : _invPrefixCtrl.text.trim();
+                  var next = int.tryParse(_invNextCtrl.text.trim()) ?? 1;
+                  final pad =
+                      (int.tryParse(_invPadCtrl.text.trim()) ?? 6).clamp(1, 12);
+                  var fixed = 0;
+                  for (final s in queue) {
+                    final inv = (s['invoiceNumber'] ?? '').toString();
+                    if (inv.isEmpty || inv.startsWith('POS-L-')) {
+                      s['invoiceNumber'] =
+                          '$prefix${next.toString().padLeft(pad, '0')}';
+                      next += 1;
+                      fixed += 1;
+                    }
+                  }
+                  if (fixed > 0) {
+                    await LocalDb.instance.saveSalesQueue(queue);
+                    _invNextCtrl.text = '$next';
+                    await PosDataService.instance.savePosSettings({
+                      'invoiceNext': next,
+                    });
+                  }
+                  _toast(fixed > 0
+                      ? 'Renumbered $fixed temp invoice(s)'
+                      : 'No temp invoices to fix');
+                }),
               ],
             ),
           ],
@@ -772,29 +952,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _btn('↑ Push to Cloud', SetColors.teal, () {
+                _btn('↑ Push to Cloud', SetColors.teal, () async {
+                  final online = await PosDataService.instance.checkOnline();
+                  if (!online) {
+                    if (!mounted) return;
+                    setState(() {
+                      _connectionStatus = 'Offline';
+                      _syncLogs.insert(
+                          0, 'Push skipped — device is offline.');
+                    });
+                    _toast('Offline — queued items will sync when online');
+                    return;
+                  }
+                  await PosDataService.instance.syncAllPending();
+                  final pending =
+                      await PosDataService.instance.getPendingSyncCount();
+                  if (!mounted) return;
                   setState(() {
-                    _pendingSync = 0;
+                    _connectionStatus = 'Online';
+                    _pendingSync = pending;
                     _lastPush = 'Just now';
                     _syncLogs.insert(
                         0, 'Pushed pending local records to ERP cloud.');
                   });
                   _toast('Pushed local records to cloud');
                 }),
-                _btn('↓ Get from Cloud', SetColors.brand, () {
+                _btn('↓ Get from Cloud', SetColors.brand, () async {
+                  final online = await PosDataService.instance.checkOnline();
+                  if (!online) {
+                    if (!mounted) return;
+                    setState(() {
+                      _connectionStatus = 'Offline';
+                      _syncLogs.insert(
+                          0, 'Get skipped — device is offline.');
+                    });
+                    _toast('Offline — cannot fetch from cloud');
+                    return;
+                  }
+                  final prods = await PosDataService.instance
+                      .loadProducts(forceRefresh: true);
+                  final cats = await PosDataService.instance
+                      .loadCategories(forceRefresh: true);
+                  final custs = await PosDataService.instance
+                      .loadCustomers(forceRefresh: true);
+                  final sups = await PosDataService.instance
+                      .loadSuppliers(forceRefresh: true);
+                  if (!mounted) return;
                   setState(() {
+                    _connectionStatus = 'Online';
                     _lastGet = 'Just now';
-                    _syncLogs.insert(
-                        0, 'Downloaded latest catalog from ERP cloud.');
+                    _syncLogs.insert(0,
+                        'Synced ${prods.length} products, ${cats.length} categories, ${custs.length} customers, ${sups.length} suppliers.');
                   });
                   _toast('Catalog synced from cloud');
                 }),
-                _btn('↻ Retry failed', SetColors.amber, () {
+                _btn('↻ Retry failed', SetColors.amber, () async {
+                  await PosDataService.instance.syncAllPending();
+                  final pending =
+                      await PosDataService.instance.getPendingSyncCount();
+                  if (!mounted) return;
                   setState(() {
+                    _pendingSync = pending;
                     _failedSync = 0;
-                    _syncLogs.insert(0, 'Retried failed sync items.');
+                    _syncLogs.insert(0, 'Retried pending sync items.');
                   });
-                  _toast('Failed sync items retried');
+                  _toast('Sync retry completed');
                 }),
               ],
             ),
@@ -879,8 +1101,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _btn('⬇ Download backup file', SetColors.teal,
-                    () => _toast('Backup .zip exported')),
+                _btn('⬇ Download backup file', SetColors.teal, () async {
+                  final path =
+                      await PosDataService.instance.exportLocalBackup();
+                  if (!mounted) return;
+                  _toast(path != null
+                      ? 'Backup saved: ${path.split('/').last}'
+                      : 'Could not export backup');
+                }),
                 _btn('⬆ Restore from backup file', SetColors.amber,
                     () => _toast('Select a .zip backup to restore')),
               ],
@@ -932,8 +1160,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _btn('Save backup settings', SetColors.brand,
-                    () => _toast('Backup settings saved')),
+                _btn('Save backup settings', SetColors.brand, () async {
+                  await PosDataService.instance.savePosSettings({
+                    'backupScheduled': _scheduledBackup,
+                    'backupTime1': _backupTime1Ctrl.text.trim(),
+                    'backupTime2': _backupTime2Ctrl.text.trim(),
+                    'backupTime3': _backupTime3Ctrl.text.trim(),
+                    'oauthClientId': _oauthIdCtrl.text.trim(),
+                  });
+                  _toast('Backup settings saved');
+                }),
                 _btn('Connect Google Drive', SetColors.brand,
                     () => _toast('Google Drive OAuth flow')),
                 _btn('Disconnect', const Color(0xFF6B7280),
@@ -1279,11 +1515,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           backgroundColor: bg,
           foregroundColor: Colors.white,
           elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           textStyle:
               const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          shape: const StadiumBorder(),
         ),
         child: Text(label),
       ),

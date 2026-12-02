@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../controllers/auth_controller.dart';
 import '../core/database/local_db.dart';
@@ -6,6 +7,7 @@ import '../core/storage/auth_store.dart';
 import '../models/auth_models.dart';
 import 'master_sync_service.dart';
 import 'pos_api_service.dart';
+import 'stock_alert_service.dart';
 
 /// Unified POS data service combining API calls with local SQLite & JSON caches/queues.
 /// Mirrors the IPC handlers in `accounting-desktop/src/main.cjs`.
@@ -162,6 +164,7 @@ class PosDataService {
       'updatedAt': DateTime.now().toIso8601String(),
     };
     await _sqlite.upsertProducts([record]);
+    unawaited(StockAlertService.instance.checkAndNotify());
     final token = await _token();
     if (token.isNotEmpty) {
       final res = await _api.publishMasterData(token, {
@@ -314,6 +317,7 @@ class PosDataService {
           await _sqlite.adjustProductStock(pid, -qty);
         }
       }
+      unawaited(StockAlertService.instance.checkAndNotify());
     }
 
     final token = await _token();
@@ -511,6 +515,28 @@ class PosDataService {
     }
     return _api.updateReceiptSettings(token, body);
   }
+
+  Future<Map<String, dynamic>> getPosSettings() => _localDb.getPosSettings();
+
+  Future<void> savePosSettings(Map<String, dynamic> settings) async {
+    final existing = await _localDb.getPosSettings();
+    await _localDb.savePosSettings({...existing, ...settings});
+  }
+
+  Future<Map<String, dynamic>> getRestaurantTokenSettings() =>
+      _localDb.getRestaurantTokenSettings();
+
+  Future<void> saveRestaurantTokenSettings(Map<String, dynamic> settings) =>
+      _localDb.saveRestaurantTokenSettings(settings);
+
+  Future<int> getPendingSyncCount() => _localDb.getPendingSyncCount();
+
+  Future<bool> checkOnline() async {
+    final token = await _token();
+    return _api.checkConnectivity(token);
+  }
+
+  Future<String?> exportLocalBackup() => _localDb.exportLocalBackup();
 
   Future<void> syncAllPending() async {
     final token = await _token();

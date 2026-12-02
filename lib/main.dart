@@ -1,14 +1,17 @@
+import 'dart:async';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/screens/company_select_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/open_shif_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_homepage_screen.dart';
+import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await StockAlertService.instance.initialize();
   runApp(const MyApp());
 }
 
@@ -52,10 +55,14 @@ class _AuthGateState extends State<_AuthGate> {
     final outcome = await AuthController.instance.restoreSession();
     if (!mounted) return;
 
+    if (outcome == LoginOutcome.openPos || outcome == LoginOutcome.openShift) {
+      unawaited(StockAlertService.instance.checkAndNotify());
+    }
+
     late final Widget target;
     switch (outcome) {
       case LoginOutcome.openPos:
-        target = const PosHomePage(initialIndex: 1);
+        target = PosHomePage.resolveEntryScreen();
         break;
       case LoginOutcome.openShift:
         target = const OpenShiftPage();

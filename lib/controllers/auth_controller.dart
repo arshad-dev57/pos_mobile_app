@@ -127,6 +127,34 @@ class AuthController extends ChangeNotifier {
         user['isLocationAdmin'] == true;
   }
 
+  /// Resolves the active company POS mode (`'retail'` or `'restaurant'`),
+  /// mirroring `resolvePosMode(user)` in `accounting-desktop/src/main.cjs`.
+  String resolvePosMode([Map<String, dynamic>? user]) {
+    final u = user ?? _session?.user;
+    if (u == null) return 'retail';
+    final company = u['company'] is Map ? u['company'] as Map : null;
+    final raw = (u['posMode'] ?? company?['posMode'] ?? 'retail')
+        .toString()
+        .toLowerCase()
+        .trim();
+    return raw == 'restaurant' ? 'restaurant' : 'retail';
+  }
+
+  bool get isRestaurantPos => resolvePosMode() == 'restaurant';
+
+  bool isKitchenUser([Map<String, dynamic>? user]) {
+    final u = user ?? _session?.user;
+    if (u == null) return false;
+    return (u['role'] ?? '').toString().toLowerCase().trim() == 'kitchen';
+  }
+
+  bool isManagerUser([Map<String, dynamic>? user]) {
+    final u = user ?? _session?.user;
+    if (u == null) return false;
+    final role = (u['role'] ?? '').toString().toLowerCase().trim();
+    return isAdminUser(u) || role == 'manager';
+  }
+
   String _currentUserId(Map<String, dynamic>? user) {
     if (user == null) return '';
     return (user['id'] ?? user['_id'] ?? user['userId'] ?? '').toString().trim();
@@ -250,11 +278,29 @@ class AuthController extends ChangeNotifier {
       return LoginOutcome.failed;
     }
 
+    // Refresh user profile if posMode is missing (e.g. older cached session)
+    var activeUser = valid.user!;
+    final companyMap = activeUser['company'] is Map ? activeUser['company'] as Map : null;
+    if (activeUser['posMode'] == null && companyMap?['posMode'] == null && !access.offline) {
+      final enriched = await _enrichUserProfile(
+        activeUser,
+        valid.accessToken,
+        companyId: companyId,
+      );
+      if (enriched['posMode'] != null ||
+          (enriched['company'] is Map && (enriched['company'] as Map)['posMode'] != null)) {
+        activeUser = enriched;
+        final updatedSession = valid.copyWith(user: activeUser);
+        _session = updatedSession;
+        await _authStore.writeSession(updatedSession);
+      }
+    }
+
     // Refresh caches & catalog in background
-    unawaited(_refreshScopedCatalogCaches(valid.accessToken, valid.user!));
+    unawaited(_refreshScopedCatalogCaches(valid.accessToken, activeUser));
     unawaited(_masterSync.refreshCatalog(valid.accessToken));
 
-    final shift = await _hydrateShiftFromServer(valid.accessToken, valid.user!);
+    final shift = await _hydrateShiftFromServer(valid.accessToken, activeUser);
     if (shift != null && shift['status'] == 'Open') {
       return LoginOutcome.openPos;
     }

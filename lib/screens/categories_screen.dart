@@ -2,15 +2,23 @@ import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
 class CatColors {
-  static const brand = Color(0xFF014582);
-  static const bg = Color(0xFFF8FAFC);
+  static const brand = Color(0xFF111111);
+  static const bg = Color(0xFFF7F7F8);
   static const card = Colors.white;
-  static const line = Color(0xFFE2E8F0);
-  static const ink = Color(0xFF0F172A);
-  static const muted = Color(0xFF64748B);
-  static const green = Color(0xFF10B981);
+  static const line = Color(0xFFEAEAEE);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF8E8E93);
+  static const green = Color(0xFF22C55E);
   static const red = Color(0xFFEF4444);
-  static const amber = Color(0xFFF59E0B);
+  static const amber = Color(0xFFFDF196);
+  static const pillBg = Color(0xFFF1F1F4);
+  static const pastelPalette = [
+    Color(0xFFFDF196),
+    Color(0xFFBCE3F7),
+    Color(0xFFC9F2A8),
+    Color(0xFFC5B9F5),
+    Color(0xFFF9B994),
+  ];
 }
 
 class PosSubCategory {
@@ -179,14 +187,13 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: CatColors.brand,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     textStyle: const TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 13,
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
+                    shape: const StadiumBorder(),
                   ),
                 ),
               ),
@@ -194,9 +201,10 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
           ),
           const SizedBox(height: 10),
           Container(
+            padding: const EdgeInsets.all(3),
             decoration: BoxDecoration(
-              color: CatColors.bg,
-              borderRadius: BorderRadius.circular(12),
+              color: CatColors.pillBg,
+              borderRadius: BorderRadius.circular(24),
             ),
             child: Row(
               children: [
@@ -224,14 +232,14 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   Widget _tabBtn(String label, String value) {
     final active = _tab == value;
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(20),
       onTap: () => setState(() => _tab = value),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(vertical: 9),
         decoration: BoxDecoration(
           color: active ? CatColors.brand : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(20),
         ),
         child: Text(
           label,
@@ -504,15 +512,16 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   }
 
   Widget _folderThumb(String name) {
+    final idx = name.isEmpty ? 0 : name.codeUnitAt(0) % CatColors.pastelPalette.length;
     return Container(
-      width: 46,
-      height: 46,
+      width: 44,
+      height: 44,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: CatColors.amber.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(10),
+        color: CatColors.pastelPalette[idx],
+        shape: BoxShape.circle,
       ),
-      child: const Icon(Icons.folder_rounded, color: CatColors.amber, size: 26),
+      child: const Icon(Icons.folder_outlined, color: CatColors.ink, size: 22),
     );
   }
 
@@ -520,7 +529,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: CatColors.brand.withValues(alpha: 0.08),
+        color: CatColors.pillBg,
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
@@ -528,7 +537,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         style: const TextStyle(
           fontSize: 10.5,
           fontWeight: FontWeight.w600,
-          color: CatColors.brand,
+          color: CatColors.ink,
         ),
       ),
     );

@@ -5,7 +5,6 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
-/// Company-scoped SQLite master catalog & sync metadata database.
 /// Mirrors `accounting-desktop/src/master-sqlite.cjs`.
 class MasterSqliteDb {
   MasterSqliteDb._();

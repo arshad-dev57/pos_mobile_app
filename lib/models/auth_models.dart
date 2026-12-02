@@ -82,6 +82,7 @@ class CompanyOption {
   final String logo;
   final String email;
   final String businessType;
+  final String posMode;
   final bool isPrimary;
   final Map<String, dynamic> raw;
 
@@ -91,17 +92,20 @@ class CompanyOption {
     this.logo = '',
     this.email = '',
     this.businessType = '',
+    this.posMode = 'retail',
     this.isPrimary = false,
     this.raw = const {},
   });
 
   factory CompanyOption.fromJson(Map<String, dynamic> json) {
+    final rawMode = (json['posMode'] ?? 'retail').toString().toLowerCase().trim();
     return CompanyOption(
       id: (json['id'] ?? json['_id'] ?? '').toString().trim(),
       name: (json['name'] ?? 'Company').toString(),
       logo: (json['logo'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
       businessType: (json['businessType'] ?? '').toString(),
+      posMode: rawMode == 'restaurant' ? 'restaurant' : 'retail',
       isPrimary: json['isPrimary'] == true,
       raw: Map<String, dynamic>.from(json),
     );
@@ -114,6 +118,7 @@ class CompanyOption {
         'logo': logo,
         'email': email,
         'businessType': businessType,
+        'posMode': posMode,
         'isPrimary': isPrimary,
       };
 }
