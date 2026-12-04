@@ -137,13 +137,17 @@ class LocalDb {
   Future<void> saveTaxContext(Map<String, dynamic>? taxContext) =>
       writeJson('cache_tax_context.json', taxContext);
 
+  Future<List<Map<String, dynamic>>> getShiftsQueue() =>
+      _readMapList('queue_shifts.json');
+  Future<void> saveShiftsQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_shifts.json', rows);
   Future<void> addShiftActionToQueue(Map<String, dynamic> action) async {
-    final queue = await _readMapList('queue_shifts.json');
+    final queue = await getShiftsQueue();
     queue.add({
       ...action,
       'queuedAt': DateTime.now().toIso8601String(),
     });
-    await writeJson('queue_shifts.json', queue);
+    await saveShiftsQueue(queue);
   }
 
   // ─── Extended Caches & Queues (mirrors local-db.cjs) ───────────────────────
@@ -171,13 +175,17 @@ class LocalDb {
       _readMapList('cache_stock_movements.json');
   Future<void> saveStockMovements(List<Map<String, dynamic>> rows) =>
       writeJson('cache_stock_movements.json', rows);
+  Future<List<Map<String, dynamic>>> getStockQueue() =>
+      _readMapList('queue_stock.json');
+  Future<void> saveStockQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_stock.json', rows);
   Future<void> addStockActionToQueue(Map<String, dynamic> action) async {
-    final queue = await _readMapList('queue_stock.json');
+    final queue = await getStockQueue();
     queue.add({
       ...action,
       'queuedAt': DateTime.now().toIso8601String(),
     });
-    await writeJson('queue_stock.json', queue);
+    await saveStockQueue(queue);
   }
 
   Future<List<Map<String, dynamic>>> getSupplierQueue() =>
@@ -210,24 +218,82 @@ class LocalDb {
       _readMapList('queue_sales.json');
   Future<void> saveSalesQueue(List<Map<String, dynamic>> rows) =>
       writeJson('queue_sales.json', rows);
-  Future<void> addSaleToQueue(Map<String, dynamic> sale) async {
+
+  /// Queues a sale for later sync — mirrors desktop `local-db.addSaleToQueue`.
+  Future<Map<String, dynamic>> addSaleToQueue(Map<String, dynamic> sale) async {
     final queue = await getSalesQueue();
-    queue.add({
+    var invoiceNumber = (sale['invoiceNumber'] ?? '').toString().trim();
+    if (_isPlaceholderInvoice(invoiceNumber)) {
+      invoiceNumber = await allocateInvoiceNumber();
+    }
+    final existingId = (sale['id'] ?? '').toString().trim();
+    final saved = <String, dynamic>{
       ...sale,
+      'id': existingId.isNotEmpty
+          ? existingId
+          : 'local-sale-${DateTime.now().millisecondsSinceEpoch}',
+      'createdAt':
+          (sale['createdAt'] ?? DateTime.now().toIso8601String()).toString(),
+      'invoiceNumber': invoiceNumber,
+      'offline': true,
       'queuedAt': DateTime.now().toIso8601String(),
-    });
+    };
+    queue.add(saved);
     await saveSalesQueue(queue);
+    return saved;
+  }
+
+  Future<void> removeFromSalesQueue(Iterable<String> ids) async {
+    final idSet = ids.map((e) => e.toString()).toSet();
+    if (idSet.isEmpty) return;
+    final queue = await getSalesQueue();
+    queue.removeWhere((s) => idSet.contains('${s['id']}'));
+    await saveSalesQueue(queue);
+  }
+
+  bool _isPlaceholderInvoice(String value) {
+    final s = value.trim();
+    if (s.isEmpty) return true;
+    if (RegExp(r'^POS-L-\d+', caseSensitive: false).hasMatch(s)) return true;
+    if (RegExp(r'^POS-R-\d+', caseSensitive: false).hasMatch(s)) return true;
+    if (RegExp(r'^local-sale-', caseSensitive: false).hasMatch(s)) return true;
+    if (RegExp(r'^POS-\d{8}-\d+$', caseSensitive: false).hasMatch(s)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Atomically allocate next invoice serial from pos settings.
+  Future<String> allocateInvoiceNumber() async {
+    final settings = await getPosSettings();
+    final prefix = (settings['invoicePrefix'] ?? 'INV').toString().trim().isEmpty
+        ? 'INV'
+        : (settings['invoicePrefix'] ?? 'INV').toString().trim();
+    final next = (int.tryParse('${settings['invoiceNext'] ?? 1}') ?? 1)
+        .clamp(1, 999999999);
+    final pad =
+        (int.tryParse('${settings['invoicePad'] ?? 6}') ?? 6).clamp(1, 12);
+    final invoiceNumber = '$prefix${next.toString().padLeft(pad, '0')}';
+    await savePosSettings({
+      ...settings,
+      'invoicePrefix': prefix,
+      'invoiceNext': next + 1,
+      'invoicePad': pad,
+    });
+    return invoiceNumber;
   }
 
   Future<List<Map<String, dynamic>>> getReturnsQueue() =>
       _readMapList('queue_returns.json');
+  Future<void> saveReturnsQueue(List<Map<String, dynamic>> rows) =>
+      writeJson('queue_returns.json', rows);
   Future<void> addReturnToQueue(Map<String, dynamic> ret) async {
     final queue = await getReturnsQueue();
     queue.add({
       ...ret,
       'queuedAt': DateTime.now().toIso8601String(),
     });
-    await writeJson('queue_returns.json', queue);
+    await saveReturnsQueue(queue);
   }
 
   Future<List<Map<String, dynamic>>> getHeldQueue() =>

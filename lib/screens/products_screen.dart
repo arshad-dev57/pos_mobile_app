@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'package:bisonstechs_pos_mobile/core/database/master_sqlite_db.dart';
+import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/barcode_scanner_page.dart';
+import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
 import 'package:flutter/material.dart';
 
 class ProdColors {
@@ -41,6 +45,7 @@ class PosProductItem {
   String sku;
   String barcode;
   String qrCode;
+  String image;
   String productType;
   String description;
   String tags;
@@ -54,10 +59,13 @@ class PosProductItem {
   double currentStock;
   double minimumStock;
   double maximumStock;
+  String categoryId;
   String categoryName;
+  String subCategoryId;
   String subCategoryName;
   String brand;
   String modelNumber;
+  String supplierId;
   String supplierName;
   String supplierSku;
   int leadTimeDays;
@@ -120,6 +128,7 @@ class PosProductItem {
     required this.sku,
     this.barcode = '',
     this.qrCode = '',
+    this.image = '',
     this.productType = 'Finished Good',
     this.description = '',
     this.tags = '',
@@ -133,10 +142,13 @@ class PosProductItem {
     this.currentStock = 0,
     this.minimumStock = 5,
     this.maximumStock = 500,
+    this.categoryId = '',
     this.categoryName = '',
+    this.subCategoryId = '',
     this.subCategoryName = '',
     this.brand = '',
     this.modelNumber = '',
+    this.supplierId = '',
     this.supplierName = '',
     this.supplierSku = '',
     this.leadTimeDays = 0,
@@ -187,31 +199,6 @@ class PosProductItem {
   });
 }
 
-final _productCategories = <String>[
-  'Beverages',
-  'Snacks',
-  'Grocery',
-  'Dairy',
-  'Personal Care',
-  'Electronics',
-];
-
-final _productSubCategories = <String, List<String>>{
-  'Beverages': ['Hot Drinks', 'Cold Drinks'],
-  'Snacks': ['Chips & Crisps', 'Biscuits & Cookies'],
-  'Grocery': ['Sugar & Salt', 'Cooking Oil & Ghee'],
-  'Dairy': ['Milk', 'Eggs'],
-  'Personal Care': [],
-  'Electronics': [],
-};
-
-const _productSuppliers = [
-  'ABC Textiles',
-  'Metro Distribution',
-  'TechSource',
-  'Lahore Dairy Farms',
-];
-
 final _products = <PosProductItem>[];
 
 class ProductsScreen extends StatefulWidget {
@@ -223,79 +210,148 @@ class ProductsScreen extends StatefulWidget {
 }
 
 class _ProductsScreenState extends State<ProductsScreen> {
+  static const int _pageSize = 200;
+
   final _searchCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
+  Timer? _searchDebounce;
   String _search = '';
   String _stockFilter = 'all'; // all | in_stock | low | out
+  int _loadGen = 0;
+  bool _loading = false;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  Map<String, int> _stats = const {
+    'all': 0,
+    'in_stock': 0,
+    'low': 0,
+    'out': 0,
+    'total_qty': 0,
+  };
 
   bool get _wide => MediaQuery.sizeOf(context).width >= 800;
 
   @override
   void initState() {
     super.initState();
-    _loadProducts();
+    _scrollCtrl.addListener(_onScroll);
+    MasterSyncService.instance.addListener(_onSyncChanged);
+    _loadProducts(reset: true);
   }
 
-  Future<void> _loadProducts() async {
-    final rows = await PosDataService.instance.loadProducts(forceRefresh: true);
-    if (!mounted || rows.isEmpty) return;
-    setState(() {
-      _products
-        ..clear()
-        ..addAll(rows.map((p) {
-          final cat = p['category'] is Map ? p['category'] as Map : null;
-          final sup = p['supplier'] is Map ? p['supplier'] as Map : null;
-          return PosProductItem(
-            id: (p['id'] ?? p['_id'] ?? '').toString(),
-            name: (p['name'] ?? 'Product').toString(),
-            sku: (p['sku'] ?? '').toString(),
-            barcode: (p['barcode'] ?? '').toString(),
-            qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
-            description: (p['description'] ?? '').toString(),
-            costPrice: double.tryParse('${p['costPrice'] ?? p['cost'] ?? 0}') ?? 0,
-            sellingPrice:
-                double.tryParse('${p['sellingPrice'] ?? p['price'] ?? 0}') ?? 0,
-            currentStock:
-                double.tryParse('${p['stockQuantity'] ?? p['quantity'] ?? 0}') ??
-                    0,
-            minimumStock:
-                double.tryParse('${p['minStock'] ?? p['minimumStock'] ?? 5}') ??
-                    5,
-            stockUnit: (p['unit'] ?? p['stockUnit'] ?? 'Pcs').toString(),
-            categoryName:
-                (cat?['name'] ?? p['categoryName'] ?? '').toString(),
-            supplierName:
-                (sup?['name'] ?? p['supplierName'] ?? '').toString(),
-            hasExpiry: p['hasExpiry'] == true,
-            isExpiryManaged: p['isExpiryManaged'] == true,
-            expiryDate: (p['expiryDate'] ?? '').toString(),
-            batchNumber: (p['batchNumber'] ?? '').toString(),
-            isActive: p['isActive'] != false,
-          );
-        }));
-    });
+  void _onSyncChanged() {
+    if (!mounted) return;
+    if (MasterSyncService.instance.isSyncing) return;
+    _loadProducts(reset: true);
+  }
+
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients || _loadingMore || !_hasMore) return;
+    if (_scrollCtrl.position.pixels >=
+        _scrollCtrl.position.maxScrollExtent - 300) {
+      _loadProducts(reset: false);
+    }
+  }
+
+  PosProductItem _mapRow(Map<String, dynamic> p) {
+    final cat = p['category'] is Map ? p['category'] as Map : null;
+    final sup = p['supplier'] is Map ? p['supplier'] as Map : null;
+    return PosProductItem(
+      id: (p['id'] ?? p['_id'] ?? '').toString(),
+      name: (p['name'] ?? 'Product').toString(),
+      sku: (p['sku'] ?? '').toString(),
+      barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
+      qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
+      image:
+          (p['mainImage'] ??
+                  p['image'] ??
+                  (p['images'] is List && (p['images'] as List).isNotEmpty
+                      ? (p['images'] as List).first
+                      : '') ??
+                  '')
+              .toString(),
+      description: (p['description'] ?? '').toString(),
+      costPrice:
+          double.tryParse(
+            '${p['costPrice'] ?? p['cost'] ?? p['cost_price'] ?? 0}',
+          ) ??
+          0,
+      sellingPrice:
+          double.tryParse('${p['sellingPrice'] ?? p['price'] ?? 0}') ?? 0,
+      currentStock: MasterSqliteDb.parseStockOf(p),
+      minimumStock:
+          double.tryParse('${p['minStock'] ?? p['minimumStock'] ?? 5}') ?? 5,
+      stockUnit: (p['unit'] ?? p['stockUnit'] ?? p['stockUnitName'] ?? 'Pcs')
+          .toString(),
+      categoryId: (p['categoryId'] ?? cat?['id'] ?? '').toString(),
+      categoryName: (cat?['name'] ?? p['categoryName'] ?? '').toString(),
+      subCategoryId: (p['subcategoryId'] ?? p['subCategoryId'] ?? '')
+          .toString(),
+      subCategoryName: (p['subCategoryName'] ?? p['subcategoryName'] ?? '')
+          .toString(),
+      supplierId: (p['supplierId'] ?? sup?['id'] ?? '').toString(),
+      supplierName: (sup?['name'] ?? p['supplierName'] ?? '').toString(),
+      hasExpiry: p['hasExpiry'] == true,
+      isExpiryManaged: p['isExpiryManaged'] == true,
+      expiryDate: (p['expiryDate'] ?? '').toString(),
+      batchNumber: (p['batchNumber'] ?? '').toString(),
+      isActive: p['isActive'] != false,
+    );
+  }
+
+  Future<void> _loadProducts({bool reset = false}) async {
+    int gen = _loadGen;
+    if (reset) {
+      gen = ++_loadGen;
+      _loading = true;
+      _loadingMore = false;
+    } else {
+      if (_loading || _loadingMore || !_hasMore) return;
+      _loadingMore = true;
+    }
+    if (mounted) setState(() {});
+
+    try {
+      final offset = reset ? 0 : _products.length;
+      final rows = await PosDataService.instance.loadProducts(
+        query: _search,
+        stockFilter: _stockFilter,
+        limit: _pageSize,
+        offset: offset,
+      );
+      final stats = await PosDataService.instance.getProductStats();
+      if (!mounted || gen != _loadGen) return;
+      final mapped = rows.map(_mapRow).toList();
+      setState(() {
+        if (reset) {
+          _products
+            ..clear()
+            ..addAll(mapped);
+        } else {
+          _products.addAll(mapped);
+        }
+        _hasMore = rows.length >= _pageSize;
+        _stats = stats;
+      });
+    } finally {
+      if (gen == _loadGen) {
+        _loading = false;
+        _loadingMore = false;
+        if (mounted) setState(() {});
+      }
+    }
   }
 
   @override
   void dispose() {
+    MasterSyncService.instance.removeListener(_onSyncChanged);
+    _searchDebounce?.cancel();
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  List<PosProductItem> get _visible {
-    return _products.where((p) {
-      if (_stockFilter == 'in_stock' && p.currentStock <= 0) return false;
-      if (_stockFilter == 'low' &&
-          !(p.currentStock > 0 && p.currentStock <= p.minimumStock)) {
-        return false;
-      }
-      if (_stockFilter == 'out' && p.currentStock > 0) return false;
-      if (_search.isEmpty) return true;
-      final hay =
-          '${p.name} ${p.sku} ${p.barcode} ${p.categoryName} ${p.supplierName}'
-              .toLowerCase();
-      return hay.contains(_search);
-    }).toList();
-  }
+  List<PosProductItem> get _visible => _products;
 
   void _toast(String msg) {
     if (!mounted) return;
@@ -332,10 +388,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   Widget _toolbar() {
-    final lowCount = _products
-        .where((p) => p.currentStock > 0 && p.currentStock <= p.minimumStock)
-        .length;
-    final outCount = _products.where((p) => p.currentStock <= 0).length;
+    final allCount = _stats['all'] ?? _products.length;
+    final inCount = _stats['in_stock'] ?? 0;
+    final lowCount = _stats['low'] ?? 0;
+    final outCount = _stats['out'] ?? 0;
+    final totalQty = _stats['total_qty'] ?? 0;
+    final syncing = MasterSyncService.instance.isSyncing;
 
     return Container(
       color: Colors.white,
@@ -345,14 +403,40 @@ class _ProductsScreenState extends State<ProductsScreen> {
         children: [
           Row(
             children: [
-              const Expanded(
-                child: Text(
-                  'Products',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: ProdColors.ink,
-                  ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          'Products',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: ProdColors.ink,
+                          ),
+                        ),
+                        if (syncing) ...[
+                          const SizedBox(width: 8),
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$allCount items • Total Qty: $totalQty',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: ProdColors.muted,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               OutlinedButton.icon(
@@ -366,7 +450,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   minimumSize: const Size(0, 38),
                   textStyle: const TextStyle(
-                      fontWeight: FontWeight.w700, fontSize: 12.5),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                  ),
                   shape: const StadiumBorder(),
                 ),
               ),
@@ -383,7 +469,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     elevation: 0,
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     textStyle: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 13),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
                     shape: const StadiumBorder(),
                   ),
                 ),
@@ -397,16 +485,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
               hint: 'Search by name, SKU, or barcode...',
               icon: Icons.search_rounded,
             ),
-            onChanged: (v) =>
-                setState(() => _search = v.trim().toLowerCase()),
+            onChanged: (v) {
+              _search = v.trim().toLowerCase();
+              _searchDebounce?.cancel();
+              _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+                if (mounted) _loadProducts(reset: true);
+              });
+            },
           ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
             runSpacing: 6,
             children: [
-              _filterChip('All (${_products.length})', 'all'),
-              _filterChip('In Stock', 'in_stock'),
+              _filterChip('All ($allCount)', 'all'),
+              _filterChip('In Stock ($inCount)', 'in_stock'),
               _filterChip('Low Stock ($lowCount)', 'low'),
               _filterChip('Out of Stock ($outCount)', 'out'),
             ],
@@ -421,7 +514,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
     return ChoiceChip(
       label: Text(label),
       selected: active,
-      onSelected: (_) => setState(() => _stockFilter = value),
+      onSelected: (_) {
+        if (_stockFilter == value) return;
+        setState(() => _stockFilter = value);
+        _loadProducts(reset: true);
+      },
       selectedColor: ProdColors.brand,
       backgroundColor: ProdColors.pillBg,
       side: const BorderSide(color: ProdColors.line),
@@ -459,12 +556,37 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   Widget _cardList() {
     final rows = _visible;
+    if (_loading && rows.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (rows.isEmpty) return _empty();
-    return ListView.separated(
-      padding: const EdgeInsets.all(14),
-      itemCount: rows.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (_, i) => _productCard(rows[i]),
+    return RefreshIndicator(
+      onRefresh: () async {
+        // Local reload only — use Settings → Get from Cloud for API refresh.
+        await _loadProducts(reset: true);
+      },
+      child: ListView.separated(
+        controller: _scrollCtrl,
+        padding: const EdgeInsets.all(14),
+        itemCount: rows.length + (_hasMore ? 1 : 0),
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        itemBuilder: (_, i) {
+          if (i >= rows.length) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: _loadingMore
+                    ? const CircularProgressIndicator(strokeWidth: 2)
+                    : TextButton(
+                        onPressed: () => _loadProducts(reset: false),
+                        child: const Text('Load more products'),
+                      ),
+              ),
+            );
+          }
+          return _productCard(rows[i]);
+        },
+      ),
     );
   }
 
@@ -472,10 +594,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final stockColor = p.currentStock <= 0
         ? ProdColors.red
         : (p.currentStock <= p.minimumStock
-            ? ProdColors.amber
-            : ProdColors.green);
-    final pastel = ProdColors.pastelPalette[
-        (p.name.isEmpty ? 0 : p.name.codeUnitAt(0)) %
+              ? ProdColors.amber
+              : ProdColors.green);
+    final pastel =
+        ProdColors.pastelPalette[(p.name.isEmpty ? 0 : p.name.codeUnitAt(0)) %
             ProdColors.pastelPalette.length];
     return InkWell(
       borderRadius: BorderRadius.circular(18),
@@ -490,16 +612,27 @@ class _ProductsScreenState extends State<ProductsScreen> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
+            SizedBox(
               width: 44,
               height: 44,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: pastel,
-                shape: BoxShape.circle,
+              child: PosImageView(
+                source: p.image,
+                borderRadius: BorderRadius.circular(12),
+                fallback: Container(
+                  width: 44,
+                  height: 44,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: pastel,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.inventory_2_outlined,
+                    color: ProdColors.ink,
+                    size: 21,
+                  ),
+                ),
               ),
-              child: const Icon(Icons.inventory_2_outlined,
-                  color: ProdColors.ink, size: 21),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -511,15 +644,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: ProdColors.ink),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: ProdColors.ink,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     '${p.sku}${p.categoryName.isNotEmpty ? ' · ${p.categoryName}' : ''}',
                     style: const TextStyle(
-                        fontSize: 11.5, color: ProdColors.muted),
+                      fontSize: 11.5,
+                      color: ProdColors.muted,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -528,11 +664,14 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     children: [
                       _badge(_pkr(p.sellingPrice), ProdColors.brand),
                       _badge(
-                          '${_fmtNum(p.currentStock)} ${p.stockUnit}',
-                          stockColor),
+                        '${_fmtNum(p.currentStock)} ${p.stockUnit}',
+                        stockColor,
+                      ),
                       if (p.taxRate > 0)
-                        _badge('Tax ${p.taxRate.toStringAsFixed(0)}%',
-                            ProdColors.muted),
+                        _badge(
+                          'Tax ${p.taxRate.toStringAsFixed(0)}%',
+                          ProdColors.muted,
+                        ),
                       _badge(
                         p.isActive ? 'Active' : 'Inactive',
                         p.isActive ? ProdColors.green : ProdColors.red,
@@ -545,10 +684,16 @@ class _ProductsScreenState extends State<ProductsScreen> {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _iconBtn(Icons.edit_outlined, () => _openProductForm(p),
-                    ProdColors.ink),
-                _iconBtn(Icons.delete_outline_rounded, () => _deleteProduct(p),
-                    ProdColors.red),
+                _iconBtn(
+                  Icons.edit_outlined,
+                  () => _openProductForm(p),
+                  ProdColors.ink,
+                ),
+                _iconBtn(
+                  Icons.delete_outline_rounded,
+                  () => _deleteProduct(p),
+                  ProdColors.red,
+                ),
               ],
             ),
           ],
@@ -587,27 +732,43 @@ class _ProductsScreenState extends State<ProductsScreen> {
               for (final p in rows)
                 DataRow(
                   cells: [
-                    DataCell(Text(p.sku,
+                    DataCell(
+                      Text(
+                        p.sku,
                         style: const TextStyle(
-                            fontFamily: 'monospace', fontSize: 12))),
-                    DataCell(Text(p.name,
-                        style: const TextStyle(fontWeight: FontWeight.w700))),
-                    DataCell(Text(
-                        p.categoryName.isEmpty ? '—' : p.categoryName)),
-                    DataCell(Text(
-                        p.supplierName.isEmpty ? '—' : p.supplierName)),
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    DataCell(
+                      Text(
+                        p.name,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    DataCell(
+                      Text(p.categoryName.isEmpty ? '—' : p.categoryName),
+                    ),
+                    DataCell(
+                      Text(p.supplierName.isEmpty ? '—' : p.supplierName),
+                    ),
                     DataCell(Text(_pkr(p.sellingPrice))),
-                    DataCell(Text(p.taxRate > 0
-                        ? '${p.taxRate.toStringAsFixed(1)}%'
-                        : '—')),
+                    DataCell(
+                      Text(
+                        p.taxRate > 0
+                            ? '${p.taxRate.toStringAsFixed(1)}%'
+                            : '—',
+                      ),
+                    ),
                     DataCell(
                       _badge(
                         '${_fmtNum(p.currentStock)} ${p.stockUnit}',
                         p.currentStock <= 0
                             ? ProdColors.red
                             : (p.currentStock <= p.minimumStock
-                                ? ProdColors.amber
-                                : ProdColors.green),
+                                  ? ProdColors.amber
+                                  : ProdColors.green),
                       ),
                     ),
                     DataCell(
@@ -620,10 +781,16 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _iconBtn(Icons.edit_outlined,
-                              () => _openProductForm(p), ProdColors.ink),
-                          _iconBtn(Icons.delete_outline_rounded,
-                              () => _deleteProduct(p), ProdColors.red),
+                          _iconBtn(
+                            Icons.edit_outlined,
+                            () => _openProductForm(p),
+                            ProdColors.ink,
+                          ),
+                          _iconBtn(
+                            Icons.delete_outline_rounded,
+                            () => _deleteProduct(p),
+                            ProdColors.red,
+                          ),
                         ],
                       ),
                     ),
@@ -645,8 +812,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
       ),
       child: Text(
         text,
-        style:
-            TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
       ),
     );
   }
@@ -672,31 +842,39 @@ class _ProductsScreenState extends State<ProductsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text('Scan QR / Barcode',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+        title: const Text(
+          'Scan QR / Barcode',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        ),
         content: TextField(
           controller: ctrl,
           autofocus: true,
-          decoration: _fieldDeco(
-            hint: 'Scan or type barcode, QR, or SKU...',
-            icon: Icons.qr_code_scanner_rounded,
-          ).copyWith(
-            suffixIcon: IconButton(
-              tooltip: 'Open camera scanner',
-              icon: const Icon(Icons.camera_alt_rounded, color: ProdColors.brand),
-              onPressed: () async {
-                final scanned = await BarcodeScannerPage.scan(ctx);
-                if (scanned != null && scanned.isNotEmpty && ctx.mounted) {
-                  Navigator.pop(ctx, scanned);
-                }
-              },
-            ),
-          ),
+          decoration:
+              _fieldDeco(
+                hint: 'Scan or type barcode, QR, or SKU...',
+                icon: Icons.qr_code_scanner_rounded,
+              ).copyWith(
+                suffixIcon: IconButton(
+                  tooltip: 'Open camera scanner',
+                  icon: const Icon(
+                    Icons.camera_alt_rounded,
+                    color: ProdColors.brand,
+                  ),
+                  onPressed: () async {
+                    final scanned = await BarcodeScannerPage.scan(ctx);
+                    if (scanned != null && scanned.isNotEmpty && ctx.mounted) {
+                      Navigator.pop(ctx, scanned);
+                    }
+                  },
+                ),
+              ),
           onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             style: ElevatedButton.styleFrom(
@@ -710,19 +888,14 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
     Future.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     if (code == null || code.isEmpty || !mounted) return;
-    final lower = code.toLowerCase();
-    final match = _products.cast<PosProductItem?>().firstWhere(
-          (p) =>
-              p!.barcode.toLowerCase() == lower ||
-              p.qrCode.toLowerCase() == lower ||
-              p.sku.toLowerCase() == lower,
-          orElse: () => null,
-        );
-    if (match != null) {
-      _openProductForm(match);
+    final found = await PosDataService.instance.findProductByBarcode(code);
+    if (!mounted) return;
+    if (found != null) {
+      _openProductForm(_mapRow(found));
     } else {
       _searchCtrl.text = code;
-      setState(() => _search = lower);
+      setState(() => _search = code.toLowerCase());
+      await _loadProducts(reset: true);
       _toast('No exact match — filtered by "$code"');
     }
   }
@@ -730,12 +903,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
   // ── Full-page Product Form (mirrors desktop products.js) ────────────
   Future<void> _openProductForm(PosProductItem? existing) async {
     final saved = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => ProductFormPage(existing: existing),
-      ),
+      MaterialPageRoute(builder: (_) => ProductFormPage(existing: existing)),
     );
     if (saved == true && mounted) {
-      setState(() {});
+      await _loadProducts(reset: true);
       _toast(existing == null ? 'Product added' : 'Product updated');
     }
   }
@@ -745,12 +916,16 @@ class _ProductsScreenState extends State<ProductsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text('Delete product?',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        title: const Text(
+          'Delete product?',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        ),
         content: Text('Delete “${p.name}” (${p.sku})?'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
@@ -758,8 +933,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
               PosDataService.instance.deleteProduct(p.id);
               _toast('Product deleted');
             },
-            child: const Text('Delete',
-                style: TextStyle(color: ProdColors.red)),
+            child: const Text(
+              'Delete',
+              style: TextStyle(color: ProdColors.red),
+            ),
           ),
         ],
       ),
@@ -775,8 +952,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
           : Icon(icon, size: 20, color: ProdColors.muted),
       filled: true,
       fillColor: ProdColors.bg,
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: ProdColors.line),
@@ -849,9 +1025,16 @@ class _ProductFormPageState extends State<ProductFormPage> {
   late String _currency;
   late String _taxType;
   late String _stockUnit;
+  late String _categoryId;
   late String _category;
+  late String _subCategoryId;
   late String _subCategory;
+  late String _supplierId;
   late String _supplier;
+  late String _image;
+  List<Map<String, String>> _categories = [];
+  final Map<String, List<Map<String, String>>> _subCategoriesByCatId = {};
+  List<Map<String, String>> _suppliers = [];
   late String _rack;
   late String _zone;
   late String _storageCond;
@@ -890,31 +1073,40 @@ class _ProductFormPageState extends State<ProductFormPage> {
     _descCtrl = TextEditingController(text: p?.description ?? '');
     _tagsCtrl = TextEditingController(text: p?.tags ?? '');
     _costCtrl = TextEditingController(
-        text: p != null && p.costPrice > 0 ? _fmtNum(p.costPrice) : '');
+      text: p != null && p.costPrice > 0 ? _fmtNum(p.costPrice) : '',
+    );
     _sellCtrl = TextEditingController(
-        text: p != null && p.sellingPrice > 0 ? _fmtNum(p.sellingPrice) : '');
+      text: p != null && p.sellingPrice > 0 ? _fmtNum(p.sellingPrice) : '',
+    );
     _landingCtrl = TextEditingController(
-        text: p != null && p.landingCost > 0 ? _fmtNum(p.landingCost) : '');
+      text: p != null && p.landingCost > 0 ? _fmtNum(p.landingCost) : '',
+    );
     _taxRateCtrl = TextEditingController(
-        text: p != null && p.taxRate > 0 ? _fmtNum(p.taxRate) : '0');
+      text: p != null && p.taxRate > 0 ? _fmtNum(p.taxRate) : '0',
+    );
     _curStockCtrl = TextEditingController(text: _fmtNum(p?.currentStock ?? 0));
     _minStockCtrl = TextEditingController(
-        text: p != null ? _fmtNum(p.minimumStock) : '5');
+      text: p != null ? _fmtNum(p.minimumStock) : '5',
+    );
     _maxStockCtrl = TextEditingController(
-        text: p != null ? _fmtNum(p.maximumStock) : '500');
+      text: p != null ? _fmtNum(p.maximumStock) : '500',
+    );
     _brandCtrl = TextEditingController(text: p?.brand ?? '');
     _modelCtrl = TextEditingController(text: p?.modelNumber ?? '');
     _suppSkuCtrl = TextEditingController(text: p?.supplierSku ?? '');
     _leadCtrl = TextEditingController(
-        text: p != null && p.leadTimeDays > 0 ? '${p.leadTimeDays}' : '');
+      text: p != null && p.leadTimeDays > 0 ? '${p.leadTimeDays}' : '',
+    );
     _reorderCtrl = TextEditingController(
-        text: p != null ? _fmtNum(p.reorderPoint) : '10');
+      text: p != null ? _fmtNum(p.reorderPoint) : '10',
+    );
     _palletCtrl = TextEditingController(text: p?.palletNumber ?? '');
     _shelfCtrl = TextEditingController(text: p?.shelfNumber ?? '');
     _tempMinCtrl = TextEditingController(text: p?.tempMin ?? '');
     _tempMaxCtrl = TextEditingController(text: p?.tempMax ?? '');
     _weightCtrl = TextEditingController(
-        text: p != null && p.weight > 0 ? _fmtNum(p.weight) : '');
+      text: p != null && p.weight > 0 ? _fmtNum(p.weight) : '',
+    );
     _lengthCtrl = TextEditingController(text: p?.length ?? '');
     _widthCtrl = TextEditingController(text: p?.width ?? '');
     _heightCtrl = TextEditingController(text: p?.height ?? '');
@@ -925,11 +1117,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
     _mfgDateCtrl = TextEditingController(text: p?.manufacturingDate ?? '');
     _batchCtrl = TextEditingController(text: p?.batchNumber ?? '');
     _shelfLifeCtrl = TextEditingController(
-        text: p != null && p.shelfLife > 0 ? '${p.shelfLife}' : '');
+      text: p != null && p.shelfLife > 0 ? '${p.shelfLife}' : '',
+    );
     _defBatchQtyCtrl = TextEditingController(
-        text: p != null && p.defaultBatchQuantity > 0
-            ? _fmtNum(p.defaultBatchQuantity)
-            : '');
+      text: p != null && p.defaultBatchQuantity > 0
+          ? _fmtNum(p.defaultBatchQuantity)
+          : '',
+    );
     _hsCodeCtrl = TextEditingController(text: p?.hsCode ?? '');
     _freightClassCtrl = TextEditingController(text: p?.freightClass ?? '');
     _stackLimitCtrl = TextEditingController(text: p?.stackingLimit ?? '');
@@ -937,16 +1131,22 @@ class _ProductFormPageState extends State<ProductFormPage> {
     _handlingCtrl = TextEditingController(text: p?.handlingInstructions ?? '');
     _warrantyPeriodCtrl = TextEditingController(text: p?.warrantyPeriod ?? '');
     _returnDaysCtrl = TextEditingController(
-        text: p != null ? '${p.returnDays}' : '7');
+      text: p != null ? '${p.returnDays}' : '7',
+    );
     _notesCtrl = TextEditingController(text: p?.notes ?? '');
 
     _prodType = p?.productType ?? 'Finished Good';
     _currency = p?.currency ?? 'PKR';
     _taxType = p?.taxType ?? 'Exclusive';
     _stockUnit = p?.stockUnit ?? 'Pcs';
+    _categoryId = p?.categoryId ?? '';
     _category = p?.categoryName ?? '';
+    _subCategoryId = p?.subCategoryId ?? '';
     _subCategory = p?.subCategoryName ?? '';
+    _supplierId = p?.supplierId ?? '';
     _supplier = p?.supplierName ?? '';
+    _image = p?.image ?? '';
+    _loadLookups();
     _rack = p?.rackLocation ?? '';
     _zone = p?.zone ?? '';
     _storageCond = p?.storageCondition ?? 'Ambient';
@@ -1023,13 +1223,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
         .trim()
         .replaceAll(RegExp(r'[^A-Za-z0-9]'), '')
         .toUpperCase();
-    final prefix =
-        raw.isEmpty ? 'PRD' : raw.substring(0, raw.length.clamp(0, 6));
+    final prefix = raw.isEmpty
+        ? 'PRD'
+        : raw.substring(0, raw.length.clamp(0, 6));
     final tail = DateTime.now().millisecondsSinceEpoch.toString();
     return '$prefix-${tail.substring(tail.length - 6)}';
   }
 
-  void _save() {
+  Future<void> _save() async {
     final name = _nameCtrl.text.trim();
     final sku = _skuCtrl.text.trim();
     final cost = double.tryParse(_costCtrl.text.trim()) ?? 0;
@@ -1056,7 +1257,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
       return;
     }
 
-    final target = widget.existing ??
+    final target =
+        widget.existing ??
         PosProductItem(
           id: 'p${DateTime.now().millisecondsSinceEpoch}',
           name: name,
@@ -1066,6 +1268,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
     target.sku = sku;
     target.barcode = _barcodeCtrl.text.trim();
     target.qrCode = _qrCtrl.text.trim();
+    target.image = _image;
     target.productType = _prodType;
     target.description = _descCtrl.text.trim();
     target.tags = _tagsCtrl.text.trim();
@@ -1081,10 +1284,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
     }
     target.minimumStock = double.tryParse(_minStockCtrl.text.trim()) ?? 0;
     target.maximumStock = double.tryParse(_maxStockCtrl.text.trim()) ?? 0;
+    target.categoryId = _categoryId;
     target.categoryName = _category;
+    target.subCategoryId = _subCategoryId;
     target.subCategoryName = _subCategory;
     target.brand = _brandCtrl.text.trim();
     target.modelNumber = _modelCtrl.text.trim();
+    target.supplierId = _supplierId;
     target.supplierName = _supplier;
     target.supplierSku = _suppSkuCtrl.text.trim();
     target.leadTimeDays = int.tryParse(_leadCtrl.text.trim()) ?? 0;
@@ -1134,19 +1340,26 @@ class _ProductFormPageState extends State<ProductFormPage> {
     target.notes = _notesCtrl.text.trim();
     if (_isNew) _products.insert(0, target);
 
-    PosDataService.instance.saveProduct({
+    await PosDataService.instance.saveProduct({
       'id': target.id,
       'name': target.name,
       'sku': target.sku,
       'barcode': target.barcode,
       'qrCode': target.qrCode,
+      'image': target.image,
+      'mainImage': target.image,
       'description': target.description,
       'costPrice': target.costPrice,
       'sellingPrice': target.sellingPrice,
       'stockQuantity': target.currentStock,
       'minStock': target.minimumStock,
       'unit': target.stockUnit,
+      if (target.categoryId.isNotEmpty) 'categoryId': target.categoryId,
+      if (target.subCategoryId.isNotEmpty)
+        'subcategoryId': target.subCategoryId,
       'categoryName': target.categoryName,
+      'subCategoryName': target.subCategoryName,
+      if (target.supplierId.isNotEmpty) 'supplierId': target.supplierId,
       'supplierName': target.supplierName,
       'hasExpiry': target.hasExpiry,
       'isExpiryManaged': target.isExpiryManaged,
@@ -1155,7 +1368,81 @@ class _ProductFormPageState extends State<ProductFormPage> {
       'isActive': target.isActive,
     });
 
+    if (!mounted) return;
     Navigator.of(context).pop(true);
+  }
+
+  Future<void> _loadLookups() async {
+    try {
+      final cats = await PosDataService.instance.loadCategories();
+      final sups = await PosDataService.instance.loadSuppliers();
+      if (!mounted) return;
+
+      final rootCats = <Map<String, String>>[];
+      final subsMap = <String, List<Map<String, String>>>{};
+      for (final c in cats) {
+        final id = (c['id'] ?? c['_id'] ?? '').toString().trim();
+        final name = (c['name'] ?? '').toString().trim();
+        final parentId = (c['parentId'] ?? c['parent_id'] ?? '')
+            .toString()
+            .trim();
+        if (id.isEmpty || name.isEmpty) continue;
+        if (parentId.isEmpty) {
+          rootCats.add({'id': id, 'name': name});
+        } else {
+          subsMap.putIfAbsent(parentId, () => []).add({'id': id, 'name': name});
+        }
+      }
+
+      final supList = <Map<String, String>>[];
+      for (final s in sups) {
+        final id = (s['id'] ?? s['_id'] ?? '').toString().trim();
+        final name = (s['name'] ?? s['companyName'] ?? '').toString().trim();
+        if (id.isEmpty || name.isEmpty) continue;
+        supList.add({'id': id, 'name': name});
+      }
+
+      setState(() {
+        _categories = rootCats;
+        _subCategoriesByCatId
+          ..clear()
+          ..addAll(subsMap);
+        _suppliers = supList;
+
+        if (_categoryId.isNotEmpty && _category.isEmpty) {
+          final match = _categories.where((c) => c['id'] == _categoryId);
+          if (match.isNotEmpty) _category = match.first['name']!;
+        } else if (_category.isNotEmpty && _categoryId.isEmpty) {
+          final match = _categories.where(
+            (c) => c['name']!.toLowerCase() == _category.toLowerCase(),
+          );
+          if (match.isNotEmpty) _categoryId = match.first['id']!;
+        }
+
+        final subsForCat = _subCategoriesByCatId[_categoryId] ?? const [];
+        if (_subCategoryId.isNotEmpty && _subCategory.isEmpty) {
+          final match = subsForCat.where((s) => s['id'] == _subCategoryId);
+          if (match.isNotEmpty) _subCategory = match.first['name']!;
+        } else if (_subCategory.isNotEmpty && _subCategoryId.isEmpty) {
+          final match = subsForCat.where(
+            (s) => s['name']!.toLowerCase() == _subCategory.toLowerCase(),
+          );
+          if (match.isNotEmpty) _subCategoryId = match.first['id']!;
+        }
+
+        if (_supplierId.isNotEmpty && _supplier.isEmpty) {
+          final match = _suppliers.where((s) => s['id'] == _supplierId);
+          if (match.isNotEmpty) _supplier = match.first['name']!;
+        } else if (_supplier.isNotEmpty && _supplierId.isEmpty) {
+          final match = _suppliers.where(
+            (s) => s['name']!.toLowerCase() == _supplier.toLowerCase(),
+          );
+          if (match.isNotEmpty) _supplierId = match.first['id']!;
+        }
+      });
+    } catch (_) {
+      // ignore lookup failures offline
+    }
   }
 
   Future<void> _quickAddCategory({required bool isSub}) async {
@@ -1164,8 +1451,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(isSub ? 'Add sub-category' : 'Add category',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        title: Text(
+          isSub ? 'Add sub-category' : 'Add category',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        ),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -1174,7 +1463,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             style: ElevatedButton.styleFrom(
@@ -1188,25 +1479,42 @@ class _ProductFormPageState extends State<ProductFormPage> {
     );
     Future.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     if (name == null || name.isEmpty) return;
+
+    final newId = 'local-cat-${DateTime.now().millisecondsSinceEpoch}';
+    final payload = <String, dynamic>{
+      'id': newId,
+      'name': name,
+      if (isSub && _categoryId.isNotEmpty) 'parentId': _categoryId,
+    };
+    await PosDataService.instance.saveCategory(payload);
+    if (!mounted) return;
+
     setState(() {
       if (isSub) {
-        final list =
-            _productSubCategories.putIfAbsent(_category, () => <String>[]);
-        if (!list.contains(name)) list.add(name);
+        final list = _subCategoriesByCatId.putIfAbsent(_categoryId, () => []);
+        if (!list.any((s) => s['name']!.toLowerCase() == name.toLowerCase())) {
+          list.add({'id': newId, 'name': name});
+        }
+        _subCategoryId = newId;
         _subCategory = name;
       } else {
-        if (!_productCategories.contains(name)) {
-          _productCategories.add(name);
-          _productSubCategories[name] = <String>[];
+        if (!_categories.any(
+          (c) => c['name']!.toLowerCase() == name.toLowerCase(),
+        )) {
+          _categories.add({'id': newId, 'name': name});
         }
+        _categoryId = newId;
         _category = name;
+        _subCategoryId = '';
         _subCategory = '';
       }
     });
   }
 
-  Future<void> _pickDate(TextEditingController ctrl,
-      {bool autoCalcExpiry = false}) async {
+  Future<void> _pickDate(
+    TextEditingController ctrl, {
+    bool autoCalcExpiry = false,
+  }) async {
     final now = DateTime.now();
     final initial = DateTime.tryParse(ctrl.text.trim()) ?? now;
     final picked = await showDatePicker(
@@ -1248,9 +1556,21 @@ class _ProductFormPageState extends State<ProductFormPage> {
 
   @override
   Widget build(BuildContext context) {
-    final subs = _category.isNotEmpty
-        ? (_productSubCategories[_category] ?? const <String>[])
-        : const <String>[];
+    final catNames = _categories.map((c) => c['name']!).toList();
+    if (_category.isNotEmpty && !catNames.contains(_category)) {
+      catNames.insert(0, _category);
+    }
+    final subsList = _categoryId.isNotEmpty
+        ? (_subCategoriesByCatId[_categoryId] ?? const <Map<String, String>>[])
+        : const <Map<String, String>>[];
+    final subs = subsList.map((s) => s['name']!).toList();
+    if (_subCategory.isNotEmpty && !subs.contains(_subCategory)) {
+      subs.insert(0, _subCategory);
+    }
+    final supplierNames = _suppliers.map((s) => s['name']!).toList();
+    if (_supplier.isNotEmpty && !supplierNames.contains(_supplier)) {
+      supplierNames.insert(0, _supplier);
+    }
     const tabLabels = [
       'Basic Info',
       'Pricing & Stock',
@@ -1354,44 +1674,118 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             _prodType,
                             const ['Finished Good', 'Raw Material', 'Service'],
                             (v) => setState(
-                                () => _prodType = v ?? 'Finished Good'),
+                              () => _prodType = v ?? 'Finished Good',
+                            ),
                           ),
                           _field('Description', _descCtrl, lines: 2),
                           _field('Tags (comma separated)', _tagsCtrl),
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              'Product Image',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: ProdColors.bg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: ProdColors.line),
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 60,
+                                  height: 60,
+                                  child: PosImageView(
+                                    source: _image,
+                                    borderRadius: BorderRadius.circular(10),
+                                    fallback: Container(
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: ProdColors.line,
+                                        ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.inventory_2_outlined,
+                                        color: ProdColors.muted,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        onPressed: () async {
+                                          final path =
+                                              await PosImageHelper.pickImageWithSheet(
+                                                context,
+                                                hasExisting: _image.isNotEmpty,
+                                              );
+                                          if (path != null && mounted) {
+                                            setState(() => _image = path);
+                                          }
+                                        },
+                                        icon: const Icon(
+                                          Icons.add_a_photo_outlined,
+                                          size: 16,
+                                        ),
+                                        label: Text(
+                                          _image.isEmpty
+                                              ? 'Camera / Gallery'
+                                              : 'Change Photo',
+                                        ),
+                                      ),
+                                      if (_image.isNotEmpty)
+                                        TextButton(
+                                          onPressed: () =>
+                                              setState(() => _image = ''),
+                                          child: const Text(
+                                            'Remove',
+                                            style: TextStyle(
+                                              color: ProdColors.red,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ] else if (_activeTab == 1) ...[
                           Row(
                             children: [
                               Expanded(
-                                child: _field('Cost Price *', _costCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
+                                child: _field(
+                                  'Cost Price *',
+                                  _costCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                child: _field('Selling Price *', _sellCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field('Landing Cost', _landingCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _dropdown(
-                                  'Currency *',
-                                  _currency,
-                                  const ['PKR', 'USD', 'EUR', 'GBP'],
-                                  (v) =>
-                                      setState(() => _currency = v ?? 'PKR'),
+                                child: _field(
+                                  'Selling Price *',
+                                  _sellCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
                                 ),
                               ),
                             ],
@@ -1399,10 +1793,37 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           Row(
                             children: [
                               Expanded(
-                                child: _field('Tax Rate (%)', _taxRateCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
+                                child: _field(
+                                  'Landing Cost',
+                                  _landingCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _dropdown(
+                                  'Currency *',
+                                  _currency,
+                                  const ['PKR', 'USD', 'EUR', 'GBP'],
+                                  (v) => setState(() => _currency = v ?? 'PKR'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _field(
+                                  'Tax Rate (%)',
+                                  _taxRateCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
@@ -1411,7 +1832,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                   _taxType,
                                   const ['Exclusive', 'Inclusive'],
                                   (v) => setState(
-                                      () => _taxType = v ?? 'Exclusive'),
+                                    () => _taxType = v ?? 'Exclusive',
+                                  ),
                                 ),
                               ),
                             ],
@@ -1435,7 +1857,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                   readOnly: !_isNew,
                                   keyboard:
                                       const TextInputType.numberWithOptions(
-                                          decimal: true),
+                                        decimal: true,
+                                      ),
                                 ),
                               ),
                             ],
@@ -1443,13 +1866,19 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           Row(
                             children: [
                               Expanded(
-                                child: _field('Minimum Stock', _minStockCtrl,
-                                    keyboard: TextInputType.number),
+                                child: _field(
+                                  'Minimum Stock',
+                                  _minStockCtrl,
+                                  keyboard: TextInputType.number,
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                child: _field('Maximum Stock', _maxStockCtrl,
-                                    keyboard: TextInputType.number),
+                                child: _field(
+                                  'Maximum Stock',
+                                  _maxStockCtrl,
+                                  keyboard: TextInputType.number,
+                                ),
                               ),
                             ],
                           ),
@@ -1461,10 +1890,17 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                 child: _dropdown(
                                   'Category *',
                                   _category.isEmpty ? null : _category,
-                                  _productCategories,
+                                  catNames,
                                   (v) => setState(() {
                                     _category = v ?? '';
+                                    final match = _categories.where(
+                                      (c) => c['name'] == _category,
+                                    );
+                                    _categoryId = match.isNotEmpty
+                                        ? match.first['id']!
+                                        : '';
                                     _subCategory = '';
+                                    _subCategoryId = '';
                                   }),
                                   hint: 'Select category...',
                                 ),
@@ -1494,8 +1930,15 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                       ? _subCategory
                                       : null,
                                   subs,
-                                  (v) =>
-                                      setState(() => _subCategory = v ?? ''),
+                                  (v) => setState(() {
+                                    _subCategory = v ?? '';
+                                    final match = subsList.where(
+                                      (s) => s['name'] == _subCategory,
+                                    );
+                                    _subCategoryId = match.isNotEmpty
+                                        ? match.first['id']!
+                                        : '';
+                                  }),
                                   hint: _category.isEmpty
                                       ? 'Select category first'
                                       : 'Select sub-category...',
@@ -1522,29 +1965,44 @@ class _ProductFormPageState extends State<ProductFormPage> {
                               Expanded(child: _field('Brand', _brandCtrl)),
                               const SizedBox(width: 10),
                               Expanded(
-                                  child: _field('Model Number', _modelCtrl)),
+                                child: _field('Model Number', _modelCtrl),
+                              ),
                             ],
                           ),
                           _dropdown(
                             'Supplier *',
-                            _productSuppliers.contains(_supplier)
+                            supplierNames.contains(_supplier)
                                 ? _supplier
                                 : null,
-                            _productSuppliers,
-                            (v) => setState(() => _supplier = v ?? ''),
+                            supplierNames,
+                            (v) => setState(() {
+                              _supplier = v ?? '';
+                              final match = _suppliers.where(
+                                (s) => s['name'] == _supplier,
+                              );
+                              _supplierId = match.isNotEmpty
+                                  ? match.first['id']!
+                                  : '';
+                            }),
                             hint: 'Select supplier...',
                           ),
                           _field('Supplier SKU', _suppSkuCtrl),
                           Row(
                             children: [
                               Expanded(
-                                child: _field('Lead Time (Days)', _leadCtrl,
-                                    keyboard: TextInputType.number),
+                                child: _field(
+                                  'Lead Time (Days)',
+                                  _leadCtrl,
+                                  keyboard: TextInputType.number,
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                child: _field('Reorder Point', _reorderCtrl,
-                                    keyboard: TextInputType.number),
+                                child: _field(
+                                  'Reorder Point',
+                                  _reorderCtrl,
+                                  keyboard: TextInputType.number,
+                                ),
                               ),
                             ],
                           ),
@@ -1576,33 +2034,45 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           Row(
                             children: [
                               Expanded(
-                                  child: _field('Pallet Number', _palletCtrl)),
+                                child: _field('Pallet Number', _palletCtrl),
+                              ),
                               const SizedBox(width: 10),
                               Expanded(
-                                  child: _field('Shelf Number', _shelfCtrl)),
+                                child: _field('Shelf Number', _shelfCtrl),
+                              ),
                             ],
                           ),
                           _dropdown(
                             'Storage Condition',
                             _storageCond,
                             const ['Ambient', 'Cold', 'Frozen'],
-                            (v) => setState(
-                                () => _storageCond = v ?? 'Ambient'),
+                            (v) =>
+                                setState(() => _storageCond = v ?? 'Ambient'),
                           ),
                           Row(
                             children: [
                               Expanded(
-                                child: _field('Temp Min (°C)', _tempMinCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true, signed: true)),
+                                child: _field(
+                                  'Temp Min (°C)',
+                                  _tempMinCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                        signed: true,
+                                      ),
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                child: _field('Temp Max (°C)', _tempMaxCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true, signed: true)),
+                                child: _field(
+                                  'Temp Max (°C)',
+                                  _tempMaxCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                        signed: true,
+                                      ),
+                                ),
                               ),
                             ],
                           ),
@@ -1611,10 +2081,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           Row(
                             children: [
                               Expanded(
-                                child: _field('Weight', _weightCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
+                                child: _field(
+                                  'Weight',
+                                  _weightCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
@@ -1622,8 +2096,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                   'Weight Unit',
                                   _weightUnit,
                                   const ['KG', 'LB', 'Gram'],
-                                  (v) => setState(
-                                      () => _weightUnit = v ?? 'KG'),
+                                  (v) =>
+                                      setState(() => _weightUnit = v ?? 'KG'),
                                 ),
                               ),
                             ],
@@ -1636,32 +2110,45 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                   _dimensionUnit,
                                   const ['CM', 'MM', 'Inch', 'Meter'],
                                   (v) => setState(
-                                      () => _dimensionUnit = v ?? 'CM'),
+                                    () => _dimensionUnit = v ?? 'CM',
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                child: _field('Length', _lengthCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
+                                child: _field(
+                                  'Length',
+                                  _lengthCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                ),
                               ),
                             ],
                           ),
                           Row(
                             children: [
                               Expanded(
-                                child: _field('Width', _widthCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
+                                child: _field(
+                                  'Width',
+                                  _widthCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                child: _field('Height', _heightCtrl,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true)),
+                                child: _field(
+                                  'Height',
+                                  _heightCtrl,
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                ),
                               ),
                             ],
                           ),
@@ -1683,7 +2170,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           Row(
                             children: [
                               Expanded(
-                                  child: _field('Material', _materialCtrl)),
+                                child: _field('Material', _materialCtrl),
+                              ),
                               const SizedBox(width: 10),
                               Expanded(child: _field('Finish', _finishCtrl)),
                             ],
@@ -1698,19 +2186,23 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                   width: _wide ? 240 : double.infinity,
                                   child: CheckboxListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('Has Expiry',
-                                        style: TextStyle(fontSize: 13.5)),
+                                    title: const Text(
+                                      'Has Expiry',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
                                     value: _hasExpiry,
-                                    onChanged: (v) => setState(
-                                        () => _hasExpiry = v ?? false),
+                                    onChanged: (v) =>
+                                        setState(() => _hasExpiry = v ?? false),
                                   ),
                                 ),
                                 SizedBox(
                                   width: _wide ? 240 : double.infinity,
                                   child: CheckboxListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('Batch Managed',
-                                        style: TextStyle(fontSize: 13.5)),
+                                    title: const Text(
+                                      'Batch Managed',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
                                     value: _isBatch,
                                     onChanged: (v) =>
                                         setState(() => _isBatch = v ?? false),
@@ -1720,22 +2212,27 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                   width: _wide ? 240 : double.infinity,
                                   child: CheckboxListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('Serial Managed',
-                                        style: TextStyle(fontSize: 13.5)),
+                                    title: const Text(
+                                      'Serial Managed',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
                                     value: _isSerial,
-                                    onChanged: (v) => setState(
-                                        () => _isSerial = v ?? false),
+                                    onChanged: (v) =>
+                                        setState(() => _isSerial = v ?? false),
                                   ),
                                 ),
                                 SizedBox(
                                   width: _wide ? 240 : double.infinity,
                                   child: CheckboxListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('Expiry Managed',
-                                        style: TextStyle(fontSize: 13.5)),
+                                    title: const Text(
+                                      'Expiry Managed',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
                                     value: _isExpiryManaged,
                                     onChanged: (v) => setState(
-                                        () => _isExpiryManaged = v ?? false),
+                                      () => _isExpiryManaged = v ?? false,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1755,8 +2252,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                 child: _dateField(
                                   'Manufacturing Date',
                                   _mfgDateCtrl,
-                                  () => _pickDate(_mfgDateCtrl,
-                                      autoCalcExpiry: true),
+                                  () => _pickDate(
+                                    _mfgDateCtrl,
+                                    autoCalcExpiry: true,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1764,15 +2263,15 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           Row(
                             children: [
                               Expanded(
-                                  child: _field('Batch Number', _batchCtrl)),
+                                child: _field('Batch Number', _batchCtrl),
+                              ),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: _field(
                                   'Shelf Life (Days)',
                                   _shelfLifeCtrl,
                                   keyboard: TextInputType.number,
-                                  onChanged: (_) =>
-                                      setState(_autoFillExpiry),
+                                  onChanged: (_) => setState(_autoFillExpiry),
                                 ),
                               ),
                             ],
@@ -1786,22 +2285,28 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                   width: _wide ? 240 : double.infinity,
                                   child: CheckboxListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('Bulk Managed',
-                                        style: TextStyle(fontSize: 13.5)),
+                                    title: const Text(
+                                      'Bulk Managed',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
                                     value: _isBulkManaged,
                                     onChanged: (v) => setState(
-                                        () => _isBulkManaged = v ?? false),
+                                      () => _isBulkManaged = v ?? false,
+                                    ),
                                   ),
                                 ),
                                 SizedBox(
                                   width: _wide ? 240 : double.infinity,
                                   child: CheckboxListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('Individual Tracking',
-                                        style: TextStyle(fontSize: 13.5)),
+                                    title: const Text(
+                                      'Individual Tracking',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
                                     value: _hasIndividualTracking,
-                                    onChanged: (v) => setState(() =>
-                                        _hasIndividualTracking = v ?? false),
+                                    onChanged: (v) => setState(
+                                      () => _hasIndividualTracking = v ?? false,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1813,15 +2318,17 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                     'Bulk Unit',
                                     _bulkUnit,
                                     const ['Bale', 'Box', 'Roll', 'Pallet'],
-                                    (v) => setState(
-                                        () => _bulkUnit = v ?? 'Box'),
+                                    (v) =>
+                                        setState(() => _bulkUnit = v ?? 'Box'),
                                   ),
                                 ),
                                 const SizedBox(width: 10),
                                 Expanded(
-                                  child: _field('Default Batch Quantity',
-                                      _defBatchQtyCtrl,
-                                      keyboard: TextInputType.number),
+                                  child: _field(
+                                    'Default Batch Quantity',
+                                    _defBatchQtyCtrl,
+                                    keyboard: TextInputType.number,
+                                  ),
                                 ),
                               ],
                             ),
@@ -1830,8 +2337,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           // Shipping Tab
                           Row(
                             children: [
-                              Expanded(
-                                  child: _field('HS Code', _hsCodeCtrl)),
+                              Expanded(child: _field('HS Code', _hsCodeCtrl)),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: _dropdown(
@@ -1842,10 +2348,11 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                     'China',
                                     'USA',
                                     'Turkey',
-                                    'India'
+                                    'India',
                                   ],
-                                  (v) => setState(() =>
-                                      _countryOfOrigin = v ?? 'Pakistan'),
+                                  (v) => setState(
+                                    () => _countryOfOrigin = v ?? 'Pakistan',
+                                  ),
                                 ),
                               ),
                             ],
@@ -1862,25 +2369,30 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                     'Standard',
                                     'Fragile',
                                     'Heavy',
-                                    'Express'
+                                    'Express',
                                   ],
-                                  (v) => setState(
-                                      () => _shippingClass = v ?? ''),
+                                  (v) =>
+                                      setState(() => _shippingClass = v ?? ''),
                                   hint: 'Select class...',
                                 ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                  child: _field(
-                                      'Freight Class', _freightClassCtrl)),
+                                child: _field(
+                                  'Freight Class',
+                                  _freightClassCtrl,
+                                ),
+                              ),
                             ],
                           ),
                           Row(
                             children: [
                               Expanded(
                                 child: _field(
-                                    'Stacking Limit', _stackLimitCtrl,
-                                    keyboard: TextInputType.number),
+                                  'Stacking Limit',
+                                  _stackLimitCtrl,
+                                  keyboard: TextInputType.number,
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
@@ -1890,8 +2402,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           ),
                           CheckboxListTile(
                             contentPadding: EdgeInsets.zero,
-                            title: const Text('Dangerous Goods',
-                                style: TextStyle(fontSize: 13.5)),
+                            title: const Text(
+                              'Dangerous Goods',
+                              style: TextStyle(fontSize: 13.5),
+                            ),
                             value: _dangerousGoods,
                             onChanged: (v) =>
                                 setState(() => _dangerousGoods = v ?? false),
@@ -1907,8 +2421,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
                               children: [
                                 Expanded(
                                   child: _field(
-                                      'Warranty Period', _warrantyPeriodCtrl,
-                                      keyboard: TextInputType.number),
+                                    'Warranty Period',
+                                    _warrantyPeriodCtrl,
+                                    keyboard: TextInputType.number,
+                                  ),
                                 ),
                                 const SizedBox(width: 10),
                                 Expanded(
@@ -1917,7 +2433,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                     _warrantyUnit,
                                     const ['Days', 'Months', 'Years'],
                                     (v) => setState(
-                                        () => _warrantyUnit = v ?? 'Months'),
+                                      () => _warrantyUnit = v ?? 'Months',
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1927,17 +2444,23 @@ class _ProductFormPageState extends State<ProductFormPage> {
                                 Expanded(
                                   child: CheckboxListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('Is Returnable',
-                                        style: TextStyle(fontSize: 13.5)),
+                                    title: const Text(
+                                      'Is Returnable',
+                                      style: TextStyle(fontSize: 13.5),
+                                    ),
                                     value: _isReturnable,
                                     onChanged: (v) => setState(
-                                        () => _isReturnable = v ?? true),
+                                      () => _isReturnable = v ?? true,
+                                    ),
                                   ),
                                 ),
                                 const SizedBox(width: 10),
                                 Expanded(
-                                  child: _field('Return Days', _returnDaysCtrl,
-                                      keyboard: TextInputType.number),
+                                  child: _field(
+                                    'Return Days',
+                                    _returnDaysCtrl,
+                                    keyboard: TextInputType.number,
+                                  ),
                                 ),
                               ],
                             ),
@@ -1948,9 +2471,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
                         ],
                         if (_error != null) ...[
                           const SizedBox(height: 8),
-                          Text(_error!,
-                              style: const TextStyle(
-                                  color: ProdColors.red, fontSize: 12.5)),
+                          Text(
+                            _error!,
+                            style: const TextStyle(
+                              color: ProdColors.red,
+                              fontSize: 12.5,
+                            ),
+                          ),
                         ],
                       ],
                     ),
@@ -1976,7 +2503,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                   child: const Text('Cancel'),
                 ),
@@ -1991,10 +2519,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
                     foregroundColor: Colors.white,
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
-                  child: const Text('Save Product',
-                      style: TextStyle(fontWeight: FontWeight.w800)),
+                  child: const Text(
+                    'Save Product',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
                 ),
               ),
             ],
@@ -2019,9 +2550,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
         children: [
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           TextField(
             controller: ctrl,
@@ -2048,9 +2583,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
         children: [
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           TextField(
             controller: ctrl,
@@ -2082,11 +2621,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title,
-              style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w800,
-                  color: ProdColors.ink)),
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: ProdColors.ink,
+            ),
+          ),
           const SizedBox(height: 8),
           ...children,
         ],
@@ -2121,13 +2663,21 @@ class _ProductFormPageState extends State<ProductFormPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title,
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700)),
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     const SizedBox(height: 2),
-                    Text(subtitle,
-                        style: const TextStyle(
-                            fontSize: 11.5, color: ProdColors.muted)),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: ProdColors.muted,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -2152,7 +2702,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   minimumSize: const Size(0, 34),
                   textStyle: const TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.w700),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -2162,8 +2714,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
                     _skuCtrl.text = _genSku();
                   }
                   setState(() {
-                    ctrl.text =
-                        '${isQr ? 'QR' : 'BC'}-${_skuCtrl.text.trim()}';
+                    ctrl.text = '${isQr ? 'QR' : 'BC'}-${_skuCtrl.text.trim()}';
                   });
                 },
                 icon: const Icon(Icons.autorenew_rounded, size: 16),
@@ -2174,7 +2725,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   minimumSize: const Size(0, 34),
                   textStyle: const TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.w700),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],
@@ -2215,9 +2768,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
                   const Text(
                     'Ready for POS / sales scanning',
                     style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: ProdColors.green),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: ProdColors.green,
+                    ),
                   ),
                 ] else
                   Text(
@@ -2225,7 +2779,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
                         ? 'Scan a QR or auto-generate from SKU'
                         : 'Scan a barcode or auto-generate from SKU',
                     style: const TextStyle(
-                        fontSize: 11.5, color: ProdColors.muted),
+                      fontSize: 11.5,
+                      color: ProdColors.muted,
+                    ),
                   ),
               ],
             ),
@@ -2254,7 +2810,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
         setState(() => _barcodeCtrl.text = 'BC-${_skuCtrl.text.trim()}');
       },
       onPrint: () => _toast(
-          bc.isEmpty ? 'No barcode to print' : 'Barcode $bc sent to printer'),
+        bc.isEmpty ? 'No barcode to print' : 'Barcode $bc sent to printer',
+      ),
     );
 
     final qrPanel = _codePanel(
@@ -2268,8 +2825,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
         if (_skuCtrl.text.trim().isEmpty) _skuCtrl.text = _genSku();
         setState(() => _qrCtrl.text = 'QR-${_skuCtrl.text.trim()}');
       },
-      onPrint: () => _toast(
-          qr.isEmpty ? 'No QR code to print' : 'QR $qr sent to printer'),
+      onPrint: () =>
+          _toast(qr.isEmpty ? 'No QR code to print' : 'QR $qr sent to printer'),
     );
 
     if (_wide) {
@@ -2283,11 +2840,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
       );
     }
     return Column(
-      children: [
-        barcodePanel,
-        const SizedBox(height: 16),
-        qrPanel,
-      ],
+      children: [barcodePanel, const SizedBox(height: 16), qrPanel],
     );
   }
 
@@ -2344,13 +2897,21 @@ class _ProductFormPageState extends State<ProductFormPage> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  Text(formatLabel,
-                      style: const TextStyle(
-                          fontSize: 11.5, color: ProdColors.muted)),
+                  Text(
+                    formatLabel,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: ProdColors.muted,
+                    ),
+                  ),
                 ] else
-                  Text(emptyLabel,
-                      style: const TextStyle(
-                          fontSize: 13, color: ProdColors.muted)),
+                  Text(
+                    emptyLabel,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: ProdColors.muted,
+                    ),
+                  ),
               ],
             ),
           ),
@@ -2387,8 +2948,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(k,
-              style: const TextStyle(fontSize: 12.5, color: ProdColors.muted)),
+          Text(
+            k,
+            style: const TextStyle(fontSize: 12.5, color: ProdColors.muted),
+          ),
           Text(
             v,
             style: TextStyle(
@@ -2417,9 +2980,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
         children: [
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           DropdownButtonFormField<String>(
             initialValue: value,
@@ -2442,8 +3009,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
       filled: true,
       fillColor: ProdColors.bg,
       isDense: true,
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: ProdColors.line),
@@ -2459,4 +3025,3 @@ class _ProductFormPageState extends State<ProductFormPage> {
     );
   }
 }
-

@@ -87,7 +87,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   Future<void> _loadSuppliers() async {
     final rows =
-        await PosDataService.instance.loadSuppliers(forceRefresh: true);
+        await PosDataService.instance.loadSuppliers();
     if (!mounted || rows.isEmpty) return;
     setState(() {
       _suppliers

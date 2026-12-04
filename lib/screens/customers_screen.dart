@@ -226,8 +226,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
   }
 
   Future<void> _loadCustomers() async {
-    final rows =
-        await PosDataService.instance.loadCustomers(forceRefresh: true);
+    final rows = await PosDataService.instance.loadCustomers();
     if (!mounted || rows.isEmpty) return;
     setState(() {
       _customers

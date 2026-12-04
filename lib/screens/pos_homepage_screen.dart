@@ -19,6 +19,7 @@ import 'package:bisonstechs_pos_mobile/screens/pos_admin_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/profile_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/restaurant_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/settings_screen.dart';
+import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
 import 'package:flutter/material.dart';
@@ -79,6 +80,7 @@ class Txn {
 }
 
 const _txns = <Txn>[];
+
 class PosHomePage extends StatefulWidget {
   final int initialIndex;
   const PosHomePage({super.key, this.initialIndex = 0});
@@ -105,21 +107,21 @@ class _PosHomePageState extends State<PosHomePage> {
   }
 
   void _openPosAdmin() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const PosAdminScreen()),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const PosAdminScreen()));
   }
 
   void _openAccounts() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const AccountsModuleScreen()),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const AccountsModuleScreen()));
   }
 
   void _openRestaurant() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const RestaurantModuleScreen()),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const RestaurantModuleScreen()));
   }
 
   void _select(int i, {bool closeDrawer = false}) {
@@ -186,8 +188,8 @@ class _PosHomePageState extends State<PosHomePage> {
                     _ModuleMobileHeader(
                       title: _index == 1
                           ? (AuthController.instance.isRestaurantPos
-                              ? 'New Order'
-                              : 'New Sale')
+                                ? 'New Order'
+                                : 'New Sale')
                           : 'Returns',
                       onMenu: () => _scaffoldKey.currentState?.openDrawer(),
                     ),
@@ -319,13 +321,19 @@ class _Sidebar extends StatelessWidget {
                       if (isRestaurant) {
                         if (i == 1) {
                           item = const NavItem(
-                              Icons.restaurant_menu_rounded, 'New Order');
+                            Icons.restaurant_menu_rounded,
+                            'New Order',
+                          );
                         } else if (i == 2) {
                           item = const NavItem(
-                              Icons.receipt_long_rounded, 'Orders');
+                            Icons.receipt_long_rounded,
+                            'Orders',
+                          );
                         } else if (i == 8) {
                           item = const NavItem(
-                              Icons.inventory_2_rounded, 'Items');
+                            Icons.inventory_2_rounded,
+                            'Items',
+                          );
                         }
                       }
                       return _SideTile(
@@ -346,8 +354,8 @@ class _Sidebar extends StatelessWidget {
                 final terminal = shift?['terminal'] is Map
                     ? shift!['terminal'] as Map
                     : null;
-                final termName =
-                    (terminal?['name'] ?? 'Active Terminal').toString();
+                final termName = (terminal?['name'] ?? 'Active Terminal')
+                    .toString();
                 final opening = shift?['openingCash'] ?? 0;
                 return Container(
                   margin: const EdgeInsets.fromLTRB(14, 8, 14, 12),
@@ -864,9 +872,7 @@ class _TopBar extends StatelessWidget {
               return GestureDetector(
                 onTap: () {
                   Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const ProfileScreen(),
-                    ),
+                    MaterialPageRoute(builder: (_) => const ProfileScreen()),
                   );
                 },
                 child: CircleAvatar(
@@ -939,6 +945,8 @@ class _HomeContentState extends State<_HomeContent> {
   int _customersCount = 0;
   double _avgOrder = 0;
   int _itemsSold = 0;
+  int _productsCount = 0;
+  int _totalProductQty = 0;
 
   List<double> _weekVals = [0, 0, 0, 0, 0, 0, 0];
   static const _weekLbl = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -952,6 +960,19 @@ class _HomeContentState extends State<_HomeContent> {
   @override
   void initState() {
     super.initState();
+    MasterSyncService.instance.addListener(_onSyncChanged);
+    _loadDashboard();
+  }
+
+  @override
+  void dispose() {
+    MasterSyncService.instance.removeListener(_onSyncChanged);
+    super.dispose();
+  }
+
+  void _onSyncChanged() {
+    if (!mounted) return;
+    if (MasterSyncService.instance.isSyncing) return;
     _loadDashboard();
   }
 
@@ -959,7 +980,15 @@ class _HomeContentState extends State<_HomeContent> {
     final sales = await PosDataService.instance.loadSales();
     final held = await PosDataService.instance.loadHeldSales();
     final customers = await PosDataService.instance.loadCustomers();
-    final products = await PosDataService.instance.loadProducts();
+    final stats = await PosDataService.instance.getProductStats();
+    final outProds = await PosDataService.instance.loadProducts(
+      stockFilter: 'out',
+      limit: 3,
+    );
+    final lowProds = await PosDataService.instance.loadProducts(
+      stockFilter: 'low',
+      limit: 5,
+    );
 
     if (!mounted) return;
 
@@ -978,9 +1007,14 @@ class _HomeContentState extends State<_HomeContent> {
     final recent = <Txn>[];
 
     for (final s in sales) {
-      final total = double.tryParse('${s['total'] ?? s['totalAmount'] ?? 0}') ?? 0;
-      final dt = DateTime.tryParse(
-              (s['createdAt'] ?? s['orderDate'] ?? '').toString()) ??
+      final total = double.tryParse(
+            '${s['grandTotal'] ?? s['totalAmount'] ?? s['total'] ?? 0}',
+          ) ??
+          0;
+      final dt =
+          DateTime.tryParse(
+            (s['createdAt'] ?? s['orderDate'] ?? s['date'] ?? '').toString(),
+          ) ??
           now;
       allRev += total;
 
@@ -1001,8 +1035,9 @@ class _HomeContentState extends State<_HomeContent> {
 
       final rawItems = s['items'] is List ? s['items'] as List : const [];
       for (final item in rawItems.whereType<Map>()) {
-        final q = (double.tryParse('${item['quantity'] ?? item['qty'] ?? 1}') ?? 1)
-            .round();
+        final q =
+            (double.tryParse('${item['quantity'] ?? item['qty'] ?? 1}') ?? 1)
+                .round();
         itemsCount += q;
         final name = (item['name'] ?? item['productName'] ?? 'Item').toString();
         prodQty[name] = (prodQty[name] ?? 0) + q;
@@ -1012,15 +1047,17 @@ class _HomeContentState extends State<_HomeContent> {
         final hh = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
         final mm = dt.minute.toString().padLeft(2, '0');
         final ap = dt.hour < 12 ? 'AM' : 'PM';
-        recent.add(Txn(
-          (s['invoiceNumber'] ?? s['orderNumber'] ?? s['id'] ?? '#POS')
-              .toString(),
-          (s['customerName'] ?? 'Walk-in Customer').toString(),
-          (s['paymentMethod'] ?? 'Cash').toString(),
-          '$hh:$mm $ap',
-          total,
-          (s['paymentStatus'] ?? 'Paid').toString(),
-        ));
+        recent.add(
+          Txn(
+            (s['invoiceNumber'] ?? s['orderNumber'] ?? s['id'] ?? '#POS')
+                .toString(),
+            (s['customerName'] ?? 'Walk-in Customer').toString(),
+            (s['paymentMethod'] ?? 'Cash').toString(),
+            '$hh:$mm $ap',
+            total,
+            (s['paymentStatus'] ?? 'Paid').toString(),
+          ),
+        );
       }
     }
 
@@ -1033,15 +1070,18 @@ class _HomeContentState extends State<_HomeContent> {
         .toList();
 
     final lowStock = <(String, String)>[];
-    for (final p in products) {
-      if (p['trackStock'] == false) continue;
-      final qty = double.tryParse('${p['stockQuantity'] ?? p['quantity'] ?? 0}') ?? 0;
-      final min = double.tryParse('${p['minStock'] ?? p['minimumStock'] ?? 5}') ?? 5;
-      if (qty <= min) {
-        final label = qty <= 0 ? 'Out of stock' : 'Only ${qty.toStringAsFixed(0)} left';
-        lowStock.add(((p['name'] ?? 'Product').toString(), label));
-        if (lowStock.length >= 5) break;
-      }
+    for (final p in [...outProds, ...lowProds]) {
+      if (p['trackStock'] == false || p['trackInventory'] == false) continue;
+      final qty =
+          double.tryParse(
+            '${p['availableStock'] ?? p['currentStock'] ?? p['stockQuantity'] ?? p['quantity'] ?? 0}',
+          ) ??
+          0;
+      final label = qty <= 0
+          ? 'Out of stock'
+          : 'Only ${qty.toStringAsFixed(0)} left';
+      lowStock.add(((p['name'] ?? 'Product').toString(), label));
+      if (lowStock.length >= 5) break;
     }
 
     double deltaPct = 0;
@@ -1061,6 +1101,8 @@ class _HomeContentState extends State<_HomeContent> {
       _customersCount = customers.length;
       _avgOrder = sales.isNotEmpty ? allRev / sales.length : 0;
       _itemsSold = itemsCount;
+      _productsCount = stats['all'] ?? 0;
+      _totalProductQty = stats['total_qty'] ?? 0;
       _weekVals = weekBuckets;
       _monthVals = monthBuckets;
       _recentSales = recent;
@@ -1254,10 +1296,7 @@ class _HomeContentState extends State<_HomeContent> {
               ),
               OutlinedButton.icon(
                 onPressed: widget.onHeld,
-                icon: const Icon(
-                  Icons.pause_circle_outline_rounded,
-                  size: 18,
-                ),
+                icon: const Icon(Icons.pause_circle_outline_rounded, size: 18),
                 label: Text('Held Orders ($_heldCount)'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: _dInk,
@@ -1282,7 +1321,7 @@ class _HomeContentState extends State<_HomeContent> {
   }
 
   Widget _statsGrid(double width, bool wide) {
-    final cols = wide ? 4 : 2;
+    final cols = wide ? 3 : 2;
     const gap = 12.0;
     final itemW = (width - gap * (cols - 1)) / cols;
 
@@ -1316,8 +1355,24 @@ class _HomeContentState extends State<_HomeContent> {
         '$_itemsSold',
         'Total',
         true,
-        Icons.inventory_2_outlined,
+        Icons.receipt_long_outlined,
         _pGreen,
+      ),
+      _Stat(
+        'Products',
+        '$_productsCount',
+        'Catalog',
+        true,
+        Icons.inventory_2_outlined,
+        _pBlue,
+      ),
+      _Stat(
+        'Total Stock Qty',
+        '$_totalProductQty',
+        'Units',
+        true,
+        Icons.layers_outlined,
+        _pCoral,
       ),
     ];
 
@@ -1429,8 +1484,16 @@ class _HomeContentState extends State<_HomeContent> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _toggle('Week', _weekly, () => setState(() => _weekly = true)),
-                    _toggle('Month', !_weekly, () => setState(() => _weekly = false)),
+                    _toggle(
+                      'Week',
+                      _weekly,
+                      () => setState(() => _weekly = true),
+                    ),
+                    _toggle(
+                      'Month',
+                      !_weekly,
+                      () => setState(() => _weekly = false),
+                    ),
                   ],
                 ),
               ),
@@ -1515,12 +1578,7 @@ class _HomeContentState extends State<_HomeContent> {
         _pGreen,
         widget.onAccounts,
       ),
-      _Action(
-        'Reports',
-        Icons.insights_outlined,
-        _pBlue,
-        widget.onReports,
-      ),
+      _Action('Reports', Icons.insights_outlined, _pBlue, widget.onReports),
     ];
 
     return Container(
@@ -1571,11 +1629,7 @@ class _HomeContentState extends State<_HomeContent> {
                                   color: a.color,
                                   shape: BoxShape.circle,
                                 ),
-                                child: Icon(
-                                  a.icon,
-                                  color: _dInk,
-                                  size: 20,
-                                ),
+                                child: Icon(a.icon, color: _dInk, size: 20),
                               ),
                               const SizedBox(height: 9),
                               Text(
@@ -1680,10 +1734,7 @@ class _HomeContentState extends State<_HomeContent> {
           Container(
             width: 40,
             height: 40,
-            decoration: BoxDecoration(
-              color: circleBg,
-              shape: BoxShape.circle,
-            ),
+            decoration: BoxDecoration(color: circleBg, shape: BoxShape.circle),
             child: Icon(methodIcon, color: _dInk, size: 19),
           ),
           const SizedBox(width: 12),
@@ -1775,7 +1826,9 @@ class _HomeContentState extends State<_HomeContent> {
           else
             for (int i = 0; i < items.length; i++)
               Padding(
-                padding: EdgeInsets.only(bottom: i == items.length - 1 ? 0 : 14),
+                padding: EdgeInsets.only(
+                  bottom: i == items.length - 1 ? 0 : 14,
+                ),
                 child: Row(
                   children: [
                     Container(

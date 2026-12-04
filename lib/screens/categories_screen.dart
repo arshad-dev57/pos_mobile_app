@@ -1,4 +1,5 @@
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
 import 'package:flutter/material.dart';
 
 class CatColors {
@@ -78,19 +79,24 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   }
 
   Future<void> _loadCategories() async {
-    final rows =
-        await PosDataService.instance.loadCategories(forceRefresh: true);
+    final rows = await PosDataService.instance.loadCategories();
     if (!mounted || rows.isEmpty) return;
-    setState(() {
-      _categories
-        ..clear()
-        ..addAll(rows.map((c) {
-          final subs = c['subCategories'] ?? c['children'];
-          return PosCategoryNode(
+
+    // Build tree whether rows are nested (API tree) or flat (SQLite with parentId)
+    final hasNested =
+        rows.any((c) => c['subCategories'] is List || c['children'] is List);
+    final nodes = <PosCategoryNode>[];
+
+    if (hasNested) {
+      for (final c in rows) {
+        final subs = c['subCategories'] ?? c['children'];
+        nodes.add(
+          PosCategoryNode(
             id: (c['id'] ?? c['_id'] ?? '').toString(),
             name: (c['name'] ?? 'Category').toString(),
             code: (c['code'] ?? '').toString(),
             description: (c['description'] ?? '').toString(),
+            imageUrl: (c['image'] ?? c['imageUrl'] ?? '').toString(),
             subCategories: subs is List
                 ? subs
                     .whereType<Map>()
@@ -99,11 +105,56 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                           name: (s['name'] ?? '').toString(),
                           code: (s['code'] ?? '').toString(),
                           description: (s['description'] ?? '').toString(),
+                          imageUrl:
+                              (s['image'] ?? s['imageUrl'] ?? '').toString(),
                         ))
                     .toList()
                 : [],
+          ),
+        );
+      }
+    } else {
+      final byId = <String, PosCategoryNode>{};
+      final subRows = <Map<String, dynamic>>[];
+      for (final c in rows) {
+        final id = (c['id'] ?? c['_id'] ?? '').toString();
+        final parentId = (c['parentId'] ?? c['parent_id'] ?? '').toString();
+        if (id.isEmpty) continue;
+        if (parentId.isEmpty) {
+          final node = PosCategoryNode(
+            id: id,
+            name: (c['name'] ?? 'Category').toString(),
+            code: (c['code'] ?? '').toString(),
+            description: (c['description'] ?? '').toString(),
+            imageUrl: (c['image'] ?? c['imageUrl'] ?? '').toString(),
           );
-        }));
+          byId[id] = node;
+          nodes.add(node);
+        } else {
+          subRows.add(c);
+        }
+      }
+      for (final s in subRows) {
+        final parentId = (s['parentId'] ?? s['parent_id'] ?? '').toString();
+        final parent = byId[parentId];
+        if (parent != null) {
+          parent.subCategories.add(
+            PosSubCategory(
+              id: (s['id'] ?? s['_id'] ?? '').toString(),
+              name: (s['name'] ?? '').toString(),
+              code: (s['code'] ?? '').toString(),
+              description: (s['description'] ?? '').toString(),
+              imageUrl: (s['image'] ?? s['imageUrl'] ?? '').toString(),
+            ),
+          );
+        }
+      }
+    }
+
+    setState(() {
+      _categories
+        ..clear()
+        ..addAll(nodes);
     });
   }
 
@@ -497,14 +548,13 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
 
   Widget _categoryThumb(String name, String url) {
     if (url.isNotEmpty) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: Image.network(
-          url,
-          width: 46,
-          height: 46,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => _folderThumb(name),
+      return SizedBox(
+        width: 46,
+        height: 46,
+        child: PosImageView(
+          source: url,
+          borderRadius: BorderRadius.circular(10),
+          fallback: _folderThumb(name),
         ),
       );
     }
@@ -638,7 +688,78 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                       const SizedBox(height: 12),
                     ],
                     _field('Description', descCtrl, lines: 2),
-                    _field('Image URL (optional)', imageCtrl),
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'Category Image (optional)',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: CatColors.bg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: CatColors.line),
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 56,
+                            height: 56,
+                            child: PosImageView(
+                              source: imageCtrl.text.trim(),
+                              borderRadius: BorderRadius.circular(10),
+                              fallback: _folderThumb(nameCtrl.text.trim()),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                OutlinedButton.icon(
+                                  onPressed: () async {
+                                    final path =
+                                        await PosImageHelper.pickImageWithSheet(
+                                      ctx,
+                                      hasExisting:
+                                          imageCtrl.text.trim().isNotEmpty,
+                                    );
+                                    if (path != null) {
+                                      setSheet(() => imageCtrl.text = path);
+                                    }
+                                  },
+                                  icon: const Icon(
+                                    Icons.add_a_photo_outlined,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    imageCtrl.text.trim().isEmpty
+                                        ? 'Camera / Gallery'
+                                        : 'Change Photo',
+                                  ),
+                                ),
+                                if (imageCtrl.text.trim().isNotEmpty)
+                                  TextButton(
+                                    onPressed: () =>
+                                        setSheet(() => imageCtrl.text = ''),
+                                    child: const Text(
+                                      'Remove',
+                                      style: TextStyle(color: CatColors.red),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     if (error != null) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -708,6 +829,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                     'name': target.name,
                                     'code': target.code,
                                     'description': target.description,
+                                    'image': target.imageUrl,
                                   });
                                 } else {
                                   final targetParent = _categories.firstWhere(
@@ -737,9 +859,11 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                   target.imageUrl = values.image;
                                   PosDataService.instance.saveCategory({
                                     'id': target.id,
+                                    'parentId': targetParent.id,
                                     'name': target.name,
                                     'code': target.code,
                                     'description': target.description,
+                                    'image': target.imageUrl,
                                   });
                                 }
                               });

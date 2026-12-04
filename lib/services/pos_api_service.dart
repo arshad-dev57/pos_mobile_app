@@ -162,19 +162,35 @@ class PosApiService {
         '/api/pos/products/barcode/${Uri.encodeComponent(code)}${_qs({'locationId': locationId})}',
       );
 
+  /// Fetches warehouse products. When [locationId] is set, uses `scope=company`
+  /// so the full catalog is returned with **location stock** overlaid onto
+  /// `currentStock` / `availableStock` (same as web warehouse location view).
   Future<ApiResponse<List<Map<String, dynamic>>>> fetchAllProducts(
-    String token,
-  ) async {
+    String token, {
+    String? locationId,
+  }) async {
     final all = <Map<String, dynamic>>[];
-    for (var page = 1; page <= 100; page += 1) {
+    final loc = (locationId ?? '').trim();
+    const pageLimit = 200;
+    // Enough pages for large catalogs (e.g. 22k+ products).
+    for (var page = 1; page <= 500; page += 1) {
       final res = await _api.authRequest(
         token,
         'GET',
-        '/api/warehouse/products?limit=100&page=$page',
+        '/api/warehouse/products${_qs({
+          'limit': pageLimit,
+          'page': page,
+          if (loc.isNotEmpty) 'locationId': loc,
+          if (loc.isNotEmpty) 'scope': 'company',
+        })}',
       );
       if (!res.success) {
         if (page == 1) {
-          final fallback = await searchProducts(token, limit: 2000);
+          final fallback = await searchProducts(
+            token,
+            limit: 2000,
+            locationId: loc.isEmpty ? null : loc,
+          );
           final list = _extractList(fallback.data);
           return ApiResponse(
             success: fallback.success,
@@ -187,10 +203,14 @@ class PosApiService {
       }
       final rows = _extractList(res.data);
       all.addAll(rows);
-      if (rows.length < 100) break;
+      if (rows.length < pageLimit) break;
     }
     if (all.isEmpty) {
-      final fallback = await searchProducts(token, limit: 2000);
+      final fallback = await searchProducts(
+        token,
+        limit: 2000,
+        locationId: loc.isEmpty ? null : loc,
+      );
       return ApiResponse(
         success: fallback.success,
         status: fallback.status,

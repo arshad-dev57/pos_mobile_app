@@ -40,7 +40,12 @@ class MasterSqliteDb {
 
     final docDir = await getApplicationDocumentsDirectory();
     final companyDir = Directory(
-      p.join(docDir.path, 'bisonstechs_pos', 'companies', _sanitizeCompanyId(next)),
+      p.join(
+        docDir.path,
+        'bisonstechs_pos',
+        'companies',
+        _sanitizeCompanyId(next),
+      ),
     );
     if (!await companyDir.exists()) {
       await companyDir.create(recursive: true);
@@ -49,13 +54,14 @@ class MasterSqliteDb {
 
     _db = await openDatabase(
       dbPath,
-      version: 1,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE IF NOT EXISTS categories (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             parent_id TEXT,
+            image TEXT,
             is_active INTEGER NOT NULL DEFAULT 1,
             is_deleted INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT,
@@ -69,6 +75,7 @@ class MasterSqliteDb {
             id TEXT PRIMARY KEY,
             category_id TEXT NOT NULL,
             name TEXT NOT NULL,
+            image TEXT,
             is_active INTEGER NOT NULL DEFAULT 1,
             is_deleted INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT,
@@ -88,10 +95,12 @@ class MasterSqliteDb {
             selling_price REAL NOT NULL DEFAULT 0,
             cost_price REAL NOT NULL DEFAULT 0,
             stock_quantity REAL NOT NULL DEFAULT 0,
+            image TEXT,
             raw_json TEXT,
             is_active INTEGER NOT NULL DEFAULT 1,
             is_deleted INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT,
+            sync_id TEXT,
             sync_status TEXT DEFAULT 'SYNCED',
             last_synced_at TEXT
           )
@@ -115,10 +124,70 @@ class MasterSqliteDb {
             value TEXT
           )
         ''');
+        await db.execute('''
+          CREATE TABLE IF NOT EXISTS local_sales (
+            id TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT
+          )
+        ''');
+        await _ensureIndexes(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          try {
+            await db.execute('ALTER TABLE products ADD COLUMN sync_id TEXT');
+          } catch (_) {
+            // column may already exist
+          }
+          await _ensureIndexes(db);
+        }
+        if (oldVersion < 3) {
+          for (final stmt in const [
+            'ALTER TABLE categories ADD COLUMN image TEXT',
+            'ALTER TABLE subcategories ADD COLUMN image TEXT',
+            'ALTER TABLE products ADD COLUMN image TEXT',
+          ]) {
+            try {
+              await db.execute(stmt);
+            } catch (_) {
+              // column may already exist
+            }
+          }
+        }
+        if (oldVersion < 4) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS local_sales (
+              id TEXT PRIMARY KEY,
+              payload TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending',
+              created_at TEXT
+            )
+          ''');
+        }
       },
     );
     _activeCompanyId = next;
     debugPrint('[MasterSqliteDb] opened for company $next');
+  }
+
+  Future<void> _ensureIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_active_name ON products (is_deleted, name)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_barcode ON products (barcode)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_sku ON products (sku)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_cat ON products (category_id, subcategory_id)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_sync ON products (sync_status)',
+    );
   }
 
   Future<String?> getSyncMeta(String key) async {
@@ -136,11 +205,10 @@ class MasterSqliteDb {
 
   Future<void> setSyncMeta(String key, String value) async {
     if (!isOpen) return;
-    await _db!.insert(
-      'sync_meta',
-      {'key': key, 'value': value},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _db!.insert('sync_meta', {
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<Map<String, int>> getCatalogCounts() async {
@@ -173,7 +241,10 @@ class MasterSqliteDb {
   Future<List<Map<String, dynamic>>> getProducts({
     String query = '',
     String? categoryId,
+    List<String>? categoryIds,
+    String stockFilter = 'all',
     int limit = 200,
+    int offset = 0,
   }) async {
     if (!isOpen) return const [];
     final whereParts = <String>['is_deleted = 0'];
@@ -183,9 +254,23 @@ class MasterSqliteDb {
       whereParts.add('(name LIKE ? OR sku LIKE ? OR barcode LIKE ?)');
       args.addAll([like, like, like]);
     }
-    if (categoryId != null && categoryId.isNotEmpty) {
-      whereParts.add('category_id = ?');
-      args.add(categoryId);
+    if (categoryIds != null && categoryIds.isNotEmpty) {
+      final placeholders = List.filled(categoryIds.length, '?').join(', ');
+      whereParts.add(
+        '(category_id IN ($placeholders) OR subcategory_id IN ($placeholders))',
+      );
+      args.addAll(categoryIds);
+      args.addAll(categoryIds);
+    } else if (categoryId != null && categoryId.isNotEmpty) {
+      whereParts.add('(category_id = ? OR subcategory_id = ?)');
+      args.addAll([categoryId, categoryId]);
+    }
+    if (stockFilter == 'in_stock') {
+      whereParts.add('stock_quantity > 0');
+    } else if (stockFilter == 'low') {
+      whereParts.add('stock_quantity > 0 AND stock_quantity <= 5');
+    } else if (stockFilter == 'out') {
+      whereParts.add('stock_quantity <= 0');
     }
     final rows = await _db!.query(
       'products',
@@ -193,8 +278,54 @@ class MasterSqliteDb {
       whereArgs: args,
       orderBy: 'name ASC',
       limit: limit,
+      offset: offset,
     );
     return rows.map(_decodeRow).toList();
+  }
+
+  Future<Map<String, int>> getProductStats() async {
+    if (!isOpen) {
+      return const {
+        'all': 0,
+        'in_stock': 0,
+        'low': 0,
+        'out': 0,
+        'total_qty': 0,
+      };
+    }
+    final res = await _db!.rawQuery('''
+      SELECT
+        COUNT(*) AS all_cnt,
+        SUM(CASE WHEN stock_quantity > 0 THEN 1 ELSE 0 END) AS in_cnt,
+        SUM(CASE WHEN stock_quantity > 0 AND stock_quantity <= 5 THEN 1 ELSE 0 END) AS low_cnt,
+        SUM(CASE WHEN stock_quantity <= 0 THEN 1 ELSE 0 END) AS out_cnt,
+        COALESCE(SUM(CASE WHEN stock_quantity > 0 THEN stock_quantity ELSE 0 END), 0) AS total_qty
+      FROM products
+      WHERE is_deleted = 0
+    ''');
+    if (res.isEmpty) {
+      return const {
+        'all': 0,
+        'in_stock': 0,
+        'low': 0,
+        'out': 0,
+        'total_qty': 0,
+      };
+    }
+    int asInt(Object? v) {
+      if (v is int) return v;
+      if (v is double) return v.round();
+      return double.tryParse('${v ?? 0}')?.round() ?? 0;
+    }
+
+    final row = res.first;
+    return {
+      'all': asInt(row['all_cnt']),
+      'in_stock': asInt(row['in_cnt']),
+      'low': asInt(row['low_cnt']),
+      'out': asInt(row['out_cnt']),
+      'total_qty': asInt(row['total_qty']),
+    };
   }
 
   Future<Map<String, dynamic>?> getProductByBarcode(String barcode) async {
@@ -211,12 +342,32 @@ class MasterSqliteDb {
 
   Future<List<Map<String, dynamic>>> getCategories() async {
     if (!isOpen) return const [];
-    final rows = await _db!.query(
+    final catRows = await _db!.query(
       'categories',
       where: 'is_deleted = 0',
       orderBy: 'name ASC',
     );
-    return rows.map((r) => Map<String, dynamic>.from(r)).toList();
+    final subRows = await _db!.query(
+      'subcategories',
+      where: 'is_deleted = 0',
+      orderBy: 'name ASC',
+    );
+    final result = <Map<String, dynamic>>[];
+    for (final r in catRows) {
+      result.add({
+        ...r,
+        'parentId': r['parent_id'],
+        'isActive': (r['is_active'] ?? 1) == 1,
+      });
+    }
+    for (final s in subRows) {
+      result.add({
+        ...s,
+        'parentId': s['category_id'],
+        'isActive': (s['is_active'] ?? 1) == 1,
+      });
+    }
+    return result;
   }
 
   Future<List<Map<String, dynamic>>> getCustomers({String query = ''}) async {
@@ -240,9 +391,45 @@ class MasterSqliteDb {
 
   Future<void> adjustProductStock(String productId, double delta) async {
     if (!isOpen || productId.trim().isEmpty || delta == 0) return;
-    await _db!.rawUpdate(
-      'UPDATE products SET stock_quantity = MAX(0, stock_quantity + ?), updated_at = ? WHERE id = ?',
-      [delta, DateTime.now().toIso8601String(), productId.trim()],
+    final id = productId.trim();
+    final rows = await _db!.query(
+      'products',
+      columns: ['stock_quantity', 'raw_json'],
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+
+    final current =
+        double.tryParse('${rows.first['stock_quantity'] ?? 0}') ?? 0;
+    final nextQty = (current + delta) < 0 ? 0.0 : (current + delta);
+    final now = DateTime.now().toIso8601String();
+
+    String? updatedJson;
+    final raw = rows.first['raw_json']?.toString();
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          map['stockQuantity'] = nextQty;
+          map['currentStock'] = nextQty;
+          map['availableStock'] = nextQty;
+          map['quantity'] = nextQty;
+          map['updatedAt'] = now;
+          updatedJson = jsonEncode(map);
+        }
+      } catch (_) {
+        // ignore malformed raw_json
+      }
+    }
+
+    await _db!.update(
+      'products',
+      {'stock_quantity': nextQty, 'updated_at': now, 'raw_json': ?updatedJson},
+      where: 'id = ?',
+      whereArgs: [id],
     );
   }
 
@@ -277,107 +464,421 @@ class MasterSqliteDb {
   Future<void> upsertSubcategories(List<Map<String, dynamic>> items) async {
     if (!isOpen || items.isEmpty) return;
     final now = DateTime.now().toIso8601String();
+    final existingImages = await _loadExistingImages('subcategories');
     final batch = _db!.batch();
     for (final s in items) {
       final id = (s['id'] ?? s['_id'] ?? '').toString().trim();
       final catId = (s['categoryId'] ?? '').toString().trim();
       if (id.isEmpty || catId.isEmpty) continue;
-      batch.insert(
-        'subcategories',
-        {
-          'id': id,
-          'category_id': catId,
-          'name': (s['name'] ?? '').toString(),
-          'is_active': s['isActive'] == false ? 0 : 1,
-          'is_deleted': s['isDeleted'] == true ? 1 : 0,
-          'updated_at': (s['updatedAt'] ?? now).toString(),
-          'sync_status': (s['syncStatus'] ?? 'SYNCED').toString(),
-          'last_synced_at': now,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+      // Subcategory images are POS-local. Cloud must never wipe them.
+      final allowClear = s['_localImageUpdate'] == true;
+      final image = resolvePreservedImage(
+        incoming: _incomingImageOf(s),
+        existing: existingImages[id] ?? '',
+        allowClear: allowClear,
       );
+      batch.insert('subcategories', {
+        'id': id,
+        'category_id': catId,
+        'name': (s['name'] ?? '').toString(),
+        'image': image,
+        'is_active': s['isActive'] == false ? 0 : 1,
+        'is_deleted': s['isDeleted'] == true ? 1 : 0,
+        'updated_at': (s['updatedAt'] ?? now).toString(),
+        'sync_id': (s['syncId'] ?? id).toString(),
+        'sync_status': (s['syncStatus'] ?? 'SYNCED').toString(),
+        'last_synced_at': now,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
   }
 
+  Future<Map<String, String>> _loadExistingImages(String table) async {
+    if (!isOpen) return const {};
+    try {
+      final rows = await _db!.query(
+        table,
+        columns: ['id', 'image'],
+        where: "image IS NOT NULL AND image != ''",
+      );
+      return {
+        for (final r in rows)
+          if (r['id'] != null && r['image'] != null)
+            r['id'].toString(): r['image'].toString(),
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// True for POS-local media (file path / data-URL) that must stay on device
+  /// and must never be wiped by an empty cloud image field.
+  static bool isLocalOnlyImage(String? value) {
+    final t = (value ?? '').trim();
+    if (t.isEmpty) return false;
+    if (t.startsWith('http://') || t.startsWith('https://')) return false;
+    if (t.startsWith('data:')) return true;
+    if (t.startsWith('file://')) return true;
+    if (t.startsWith('/') || RegExp(r'^[A-Za-z]:[\\/]').hasMatch(t)) {
+      return true;
+    }
+    return t.contains('bisonstechs_pos/media') ||
+        t.contains(r'bisonstechs_pos\media');
+  }
+
+  static bool _isCloudImage(String? value) {
+    final t = (value ?? '').trim();
+    return t.startsWith('http://') || t.startsWith('https://');
+  }
+
+  /// Cloud upserts often send `image: ""`. Keep the existing local path unless
+  /// this is an explicit local edit (`_localImageUpdate`) that may clear it.
+  static String resolvePreservedImage({
+    required String incoming,
+    required String existing,
+    bool allowClear = false,
+  }) {
+    final inc = incoming.trim();
+    final ex = existing.trim();
+    if (allowClear) return inc;
+    if (inc.isEmpty) return ex;
+    // Prefer keeping a local file/data-URL over a blank-ish non-cloud value.
+    if (isLocalOnlyImage(ex) && !_isCloudImage(inc)) return ex;
+    return inc;
+  }
+
+  static String _incomingImageOf(Map<String, dynamic> item) {
+    final fromList = item['images'] is List && (item['images'] as List).isNotEmpty
+        ? (item['images'] as List).first
+        : '';
+    return (item['mainImage'] ?? item['image'] ?? item['imageUrl'] ?? fromList ?? '')
+        .toString()
+        .trim();
+  }
+
+  /// Strip local-only / inline images from a push payload. Local replica keeps
+  /// the file; cloud only receives http(s) URLs.
+  static dynamic stripLocalImagesForPush(dynamic value) {
+    if (value is String) {
+      final t = value.trim();
+      if (t.isEmpty) return '';
+      if (isLocalOnlyImage(t) || t.startsWith('data:')) return '';
+      return t;
+    }
+    if (value is List) {
+      return value
+          .map(stripLocalImagesForPush)
+          .where((v) => v is! String || v.trim().isNotEmpty)
+          .toList();
+    }
+    return value;
+  }
+
+  static Map<String, dynamic> sanitizeRecordForPush(Map<String, dynamic> rec) {
+    const fields = ['mainImage', 'image', 'imageUrl', 'images', 'logo', 'icon'];
+    final out = Map<String, dynamic>.from(rec);
+    out.remove('_localImageUpdate');
+    for (final field in fields) {
+      if (out.containsKey(field)) {
+        out[field] = stripLocalImagesForPush(out[field]);
+      }
+    }
+    return out;
+  }
+
   Map<String, dynamic> _decodeRow(Map<String, Object?> row) {
+    Map<String, dynamic> map;
     final raw = row['raw_json']?.toString();
     if (raw != null && raw.isNotEmpty) {
       try {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
-          return Map<String, dynamic>.from(decoded);
+          map = Map<String, dynamic>.from(decoded);
+        } else {
+          map = Map<String, dynamic>.from(row);
         }
       } catch (_) {
-        // fall through to flat columns
+        map = Map<String, dynamic>.from(row);
+      }
+    } else {
+      map = Map<String, dynamic>.from(row);
+    }
+
+    // Prefer the dedicated image column when raw_json lost the local path
+    // after a cloud upsert with empty image fields.
+    final colImage = (row['image'] ?? '').toString().trim();
+    if (colImage.isNotEmpty) {
+      final current =
+          (map['mainImage'] ?? map['image'] ?? map['imageUrl'] ?? '')
+              .toString()
+              .trim();
+      if (current.isEmpty ||
+          (isLocalOnlyImage(colImage) && !_isCloudImage(current))) {
+        map['image'] = colImage;
+        map['mainImage'] = colImage;
       }
     }
-    return Map<String, dynamic>.from(row);
+
+    // Normalize stock for UI: companyStock often holds qty when locationStock
+    // overlay is 0 (warehouse API + locationId). Also prefer column if better.
+    final colStock = double.tryParse('${row['stock_quantity'] ?? ''}');
+    final resolved = parseStockOf(
+      map,
+      fallback: colStock ?? 0,
+    );
+    final best = (colStock != null && colStock > resolved) ? colStock : resolved;
+    map['currentStock'] = best;
+    map['availableStock'] = best;
+    map['stockQuantity'] = best;
+    map['quantity'] = best;
+    return map;
   }
 
   Future<void> upsertCategories(List<Map<String, dynamic>> items) async {
     if (!isOpen || items.isEmpty) return;
     final now = DateTime.now().toIso8601String();
+    final existingImages = await _loadExistingImages('categories');
     final batch = _db!.batch();
     for (final c in items) {
       final id = (c['id'] ?? c['_id'] ?? '').toString().trim();
       if (id.isEmpty) continue;
-      batch.insert(
-        'categories',
-        {
-          'id': id,
-          'name': (c['name'] ?? '').toString(),
-          'parent_id': c['parentId']?.toString(),
-          'is_active': c['isActive'] == false ? 0 : 1,
-          'is_deleted': c['isDeleted'] == true ? 1 : 0,
-          'updated_at': (c['updatedAt'] ?? now).toString(),
-          'sync_status': 'SYNCED',
-          'last_synced_at': now,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+      // Category images are POS-local. Cloud must never wipe them.
+      final allowClear = c['_localImageUpdate'] == true;
+      final image = resolvePreservedImage(
+        incoming: _incomingImageOf(c),
+        existing: existingImages[id] ?? '',
+        allowClear: allowClear,
       );
+      batch.insert('categories', {
+        'id': id,
+        'name': (c['name'] ?? '').toString(),
+        'parent_id': c['parentId']?.toString(),
+        'image': image,
+        'is_active': c['isActive'] == false ? 0 : 1,
+        'is_deleted': c['isDeleted'] == true ? 1 : 0,
+        'updated_at': (c['updatedAt'] ?? now).toString(),
+        'sync_id': (c['syncId'] ?? id).toString(),
+        'sync_status': (c['syncStatus'] ?? 'SYNCED').toString(),
+        'last_synced_at': now,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
+  }
+
+  Future<Map<String, double>> _loadExistingStock() async {
+    if (!isOpen) return const {};
+    try {
+      final rows = await _db!.query(
+        'products',
+        columns: ['id', 'stock_quantity'],
+      );
+      return {
+        for (final r in rows)
+          if (r['id'] != null)
+            r['id'].toString():
+                double.tryParse('${r['stock_quantity'] ?? 0}') ?? 0.0,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static double? _asStockNum(dynamic v) {
+    if (v == null) return null;
+    return double.tryParse('$v');
+  }
+
+  /// Resolve sellable qty for POS.
+  /// Warehouse API with `locationId` often sets `availableStock`/`locationStock`
+  /// to 0 while `companyStock` still has inventory (desktop uses company stock).
+  /// Prefer positive location qty, then company, then other aliases.
+  static double parseStockOf(Map<String, dynamic> item, {double fallback = 0}) {
+    final location = _asStockNum(item['locationStock']);
+    final company = _asStockNum(item['companyStock']);
+    final available = _asStockNum(item['availableStock']);
+    final current = _asStockNum(item['currentStock']);
+    final stockQty = _asStockNum(
+      item['stockQuantity'] ??
+          item['stock_quantity'] ??
+          item['quantity'] ??
+          item['current_stock'],
+    );
+
+    if (location != null && location > 0) return location;
+    if (company != null && company > 0) return company;
+    for (final n in [available, current, stockQty]) {
+      if (n != null && n > 0) return n;
+    }
+    if (company != null) return company;
+    if (location != null) return location;
+    if (available != null) return available;
+    if (current != null) return current;
+    if (stockQty != null) return stockQty;
+    return fallback;
+  }
+
+  /// True when the payload carries an explicit stock field (live warehouse
+  /// seed / local sale). Lean master-data pulls often omit stock — never
+  /// treat that as qty 0.
+  static bool hasExplicitStockField(Map<String, dynamic> item) {
+    const keys = [
+      'availableStock',
+      'currentStock',
+      'locationStock',
+      'companyStock',
+      'stockQuantity',
+      'stock_quantity',
+      'quantity',
+      'current_stock',
+    ];
+    return keys.any(item.containsKey);
   }
 
   Future<void> upsertProducts(List<Map<String, dynamic>> items) async {
     if (!isOpen || items.isEmpty) return;
     final now = DateTime.now().toIso8601String();
+    // Always load existing images + stock — lean cloud pulls omit both and
+    // must not wipe local POS values (same rule as category/product images).
+    final existingImages = await _loadExistingImages('products');
+    final existingStock = await _loadExistingStock();
     final batch = _db!.batch();
     for (final item in items) {
       final id = (item['id'] ?? item['_id'] ?? '').toString().trim();
       if (id.isEmpty) continue;
-      final selling = double.tryParse(
-              '${item['sellingPrice'] ?? item['price'] ?? 0}') ??
+      final selling =
+          double.tryParse('${item['sellingPrice'] ?? item['price'] ?? 0}') ??
           0.0;
       final cost =
-          double.tryParse('${item['costPrice'] ?? item['cost'] ?? 0}') ?? 0.0;
-      final qty = double.tryParse(
-              '${item['stockQuantity'] ?? item['quantity'] ?? 0}') ??
+          double.tryParse(
+            '${item['costPrice'] ?? item['cost'] ?? item['cost_price'] ?? 0}',
+          ) ??
           0.0;
-      batch.insert(
-        'products',
-        {
-          'id': id,
-          'name': (item['name'] ?? '').toString(),
-          'sku': item['sku']?.toString(),
-          'barcode': item['barcode']?.toString(),
-          'category_id': item['categoryId']?.toString(),
-          'subcategory_id': item['subcategoryId']?.toString(),
-          'selling_price': selling,
-          'cost_price': cost,
-          'stock_quantity': qty,
-          'raw_json': jsonEncode(item),
-          'is_active': item['isActive'] == false ? 0 : 1,
-          'is_deleted': item['isDeleted'] == true ? 1 : 0,
-          'updated_at': (item['updatedAt'] ?? now).toString(),
-          'sync_status': 'SYNCED',
-          'last_synced_at': now,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+      final existingQty = existingStock[id] ?? 0.0;
+      final qty = hasExplicitStockField(item)
+          ? parseStockOf(item, fallback: existingQty)
+          : existingQty;
+      final barcode = (item['barcode'] ?? item['barcodeNumber'])?.toString();
+      final syncId = (item['syncId'] ?? id).toString();
+      final syncStatus = (item['syncStatus'] ?? 'SYNCED').toString();
+      final allowClear = item['_localImageUpdate'] == true;
+      final rawImg = _incomingImageOf(item);
+      final image = resolvePreservedImage(
+        incoming: rawImg,
+        existing: existingImages[id] ?? '',
+        allowClear: allowClear,
       );
+      final encodedItem = <String, dynamic>{
+        ...item,
+        'image': image,
+        'mainImage': image,
+        'currentStock': qty,
+        'availableStock': qty,
+        'stockQuantity': qty,
+        'quantity': qty,
+      }..remove('_localImageUpdate');
+      batch.insert('products', {
+        'id': id,
+        'name': (item['name'] ?? '').toString(),
+        'sku': item['sku']?.toString(),
+        'barcode': barcode,
+        'category_id': item['categoryId']?.toString(),
+        'subcategory_id': item['subcategoryId']?.toString(),
+        'selling_price': selling,
+        'cost_price': cost,
+        'stock_quantity': qty,
+        'image': image,
+        'raw_json': jsonEncode(encodedItem),
+        'is_active': item['isActive'] == false ? 0 : 1,
+        'is_deleted': item['isDeleted'] == true ? 1 : 0,
+        'updated_at': (item['updatedAt'] ?? now).toString(),
+        'sync_id': syncId,
+        'sync_status': syncStatus,
+        'last_synced_at': now,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
+  }
+
+  /// Snapshot POS-local images before a cloud refresh so they can be restored
+  /// if an upsert still blanks the column.
+  Future<Map<String, Map<String, String>>> snapshotLocalPosOverlays() async {
+    if (!isOpen) {
+      return const {
+        'categories': <String, String>{},
+        'subcategories': <String, String>{},
+        'products': <String, String>{},
+      };
+    }
+    return {
+      'categories': await _loadExistingImages('categories'),
+      'subcategories': await _loadExistingImages('subcategories'),
+      'products': await _loadExistingImages('products'),
+    };
+  }
+
+  /// Re-apply local image paths after pull / live seed (desktop restoreLocalPosOverlays).
+  Future<void> restoreLocalPosOverlays(
+    Map<String, Map<String, String>> overlay,
+  ) async {
+    if (!isOpen || overlay.isEmpty) return;
+    final now = DateTime.now().toIso8601String();
+
+    Future<void> restoreTable(String table, Map<String, String> snaps) async {
+      if (snaps.isEmpty) return;
+      final rows = await _db!.query(
+        table,
+        columns: ['id', 'image', if (table == 'products') 'raw_json'],
+        where: 'is_deleted = 0',
+      );
+      final batch = _db!.batch();
+      var touched = false;
+      for (final row in rows) {
+        final id = (row['id'] ?? '').toString();
+        final snap = (snaps[id] ?? '').trim();
+        if (snap.isEmpty) continue;
+        final current = (row['image'] ?? '').toString().trim();
+        final shouldRestore = current.isEmpty ||
+            (isLocalOnlyImage(snap) && !_isCloudImage(current));
+        if (!shouldRestore) continue;
+        touched = true;
+        if (table == 'products') {
+          Map<String, dynamic> payload = {};
+          final raw = row['raw_json']?.toString();
+          if (raw != null && raw.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map) {
+                payload = Map<String, dynamic>.from(decoded);
+              }
+            } catch (_) {/* ignore */}
+          }
+          payload['image'] = snap;
+          payload['mainImage'] = snap;
+          batch.update(
+            table,
+            {
+              'image': snap,
+              'raw_json': jsonEncode(payload),
+              'updated_at': now,
+            },
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        } else {
+          batch.update(
+            table,
+            {'image': snap, 'updated_at': now},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      }
+      if (touched) await batch.commit(noResult: true);
+    }
+
+    await restoreTable('categories', overlay['categories'] ?? const {});
+    await restoreTable('subcategories', overlay['subcategories'] ?? const {});
+    await restoreTable('products', overlay['products'] ?? const {});
   }
 
   Future<void> upsertCustomers(List<Map<String, dynamic>> items) async {
@@ -387,23 +888,271 @@ class MasterSqliteDb {
     for (final c in items) {
       final id = (c['id'] ?? c['_id'] ?? '').toString().trim();
       if (id.isEmpty) continue;
-      batch.insert(
-        'customers',
-        {
-          'id': id,
-          'name': (c['name'] ?? '').toString(),
-          'phone': c['phone']?.toString(),
-          'email': c['email']?.toString(),
-          'raw_json': jsonEncode(c),
-          'is_active': c['isActive'] == false ? 0 : 1,
-          'updated_at': (c['updatedAt'] ?? now).toString(),
-          'sync_status': 'SYNCED',
-          'last_synced_at': now,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      batch.insert('customers', {
+        'id': id,
+        'name': (c['name'] ?? '').toString(),
+        'phone': c['phone']?.toString(),
+        'email': c['email']?.toString(),
+        'raw_json': jsonEncode(c),
+        'is_active': c['isActive'] == false ? 0 : 1,
+        'updated_at': (c['updatedAt'] ?? now).toString(),
+        'sync_status': (c['syncStatus'] ?? 'SYNCED').toString(),
+        'last_synced_at': now,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await batch.commit(noResult: true);
   }
-}
 
+  /// Returns all local categories, subcategories, and products that have not
+  /// yet been synced to the cloud (`PENDING` or `FAILED`).
+  Future<Map<String, List<Map<String, dynamic>>>> getPendingMasterData() async {
+    if (!isOpen) {
+      return const {'categories': [], 'subcategories': [], 'products': []};
+    }
+    final catRows = await _db!.query(
+      'categories',
+      where: "sync_status IN ('PENDING', 'FAILED')",
+    );
+    final subRows = await _db!.query(
+      'subcategories',
+      where: "sync_status IN ('PENDING', 'FAILED')",
+    );
+    final prodRows = await _db!.query(
+      'products',
+      where: "sync_status IN ('PENDING', 'FAILED')",
+    );
+
+    final categories = catRows.map((r) {
+      final id = (r['id'] ?? '').toString();
+      return <String, dynamic>{
+        'id': id,
+        'syncId': (r['sync_id'] ?? id).toString(),
+        'name': (r['name'] ?? '').toString(),
+        'parentId': r['parent_id'],
+        'isActive': (r['is_active'] ?? 1) == 1,
+        'isDeleted': (r['is_deleted'] ?? 0) == 1,
+        'updatedAt': r['updated_at'],
+      };
+    }).toList();
+
+    final subcategories = subRows.map((r) {
+      final id = (r['id'] ?? '').toString();
+      final catId = (r['category_id'] ?? '').toString();
+      return <String, dynamic>{
+        'id': id,
+        'syncId': (r['sync_id'] ?? id).toString(),
+        'categoryId': catId,
+        'parentSyncId': catId,
+        'name': (r['name'] ?? '').toString(),
+        'isActive': (r['is_active'] ?? 1) == 1,
+        'isDeleted': (r['is_deleted'] ?? 0) == 1,
+        'updatedAt': r['updated_at'],
+      };
+    }).toList();
+
+    final products = prodRows.map((r) {
+      final decoded = _decodeRow(r);
+      final id = (r['id'] ?? '').toString();
+      // Keep local file/data-URL images on device; push only cloud-safe URLs.
+      return sanitizeRecordForPush({
+        ...decoded,
+        'id': id,
+        'syncId': (decoded['syncId'] ?? r['sync_id'] ?? id).toString(),
+        'isActive': (r['is_active'] ?? 1) == 1,
+        'isDeleted': (r['is_deleted'] ?? 0) == 1,
+      });
+    }).toList();
+
+    return {
+      'categories': categories,
+      'subcategories': subcategories,
+      'products': products,
+    };
+  }
+
+  /// Marks pending master-data rows as `SYNCED` after a successful cloud push.
+  Future<void> markMasterDataSynced({List<String> failedIds = const []}) async {
+    if (!isOpen) return;
+    final now = DateTime.now().toIso8601String();
+    final failedSet = failedIds.toSet();
+
+    for (final table in const ['categories', 'subcategories', 'products']) {
+      final rows = await _db!.query(
+        table,
+        columns: ['id', 'sync_id'],
+        where: "sync_status IN ('PENDING', 'FAILED')",
+      );
+      if (rows.isEmpty) continue;
+      final batch = _db!.batch();
+      for (final r in rows) {
+        final id = (r['id'] ?? '').toString();
+        final syncId = (r['sync_id'] ?? id).toString();
+        final isFailed = failedSet.contains(id) || failedSet.contains(syncId);
+        batch.update(
+          table,
+          {
+            'sync_status': isFailed ? 'FAILED' : 'SYNCED',
+            if (!isFailed) 'last_synced_at': now,
+          },
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+      await batch.commit(noResult: true);
+    }
+  }
+
+  // ─── Local sales history (desktop local_sales parity) ─────────────────────
+
+  Future<void> addLocalSale(Map<String, dynamic> sale) async {
+    if (!isOpen) return;
+    final id = (sale['id'] ?? 'local-sale-${DateTime.now().millisecondsSinceEpoch}')
+        .toString();
+    final createdAt =
+        (sale['createdAt'] ?? DateTime.now().toIso8601String()).toString();
+    final payload = {...sale, 'id': id, 'createdAt': createdAt};
+    await _db!.insert(
+      'local_sales',
+      {
+        'id': id,
+        'payload': jsonEncode(payload),
+        'status': (sale['syncStatus'] ?? 'pending').toString() == 'synced'
+            ? 'synced'
+            : 'pending',
+        'created_at': createdAt,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> upsertLocalSaleFromCloud(Map<String, dynamic> sale) async {
+    if (!isOpen) return;
+    final id = (sale['id'] ?? sale['_id'] ?? '').toString().trim();
+    if (id.isEmpty) return;
+    final inv = (sale['invoiceNumber'] ?? sale['orderNumber'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (inv.isNotEmpty) {
+      final existing = await _db!.query('local_sales', columns: ['id', 'payload']);
+      for (final row in existing) {
+        final rowId = (row['id'] ?? '').toString();
+        if (rowId == id) continue;
+        try {
+          final decoded = jsonDecode((row['payload'] ?? '{}').toString());
+          if (decoded is Map) {
+            final rowInv =
+                (decoded['invoiceNumber'] ?? decoded['orderNumber'] ?? '')
+                    .toString()
+                    .trim()
+                    .toLowerCase();
+            if (rowInv == inv) {
+              await _db!.delete(
+                'local_sales',
+                where: 'id = ?',
+                whereArgs: [rowId],
+              );
+            }
+          }
+        } catch (_) {/* ignore */}
+      }
+    }
+    final createdAt =
+        (sale['createdAt'] ?? sale['date'] ?? DateTime.now().toIso8601String())
+            .toString();
+    final payload = {...sale, 'id': id, '_id': id, 'createdAt': createdAt};
+    await _db!.insert(
+      'local_sales',
+      {
+        'id': id,
+        'payload': jsonEncode(payload),
+        'status': 'synced',
+        'created_at': createdAt,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> listAllLocalSales() async {
+    if (!isOpen) return const [];
+    final rows = await _db!.query(
+      'local_sales',
+      orderBy: 'created_at DESC',
+    );
+    return rows.map((row) {
+      Map<String, dynamic> sale = {};
+      try {
+        final decoded = jsonDecode((row['payload'] ?? '{}').toString());
+        if (decoded is Map) sale = Map<String, dynamic>.from(decoded);
+      } catch (_) {/* ignore */}
+      final id = (row['id'] ?? '').toString();
+      return {
+        ...sale,
+        'id': id,
+        'createdAt': sale['createdAt'] ?? row['created_at'],
+        'syncStatus': row['status'],
+      };
+    }).toList();
+  }
+
+  Future<void> markLocalSaleSynced(String id) async {
+    if (!isOpen || id.trim().isEmpty) return;
+    await _db!.update(
+      'local_sales',
+      {'status': 'synced'},
+      where: 'id = ?',
+      whereArgs: [id.trim()],
+    );
+  }
+
+  Future<void> deleteLocalSale(String id) async {
+    if (!isOpen || id.trim().isEmpty) return;
+    await _db!.delete(
+      'local_sales',
+      where: 'id = ?',
+      whereArgs: [id.trim()],
+    );
+  }
+
+  /// Fix products where location overlay zeroed `stock_quantity` but
+  /// `companyStock` in raw_json still has inventory.
+  Future<int> repairStockFromCompanyField() async {
+    if (!isOpen) return 0;
+    final rows = await _db!.query(
+      'products',
+      columns: ['id', 'stock_quantity', 'raw_json'],
+      where: 'is_deleted = 0 AND (stock_quantity IS NULL OR stock_quantity <= 0)',
+    );
+    if (rows.isEmpty) return 0;
+    final batch = _db!.batch();
+    var fixed = 0;
+    for (final row in rows) {
+      Map<String, dynamic> map = {};
+      try {
+        final decoded = jsonDecode((row['raw_json'] ?? '{}').toString());
+        if (decoded is Map) map = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        continue;
+      }
+      final best = parseStockOf(map);
+      if (best <= 0) continue;
+      map['currentStock'] = best;
+      map['availableStock'] = best;
+      map['stockQuantity'] = best;
+      map['quantity'] = best;
+      batch.update(
+        'products',
+        {
+          'stock_quantity': best,
+          'raw_json': jsonEncode(map),
+        },
+        where: 'id = ?',
+        whereArgs: [(row['id'] ?? '').toString()],
+      );
+      fixed += 1;
+    }
+    if (fixed > 0) await batch.commit(noResult: true);
+    debugPrint('[MasterSqliteDb] repaired stock from companyStock on $fixed products');
+    return fixed;
+  }
+}

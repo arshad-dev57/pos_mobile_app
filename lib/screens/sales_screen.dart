@@ -215,6 +215,8 @@ class _SalesScreenState extends State<SalesScreen> {
   int _page = 1;
   bool _loading = false;
   List<_SaleRow> _allSales = const [];
+  /// Selected sale ids (header checkbox = select all visible invoices).
+  final Set<String> _selectedIds = {};
 
   @override
   void initState() {
@@ -231,12 +233,13 @@ class _SalesScreenState extends State<SalesScreen> {
   Future<void> _loadSales() async {
     setState(() => _loading = true);
     try {
-      final rows = await PosDataService.instance.loadSales(
-        query: {'page': '1', 'limit': '200'},
-      );
+      // No page/limit → service fetches all pages so KPIs match the dashboard.
+      final rows = await PosDataService.instance.loadSales();
       if (!mounted) return;
       setState(() {
         _allSales = rows.map(_SaleRow.fromMap).toList();
+        final valid = _allSales.map((s) => s.id).toSet();
+        _selectedIds.removeWhere((id) => !valid.contains(id));
       });
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -710,6 +713,30 @@ class _SalesScreenState extends State<SalesScreen> {
     );
   }
 
+  void _toggleSaleSelected(String id, bool? selected) {
+    setState(() {
+      if (selected == true) {
+        _selectedIds.add(id);
+      } else {
+        _selectedIds.remove(id);
+      }
+    });
+  }
+
+  void _toggleSelectAllVisible(List<_SaleRow> allVisible, bool? selected) {
+    setState(() {
+      if (selected == true) {
+        for (final s in allVisible) {
+          _selectedIds.add(s.id);
+        }
+      } else {
+        for (final s in allVisible) {
+          _selectedIds.remove(s.id);
+        }
+      }
+    });
+  }
+
   Widget _desktopTable(List<_SaleRow> pageRows, List<_SaleRow> allVisible) {
     final pageQty = pageRows.fold(0.0, (n, s) => n + s.qtyTotal);
     final pageDisc = pageRows.fold(0.0, (n, s) => n + s.discount);
@@ -723,39 +750,78 @@ class _SalesScreenState extends State<SalesScreen> {
     final grandTotal = allVisible.fold(0.0, (n, s) => n + s.total);
     final grandProfit = allVisible.fold(0.0, (n, s) => n + s.profit);
 
+    final selectedVisible =
+        allVisible.where((s) => _selectedIds.contains(s.id)).length;
+    final bool? headerSelectValue = allVisible.isEmpty
+        ? false
+        : (selectedVisible == allVisible.length
+            ? true
+            : (selectedVisible == 0 ? false : null));
+
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: DataTable(
         headingRowColor: WidgetStateProperty.all(SalesColors.bg),
-        columns: const [
-          DataColumn(label: Text('Invoice')),
-          DataColumn(label: Text('Date')),
-          DataColumn(label: Text('Customer')),
-          DataColumn(label: Text('Items')),
-          DataColumn(label: Text('Qty'), numeric: true),
-          DataColumn(label: Text('Discount'), numeric: true),
-          DataColumn(label: Text('Tax'), numeric: true),
-          DataColumn(label: Text('Total'), numeric: true),
-          DataColumn(label: Text('Est. profit'), numeric: true),
-          DataColumn(label: Text('Payment')),
-          DataColumn(label: Text('Cashier')),
+        // Custom checkbox column — header selects all invoices; does not open detail.
+        showCheckboxColumn: false,
+        columns: [
+          DataColumn(
+            label: Checkbox(
+              tristate: true,
+              value: headerSelectValue,
+              onChanged: allVisible.isEmpty
+                  ? null
+                  : (v) => _toggleSelectAllVisible(allVisible, v == true),
+            ),
+          ),
+          const DataColumn(label: Text('Invoice')),
+          const DataColumn(label: Text('Date')),
+          const DataColumn(label: Text('Customer')),
+          const DataColumn(label: Text('Items')),
+          const DataColumn(label: Text('Qty'), numeric: true),
+          const DataColumn(label: Text('Discount'), numeric: true),
+          const DataColumn(label: Text('Tax'), numeric: true),
+          const DataColumn(label: Text('Total'), numeric: true),
+          const DataColumn(label: Text('Est. profit'), numeric: true),
+          const DataColumn(label: Text('Payment')),
+          const DataColumn(label: Text('Cashier')),
         ],
         rows: [
           for (final s in pageRows)
             DataRow(
-              onSelectChanged: (_) => _openSaleDetail(s),
+              selected: _selectedIds.contains(s.id),
               cells: [
-                DataCell(Text(s.invoiceNumber,
+                DataCell(
+                  Checkbox(
+                    value: _selectedIds.contains(s.id),
+                    onChanged: (v) => _toggleSaleSelected(s.id, v),
+                  ),
+                ),
+                DataCell(
+                  Text(
+                    s.invoiceNumber,
                     style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: SalesColors.brand))),
-                DataCell(Text(s.dateFormatted,
-                    style: const TextStyle(fontSize: 12))),
-                DataCell(Text(s.customerName)),
-                DataCell(SizedBox(
-                  width: 150,
-                  child: Text(s.itemsSummary, overflow: TextOverflow.ellipsis),
-                )),
+                      fontWeight: FontWeight.w800,
+                      color: SalesColors.brand,
+                    ),
+                  ),
+                  onTap: () => _openSaleDetail(s),
+                ),
+                DataCell(
+                  Text(s.dateFormatted, style: const TextStyle(fontSize: 12)),
+                  onTap: () => _openSaleDetail(s),
+                ),
+                DataCell(
+                  Text(s.customerName),
+                  onTap: () => _openSaleDetail(s),
+                ),
+                DataCell(
+                  SizedBox(
+                    width: 150,
+                    child: Text(s.itemsSummary, overflow: TextOverflow.ellipsis),
+                  ),
+                  onTap: () => _openSaleDetail(s),
+                ),
                 DataCell(Text(s.qtyTotal.toStringAsFixed(0))),
                 DataCell(Text(
                     s.discount > 0 ? '-${_pkr(s.discount)}' : '—')),
@@ -776,6 +842,7 @@ class _SalesScreenState extends State<SalesScreen> {
           DataRow(
             color: WidgetStateProperty.all(SalesColors.bg),
             cells: [
+              const DataCell(SizedBox.shrink()),
               const DataCell(Text('Page total',
                   style: TextStyle(fontWeight: FontWeight.w800))),
               const DataCell(Text('')),
@@ -796,6 +863,7 @@ class _SalesScreenState extends State<SalesScreen> {
           DataRow(
             color: WidgetStateProperty.all(const Color(0xFFEFF6FF)),
             cells: [
+              const DataCell(SizedBox.shrink()),
               DataCell(Text('Grand total (${allVisible.length})',
                   style: const TextStyle(fontWeight: FontWeight.w800))),
               const DataCell(Text('')),

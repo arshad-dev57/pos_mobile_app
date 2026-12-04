@@ -7,6 +7,7 @@ import '../models/auth_models.dart';
 import '../services/backend_api_service.dart';
 import '../services/master_sync_service.dart';
 import '../services/pos_api_service.dart';
+import '../services/pos_data_service.dart';
 
 enum LoginOutcome {
   failed,
@@ -296,11 +297,15 @@ class AuthController extends ChangeNotifier {
       }
     }
 
-    // Refresh caches & catalog in background
+    // Refresh caches first, hydrate shift, then catalog with location stock.
     unawaited(_refreshScopedCatalogCaches(valid.accessToken, activeUser));
-    unawaited(_masterSync.refreshCatalog(valid.accessToken));
 
     final shift = await _hydrateShiftFromServer(valid.accessToken, activeUser);
+    final locId = _locationIdFromShift(shift);
+    await _syncCatalogAfterLogin(
+      valid.accessToken,
+      locationId: locId,
+    );
     if (shift != null && shift['status'] == 'Open') {
       return LoginOutcome.openPos;
     }
@@ -627,8 +632,6 @@ class AuthController extends ChangeNotifier {
       debugPrint('[pos] scope cache seed failed: $err');
     }
 
-    // Non-blocking background catalog & tax context sync (same as main.cjs)
-    unawaited(_masterSync.refreshCatalog(token));
     unawaited(
       _posApi.fetchTaxContext(token).then((taxRes) async {
         if (taxRes.success && taxRes.data is Map) {
@@ -655,7 +658,10 @@ class AuthController extends ChangeNotifier {
       );
     }
 
+    // Hydrate shift BEFORE catalog so live warehouse seed gets locationId.
     final existingShift = await _hydrateShiftFromServer(token, boundUser);
+    final locId = _locationIdFromShift(existingShift);
+    await _syncCatalogAfterLogin(token, locationId: locId);
     notifyListeners();
     if (existingShift != null && existingShift['status'] == 'Open') {
       return AuthActionResult(
@@ -726,6 +732,63 @@ class AuthController extends ChangeNotifier {
     await _localDb.setCompanyScope(companyId);
     await _masterSqlite.switchCompany(companyId);
     _activeShift = await _localDb.getActiveShift();
+  }
+
+  String _locationIdFromShift(Map<String, dynamic>? shift) {
+    if (shift == null) return '';
+    final direct = (shift['locationId'] ?? '').toString().trim();
+    if (direct.isNotEmpty) return direct;
+    final terminal = shift['terminal'];
+    if (terminal is Map) {
+      final fromTerm = (terminal['locationId'] ?? '').toString().trim();
+      if (fromTerm.isNotEmpty) return fromTerm;
+      final loc = terminal['location'];
+      if (loc is Map) {
+        return (loc['id'] ?? '').toString().trim();
+      }
+    }
+    return '';
+  }
+
+  /// Login catalog sync — same stock seed as Settings → Get from Cloud.
+  /// Empty / broken stock catalogs are awaited + forceFull so Sell never opens
+  /// on lean products with qty 0. Healthy catalogs refresh in the background.
+  Future<void> _syncCatalogAfterLogin(
+    String token, {
+    String? locationId,
+  }) async {
+    if (token.trim().isEmpty || !_masterSqlite.isOpen) return;
+    try {
+      final counts = await _masterSqlite.getCatalogCounts();
+      final productCount = counts['products'] ?? 0;
+      var forceFull = productCount == 0;
+      if (!forceFull && productCount > 0) {
+        final stats = await _masterSqlite.getProductStats();
+        final all = stats['all'] ?? 0;
+        final inStock = stats['in_stock'] ?? 0;
+        // First-login lean pull left products without warehouse stock.
+        if (all > 0 && inStock < (all * 0.05).ceil()) {
+          forceFull = true;
+          debugPrint(
+            '[pos] catalog stock looks empty ($inStock/$all) — forceFull login sync',
+          );
+        }
+      }
+
+      final loc = (locationId ?? '').trim();
+      final future = _masterSync.refreshCatalog(
+        token,
+        forceFull: forceFull,
+        locationId: loc.isEmpty ? null : loc,
+      );
+      if (forceFull) {
+        await future;
+      } else {
+        unawaited(future);
+      }
+    } catch (err) {
+      debugPrint('[pos] login catalog sync failed: $err');
+    }
   }
 
   Future<void> _resetActiveShiftForUser(Map<String, dynamic> user) async {
@@ -927,6 +990,17 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    final token = (_session?.accessToken ?? '').trim();
+    if (token.isNotEmpty) {
+      try {
+        await PosDataService.instance
+            .pushAllPendingLocalData(tokenOverride: token)
+            .timeout(const Duration(seconds: 20));
+      } catch (err) {
+        debugPrint('[auth] pre-logout push failed/timed out: $err');
+      }
+    }
+
     await _authStore.clearSession();
     _pendingLogin = null;
     _session = null;

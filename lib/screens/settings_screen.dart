@@ -565,7 +565,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 _btn('↻ Sync receipt from web', SetColors.brand, () async {
                   final receipt =
-                      await PosDataService.instance.getReceiptSettings();
+                      await PosDataService.instance.getReceiptSettings(
+                    forceRefresh: true,
+                  );
                   if (!mounted) return;
                   setState(() {
                     _receiptSyncStatus = receipt != null
@@ -989,22 +991,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _toast('Offline — cannot fetch from cloud');
                     return;
                   }
+                  // Get from Cloud: download catalog/stock/customers/sales into local DB.
+                  // Retail pages then read that local data only (no API on open).
+                  await PosDataService.instance.pushAllPendingLocalData();
                   final prods = await PosDataService.instance
-                      .loadProducts(forceRefresh: true);
+                      .loadProducts(forceRefresh: true, limit: 1);
                   final cats = await PosDataService.instance
                       .loadCategories(forceRefresh: true);
                   final custs = await PosDataService.instance
                       .loadCustomers(forceRefresh: true);
                   final sups = await PosDataService.instance
                       .loadSuppliers(forceRefresh: true);
+                  await PosDataService.instance.loadHeldSales(forceRefresh: true);
+                  final salesPull =
+                      await PosDataService.instance.pullSalesFromCloud();
+                  final stats =
+                      await PosDataService.instance.getProductStats();
+                  final totalProds = stats['all'] ?? prods.length;
+                  final salesTotal = salesPull['total'] ?? 0;
                   if (!mounted) return;
                   setState(() {
                     _connectionStatus = 'Online';
                     _lastGet = 'Just now';
-                    _syncLogs.insert(0,
-                        'Synced ${prods.length} products, ${cats.length} categories, ${custs.length} customers, ${sups.length} suppliers.');
+                    _syncLogs.insert(
+                      0,
+                      'Get complete — $totalProds products, ${cats.length} categories, ${custs.length} customers, ${sups.length} suppliers, $salesTotal sales (live stock seeded).',
+                    );
                   });
-                  _toast('Catalog synced from cloud');
+                  _toast('Local data updated from cloud');
                 }),
                 _btn('↻ Retry failed', SetColors.amber, () async {
                   await PosDataService.instance.syncAllPending();

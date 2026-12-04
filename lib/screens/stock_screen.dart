@@ -30,8 +30,18 @@ String _pkr(double v) {
 
 String _when(DateTime d) {
   const m = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
   final hh = d.hour % 12 == 0 ? 12 : d.hour % 12;
   final mm = d.minute.toString().padLeft(2, '0');
@@ -100,13 +110,6 @@ const _stockReasons = <String, String>{
   'free_sample': 'Free / Sample / Gift',
 };
 
-const _stockSuppliers = [
-  'ABC Textiles',
-  'Metro Distribution',
-  'TechSource',
-  'Lahore Dairy Farms',
-];
-
 final _stockProducts = <StockProduct>[];
 
 final _movements = <StockMovement>[];
@@ -125,6 +128,8 @@ class _StockScreenState extends State<StockScreen> {
   String _format = 'bulk'; // bulk | box
   String _reason = 'opening_stock';
   String _supplier = '';
+  String _supplierId = '';
+  List<Map<String, String>> _suppliers = [];
   String _mobileTab = 'in'; // in | history
 
   final _qtyCtrl = TextEditingController();
@@ -144,34 +149,55 @@ class _StockScreenState extends State<StockScreen> {
     _loadStockProducts();
   }
 
+  StockProduct _mapStockProduct(Map<String, dynamic> p) => StockProduct(
+    id: (p['id'] ?? p['_id'] ?? '').toString(),
+    name: (p['name'] ?? 'Product').toString(),
+    sku: (p['sku'] ?? '').toString(),
+    barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
+    unit: (p['unit'] ?? p['stockUnit'] ?? p['stockUnitName'] ?? 'Pcs')
+        .toString(),
+    currentStock:
+        double.tryParse(
+          '${p['availableStock'] ?? p['currentStock'] ?? p['stockQuantity'] ?? p['quantity'] ?? 0}',
+        ) ??
+        0,
+    lastCost:
+        double.tryParse(
+          '${p['costPrice'] ?? p['cost'] ?? p['cost_price'] ?? 0}',
+        ) ??
+        0,
+    isBatchManaged: p['isBatchManaged'] == true,
+    hasExpiry: p['hasExpiry'] == true,
+  );
+
   Future<void> _loadStockProducts() async {
-    final rows = await PosDataService.instance.loadProducts();
+    final rows = await PosDataService.instance.loadProducts(limit: 200);
     final movRows = await PosDataService.instance.loadStockMovements();
+    final sups = await PosDataService.instance.loadSuppliers();
     if (!mounted) return;
     setState(() {
+      _suppliers = sups
+          .map(
+            (s) => {
+              'id': (s['id'] ?? s['_id'] ?? '').toString().trim(),
+              'name': (s['name'] ?? s['companyName'] ?? '').toString().trim(),
+            },
+          )
+          .where((s) => s['id']!.isNotEmpty && s['name']!.isNotEmpty)
+          .toList();
       if (rows.isNotEmpty) {
         _stockProducts
           ..clear()
-          ..addAll(rows.map((p) => StockProduct(
-                id: (p['id'] ?? p['_id'] ?? '').toString(),
-                name: (p['name'] ?? 'Product').toString(),
-                sku: (p['sku'] ?? '').toString(),
-                barcode: (p['barcode'] ?? '').toString(),
-                unit: (p['unit'] ?? p['stockUnit'] ?? 'Pcs').toString(),
-                currentStock: double.tryParse(
-                        '${p['stockQuantity'] ?? p['quantity'] ?? 0}') ??
-                    0,
-                lastCost:
-                    double.tryParse('${p['costPrice'] ?? p['cost'] ?? 0}') ?? 0,
-                isBatchManaged: p['isBatchManaged'] == true,
-                hasExpiry: p['hasExpiry'] == true,
-              )));
+          ..addAll(rows.map(_mapStockProduct));
       }
       if (movRows.isNotEmpty) {
         _movements
           ..clear()
-          ..addAll(movRows.map((m) => StockMovement(
-                date: DateTime.tryParse((m['createdAt'] ?? '').toString()) ??
+          ..addAll(
+            movRows.map(
+              (m) => StockMovement(
+                date:
+                    DateTime.tryParse((m['createdAt'] ?? '').toString()) ??
                     DateTime.now(),
                 productName: (m['productName'] ?? 'Product').toString(),
                 sku: (m['sku'] ?? '').toString(),
@@ -183,7 +209,9 @@ class _StockScreenState extends State<StockScreen> {
                 totalCost: double.tryParse('${m['totalCost'] ?? 0}') ?? 0,
                 supplier: (m['supplier'] ?? '').toString(),
                 reference: (m['reference'] ?? '').toString(),
-              )));
+              ),
+            ),
+          );
       }
     });
   }
@@ -292,8 +320,11 @@ class _StockScreenState extends State<StockScreen> {
                   children: [
                     Expanded(child: _tabBtn('Stock In', 'in')),
                     Expanded(
-                        child: _tabBtn(
-                            'Movements (${_movements.length})', 'history')),
+                      child: _tabBtn(
+                        'Movements (${_movements.length})',
+                        'history',
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -366,8 +397,10 @@ class _StockScreenState extends State<StockScreen> {
             style: TextStyle(fontSize: 12, color: StockColors.muted),
           ),
           const SizedBox(height: 14),
-          const Text('Select Product *',
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          const Text(
+            'Select Product *',
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
           const SizedBox(height: 6),
           InkWell(
             borderRadius: BorderRadius.circular(10),
@@ -386,18 +419,23 @@ class _StockScreenState extends State<StockScreen> {
                       prod == null ? 'Choose product…' : prod.name,
                       style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight:
-                            prod == null ? FontWeight.w500 : FontWeight.w700,
-                        color:
-                            prod == null ? StockColors.muted : StockColors.ink,
+                        fontWeight: prod == null
+                            ? FontWeight.w500
+                            : FontWeight.w700,
+                        color: prod == null
+                            ? StockColors.muted
+                            : StockColors.ink,
                       ),
                     ),
                   ),
-                  const Text('Search · Browse',
-                      style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: StockColors.brand)),
+                  const Text(
+                    'Search · Browse',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: StockColors.brand,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -411,28 +449,27 @@ class _StockScreenState extends State<StockScreen> {
                 color: StockColors.brand.withValues(alpha: 0.06),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                    color: StockColors.brand.withValues(alpha: 0.2)),
+                  color: StockColors.brand.withValues(alpha: 0.2),
+                ),
               ),
               child: Text(
                 'SKU: ${prod.sku} · Current Stock: ${_fmtNum(prod.currentStock)} ${prod.unit}',
                 style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: StockColors.brand),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: StockColors.brand,
+                ),
               ),
             ),
           ],
           const SizedBox(height: 12),
-          _dropdown(
-            'Stock Format',
-            _format,
-            const [
-              DropdownMenuItem(
-                  value: 'bulk', child: Text('Bulk / Loose Quantity')),
-              DropdownMenuItem(value: 'box', child: Text('Boxed Quantity')),
-            ],
-            (v) => setState(() => _format = v ?? 'bulk'),
-          ),
+          _dropdown('Stock Format', _format, const [
+            DropdownMenuItem(
+              value: 'bulk',
+              child: Text('Bulk / Loose Quantity'),
+            ),
+            DropdownMenuItem(value: 'box', child: Text('Boxed Quantity')),
+          ], (v) => setState(() => _format = v ?? 'bulk')),
           if (_format == 'bulk')
             _field(
               'Quantity *${prod != null ? ' (${prod.unit})' : ''}',
@@ -449,8 +486,9 @@ class _StockScreenState extends State<StockScreen> {
                     'Box Count *',
                     _boxCountCtrl,
                     hint: 'e.g. 10',
-                    keyboard:
-                        const TextInputType.numberWithOptions(decimal: true),
+                    keyboard: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
@@ -460,8 +498,9 @@ class _StockScreenState extends State<StockScreen> {
                     'Pcs per Box *',
                     _pcsPerBoxCtrl,
                     hint: 'e.g. 24',
-                    keyboard:
-                        const TextInputType.numberWithOptions(decimal: true),
+                    keyboard: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
@@ -472,17 +511,17 @@ class _StockScreenState extends State<StockScreen> {
               child: Text(
                 'Total Pieces: ${_fmtNum(_computedQty)}',
                 style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: StockColors.brand),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: StockColors.brand,
+                ),
               ),
             ),
           ],
           if (prod != null && prod.isBatchManaged)
             _field('Batch Number', _batchCtrl, hint: 'BATCH-001'),
           if (prod != null && prod.hasExpiry)
-            _field('Expiry Date (YYYY-MM-DD)', _expiryCtrl,
-                hint: '2027-06-30'),
+            _field('Expiry Date (YYYY-MM-DD)', _expiryCtrl, hint: '2027-06-30'),
           _field(
             'Unit Cost *',
             _costCtrl,
@@ -502,16 +541,22 @@ class _StockScreenState extends State<StockScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Total Value / Cost:',
-                    style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: StockColors.muted)),
-                Text(_pkr(_totalCost),
-                    style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w800,
-                        color: StockColors.brand)),
+                const Text(
+                  'Total Value / Cost:',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: StockColors.muted,
+                  ),
+                ),
+                Text(
+                  _pkr(_totalCost),
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: StockColors.brand,
+                  ),
+                ),
               ],
             ),
           ),
@@ -526,12 +571,16 @@ class _StockScreenState extends State<StockScreen> {
           ),
           _dropdown(
             _reason == 'supplier_credit' ? 'Supplier *' : 'Supplier',
-            _supplier.isEmpty ? null : _supplier,
+            _suppliers.any((s) => s['name'] == _supplier) ? _supplier : null,
             [
-              for (final s in _stockSuppliers)
-                DropdownMenuItem(value: s, child: Text(s)),
+              for (final s in _suppliers)
+                DropdownMenuItem(value: s['name']!, child: Text(s['name']!)),
             ],
-            (v) => setState(() => _supplier = v ?? ''),
+            (v) => setState(() {
+              _supplier = v ?? '';
+              final match = _suppliers.where((s) => s['name'] == _supplier);
+              _supplierId = match.isNotEmpty ? match.first['id']! : '';
+            }),
             hint: 'Select supplier...',
           ),
           _field('Reference / Invoice #', _refCtrl, hint: 'e.g. INV-1002'),
@@ -546,10 +595,13 @@ class _StockScreenState extends State<StockScreen> {
                 backgroundColor: StockColors.brand,
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
-              child: const Text('Save Stock In',
-                  style: TextStyle(fontWeight: FontWeight.w800)),
+              child: const Text(
+                'Save Stock In',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
             ),
           ),
         ],
@@ -557,7 +609,7 @@ class _StockScreenState extends State<StockScreen> {
     );
   }
 
-  void _submitStockIn() {
+  Future<void> _submitStockIn() async {
     final prod = _selectedProduct;
     if (prod == null) {
       _toast('Please select a product.', isError: true);
@@ -589,23 +641,32 @@ class _StockScreenState extends State<StockScreen> {
     final reasonLabel = _stockReasons[_reason] ?? 'Stock In';
     final stockAfter = prod.currentStock + qty;
 
-    PosDataService.instance.submitStockIn({
+    await PosDataService.instance.submitStockIn({
       'productId': prod.id,
       'productName': prod.name,
       'sku': prod.sku,
+      'stockType': _format,
       'quantity': qty,
+      if (_format == 'box') ...{
+        'boxCount': double.tryParse(_boxCountCtrl.text.trim()) ?? 0,
+        'piecesPerBox': double.tryParse(_pcsPerBoxCtrl.text.trim()) ?? 0,
+      },
       'unitCost': cost,
       'totalCost': qty * cost,
       'stockAfter': stockAfter,
+      'stockSourceReason': _reason,
       'reason': _reason,
       'reasonLabel': reasonLabel,
       'format': formatLabel,
+      if (_supplierId.isNotEmpty) 'supplierId': _supplierId,
+      if (_supplier.isNotEmpty) 'supplierName': _supplier,
       'supplier': _supplier,
       'reference': refText,
       'notes': notesText,
-      'batchNumber': batchText,
-      'expiryDate': expiryText,
+      if (batchText.isNotEmpty) 'batchNumber': batchText,
+      if (expiryText.isNotEmpty) 'expiryDate': expiryText,
     });
+    if (!mounted) return;
 
     setState(() {
       prod.currentStock = stockAfter;
@@ -639,17 +700,14 @@ class _StockScreenState extends State<StockScreen> {
 
   Future<void> _openProductPicker() async {
     final searchCtrl = TextEditingController();
+    var sheetRows = List<StockProduct>.from(_stockProducts);
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
-          final q = searchCtrl.text.trim().toLowerCase();
-          final rows = _stockProducts.where((p) {
-            if (q.isEmpty) return true;
-            return '${p.name} ${p.sku} ${p.barcode}'.toLowerCase().contains(q);
-          }).toList();
+          final rows = sheetRows;
 
           return FractionallySizedBox(
             heightFactor: 0.78,
@@ -665,9 +723,13 @@ class _StockScreenState extends State<StockScreen> {
                     child: Row(
                       children: [
                         const Expanded(
-                          child: Text('Select Product',
-                              style: TextStyle(
-                                  fontSize: 17, fontWeight: FontWeight.w800)),
+                          child: Text(
+                            'Select Product',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
                         IconButton(
                           onPressed: () => Navigator.pop(ctx),
@@ -690,7 +752,16 @@ class _StockScreenState extends State<StockScreen> {
                           borderSide: const BorderSide(color: StockColors.line),
                         ),
                       ),
-                      onChanged: (_) => setSheet(() {}),
+                      onChanged: (v) async {
+                        final res = await PosDataService.instance.loadProducts(
+                          query: v.trim(),
+                          limit: 100,
+                        );
+                        if (!ctx.mounted) return;
+                        setSheet(() {
+                          sheetRows = res.map(_mapStockProduct).toList();
+                        });
+                      },
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -703,15 +774,23 @@ class _StockScreenState extends State<StockScreen> {
                       itemBuilder: (_, i) {
                         final p = rows[i];
                         return ListTile(
-                          title: Text(p.name,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700, fontSize: 14)),
+                          title: Text(
+                            p.name,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
                           subtitle: Text(
-                              'SKU: ${p.sku} · Stock: ${_fmtNum(p.currentStock)} ${p.unit}'),
-                          trailing: Text(_pkr(p.lastCost),
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: StockColors.brand)),
+                            'SKU: ${p.sku} · Stock: ${_fmtNum(p.currentStock)} ${p.unit}',
+                          ),
+                          trailing: Text(
+                            _pkr(p.lastCost),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: StockColors.brand,
+                            ),
+                          ),
                           onTap: () {
                             setState(() {
                               _selectedProduct = p;
@@ -747,17 +826,23 @@ class _StockScreenState extends State<StockScreen> {
             child: Row(
               children: [
                 const Expanded(
-                  child: Text('Recent Inventory Movements',
-                      style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: StockColors.ink)),
+                  child: Text(
+                    'Recent Inventory Movements',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: StockColors.ink,
+                    ),
+                  ),
                 ),
-                Text('${_movements.length} entries',
-                    style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: StockColors.muted)),
+                Text(
+                  '${_movements.length} entries',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: StockColors.muted,
+                  ),
+                ),
               ],
             ),
           ),
@@ -765,8 +850,10 @@ class _StockScreenState extends State<StockScreen> {
           Expanded(
             child: _movements.isEmpty
                 ? const Center(
-                    child: Text('No stock movements recorded yet.',
-                        style: TextStyle(color: StockColors.muted)),
+                    child: Text(
+                      'No stock movements recorded yet.',
+                      style: TextStyle(color: StockColors.muted),
+                    ),
                   )
                 : ListView.separated(
                     padding: const EdgeInsets.all(12),
@@ -795,24 +882,31 @@ class _StockScreenState extends State<StockScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(m.productName,
-                    style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: StockColors.ink)),
+                Text(
+                  m.productName,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: StockColors.ink,
+                  ),
+                ),
                 const SizedBox(height: 2),
                 Text(
                   '${_when(m.date)} · ${m.reasonLabel}',
-                  style:
-                      const TextStyle(fontSize: 11.5, color: StockColors.muted),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: StockColors.muted,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
                   children: [
-                    _pill('+${_fmtNum(m.qtyAdded)} (${m.format})',
-                        StockColors.green),
+                    _pill(
+                      '+${_fmtNum(m.qtyAdded)} (${m.format})',
+                      StockColors.green,
+                    ),
                     _pill('After: ${_fmtNum(m.stockAfter)}', StockColors.brand),
                     if (m.supplier.isNotEmpty)
                       _pill(m.supplier, StockColors.muted),
@@ -827,15 +921,19 @@ class _StockScreenState extends State<StockScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text(_pkr(m.totalCost),
-                  style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: StockColors.brand)),
+              Text(
+                _pkr(m.totalCost),
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: StockColors.brand,
+                ),
+              ),
               const SizedBox(height: 2),
-              Text('@ ${_pkr(m.unitCost)}',
-                  style: const TextStyle(
-                      fontSize: 11, color: StockColors.muted)),
+              Text(
+                '@ ${_pkr(m.unitCost)}',
+                style: const TextStyle(fontSize: 11, color: StockColors.muted),
+              ),
             ],
           ),
         ],
@@ -850,9 +948,14 @@ class _StockScreenState extends State<StockScreen> {
         color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(20),
       ),
-      child: Text(text,
-          style: TextStyle(
-              fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      ),
     );
   }
 
@@ -874,9 +977,13 @@ class _StockScreenState extends State<StockScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           TextField(
             controller: ctrl,
@@ -904,9 +1011,13 @@ class _StockScreenState extends State<StockScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           DropdownButtonFormField<String>(
             initialValue: value,
@@ -928,8 +1039,7 @@ class _StockScreenState extends State<StockScreen> {
       filled: true,
       fillColor: StockColors.bg,
       isDense: true,
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: StockColors.line),
@@ -945,4 +1055,3 @@ class _StockScreenState extends State<StockScreen> {
     );
   }
 }
-
