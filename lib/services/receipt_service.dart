@@ -806,5 +806,189 @@ class ReceiptService {
       filename: 'Receipt-${sale.invoiceNumber}.pdf',
     );
   }
+
+  Future<Uint8List> buildThermalTokenPdfBytes({
+    required String tokenNumber,
+    required ReceiptSaleData sale,
+    required Map<String, dynamic> tokenSettings,
+    ReceiptTemplate? template,
+    bool kitchenCopy = false,
+  }) async {
+    final t = (template ?? await loadTemplate()).resolvedWithCompany();
+    final paperMm =
+        int.tryParse('${tokenSettings['paperWidthMm'] ?? t.thermalPaperWidthMm}') ??
+            t.thermalPaperWidthMm;
+    final widthMm = paperMm == 58 ? 58.0 : 80.0;
+    final pageFormat = PdfPageFormat(
+      widthMm * PdfPageFormat.mm,
+      double.infinity,
+      marginAll: 3 * PdfPageFormat.mm,
+    );
+
+    final header = kitchenCopy
+        ? (tokenSettings['headerKitchen'] ?? 'KITCHEN TOKEN / KOT').toString()
+        : (tokenSettings['headerCustomer'] ?? 'TOKEN').toString();
+    final footer =
+        (tokenSettings['footerText'] ?? '').toString().trim();
+
+    final dt = sale.createdAt;
+    final dateStr =
+        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    String qtyStr(double v) =>
+        v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+    String money(double v) => v.toStringAsFixed(0);
+
+    final doc = pw.Document();
+    doc.addPage(
+      pw.Page(
+        pageFormat: pageFormat,
+        build: (_) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          mainAxisSize: pw.MainAxisSize.min,
+          children: [
+            pw.Text(
+              t.storeName,
+              textAlign: pw.TextAlign.center,
+              style:
+                  pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 2),
+            pw.Text(
+              header.toUpperCase(),
+              textAlign: pw.TextAlign.center,
+              style:
+                  pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 4),
+            pw.Text(
+              tokenNumber,
+              textAlign: pw.TextAlign.center,
+              style: pw.TextStyle(
+                  fontSize: 26, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 2),
+            pw.Text(
+              dateStr,
+              textAlign: pw.TextAlign.center,
+              style: const pw.TextStyle(fontSize: 7),
+            ),
+            pw.Divider(thickness: 0.6),
+            // Short item lines: name · qty · price
+            pw.Row(
+              children: [
+                pw.Expanded(
+                  flex: 5,
+                  child: pw.Text('Item',
+                      style: pw.TextStyle(
+                          fontSize: 7, fontWeight: pw.FontWeight.bold)),
+                ),
+                pw.SizedBox(
+                  width: 28,
+                  child: pw.Text('Qty',
+                      textAlign: pw.TextAlign.center,
+                      style: pw.TextStyle(
+                          fontSize: 7, fontWeight: pw.FontWeight.bold)),
+                ),
+                pw.SizedBox(
+                  width: 42,
+                  child: pw.Text('Price',
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                          fontSize: 7, fontWeight: pw.FontWeight.bold)),
+                ),
+              ],
+            ),
+            pw.SizedBox(height: 2),
+            for (final item in sale.items)
+              pw.Padding(
+                padding: const pw.EdgeInsets.symmetric(vertical: 1.5),
+                child: pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Expanded(
+                      flex: 5,
+                      child: pw.Text(
+                        item.name,
+                        style: const pw.TextStyle(fontSize: 8),
+                      ),
+                    ),
+                    pw.SizedBox(
+                      width: 28,
+                      child: pw.Text(
+                        qtyStr(item.qty),
+                        textAlign: pw.TextAlign.center,
+                        style: const pw.TextStyle(fontSize: 8),
+                      ),
+                    ),
+                    pw.SizedBox(
+                      width: 42,
+                      child: pw.Text(
+                        money(item.total),
+                        textAlign: pw.TextAlign.right,
+                        style: const pw.TextStyle(fontSize: 8),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            pw.Divider(thickness: 0.6),
+            pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text('TOTAL',
+                    style: pw.TextStyle(
+                        fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                pw.Text(
+                  money(sale.total),
+                  style: pw.TextStyle(
+                      fontSize: 9, fontWeight: pw.FontWeight.bold),
+                ),
+              ],
+            ),
+            if (footer.isNotEmpty) ...[
+              pw.SizedBox(height: 4),
+              pw.Text(footer,
+                  textAlign: pw.TextAlign.center,
+                  style: const pw.TextStyle(fontSize: 7)),
+            ],
+          ],
+        ),
+      ),
+    );
+    return doc.save();
+  }
+
+  Future<void> printThermalToken({
+    required String tokenNumber,
+    required ReceiptSaleData sale,
+    Map<String, dynamic>? tokenSettings,
+    ReceiptTemplate? template,
+    bool kitchenCopy = false,
+  }) async {
+    final cfg = tokenSettings ??
+        await PosDataService.instance.getRestaurantTokenSettings();
+    final t = template ?? await loadTemplate();
+    final bytes = await buildThermalTokenPdfBytes(
+      tokenNumber: tokenNumber,
+      sale: sale,
+      tokenSettings: cfg,
+      template: t,
+      kitchenCopy: kitchenCopy,
+    );
+    final paperMm =
+        int.tryParse('${cfg['paperWidthMm'] ?? t.thermalPaperWidthMm}') ??
+            t.thermalPaperWidthMm;
+    final widthMm = paperMm == 58 ? 58.0 : 80.0;
+    final label = kitchenCopy ? 'Kitchen' : 'Token';
+    await Printing.layoutPdf(
+      name: '$label-$tokenNumber.pdf',
+      format: PdfPageFormat(
+        widthMm * PdfPageFormat.mm,
+        double.infinity,
+        marginAll: 4 * PdfPageFormat.mm,
+      ),
+      onLayout: (_) async => bytes,
+    );
+  }
 }
 

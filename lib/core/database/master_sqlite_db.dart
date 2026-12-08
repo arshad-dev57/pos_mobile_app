@@ -251,7 +251,9 @@ class MasterSqliteDb {
     final args = <Object?>[];
     if (query.trim().isNotEmpty) {
       final like = '%${query.trim()}%';
-      whereParts.add('(name LIKE ? OR sku LIKE ? OR barcode LIKE ?)');
+      whereParts.add(
+        '(name LIKE ? COLLATE NOCASE OR sku LIKE ? COLLATE NOCASE OR barcode LIKE ? COLLATE NOCASE)',
+      );
       args.addAll([like, like, like]);
     }
     if (categoryIds != null && categoryIds.isNotEmpty) {
@@ -1111,6 +1113,22 @@ class MasterSqliteDb {
       'local_sales',
       where: 'id = ?',
       whereArgs: [id.trim()],
+    );
+  }
+
+  /// Deletes every row in local_sales history.
+  Future<int> deleteAllLocalSales() async {
+    if (!isOpen) return 0;
+    return _db!.delete('local_sales');
+  }
+
+  /// Deletes local_sales created on/after [since] (ISO stored in created_at).
+  Future<int> deleteLocalSalesSince(DateTime since) async {
+    if (!isOpen) return 0;
+    return _db!.delete(
+      'local_sales',
+      where: 'created_at >= ?',
+      whereArgs: [since.toIso8601String()],
     );
   }
 

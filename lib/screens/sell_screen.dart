@@ -3,7 +3,6 @@ import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/core/database/master_sqlite_db.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
-import 'package:bisonstechs_pos_mobile/screens/restaurant_screen.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
@@ -62,6 +61,10 @@ class PosProduct {
   final double price;
   final double stock;
   final bool trackStock;
+  final String itemType;
+  final String salesUnit;
+  final bool showInPos;
+  final bool allowFractionalQty;
   final String image;
   final IconData icon;
   final Map<String, dynamic> raw;
@@ -75,10 +78,17 @@ class PosProduct {
     required this.price,
     this.stock = 0,
     this.trackStock = true,
+    this.itemType = 'READY_ITEM',
+    this.salesUnit = 'Pcs',
+    this.showInPos = true,
+    this.allowFractionalQty = false,
     this.image = '',
     this.icon = Icons.inventory_2_outlined,
     this.raw = const {},
   });
+
+  bool get isMenuItem => itemType.toUpperCase() == 'MENU_ITEM';
+  bool get isIngredient => itemType.toUpperCase() == 'INGREDIENT';
 }
 
 class CartLine {
@@ -89,6 +99,7 @@ class CartLine {
   double qty;
   double unitPrice;
   double discountPct;
+  String unitName;
   final Map<String, dynamic>? productRaw;
 
   CartLine({
@@ -99,6 +110,7 @@ class CartLine {
     required this.qty,
     required this.unitPrice,
     this.discountPct = 0,
+    this.unitName = 'Pcs',
     this.productRaw,
   });
 
@@ -134,6 +146,7 @@ class _SellScreenState extends State<SellScreen>
   final _discountCtrl = TextEditingController(text: '0');
   final _tableCtrl = TextEditingController(text: '1');
   final _orderNotesCtrl = TextEditingController();
+  final Map<String, TextEditingController> _linePriceCtrls = {};
 
   late TabController _mobileTab;
 
@@ -206,7 +219,34 @@ class _SellScreenState extends State<SellScreen>
     _discountCtrl.dispose();
     _tableCtrl.dispose();
     _orderNotesCtrl.dispose();
+    for (final c in _linePriceCtrls.values) {
+      c.dispose();
+    }
+    _linePriceCtrls.clear();
     super.dispose();
+  }
+
+  TextEditingController _priceCtrlFor(CartLine line) {
+    final existing = _linePriceCtrls[line.id];
+    if (existing != null) return existing;
+    final text = line.unitPrice % 1 == 0
+        ? line.unitPrice.toStringAsFixed(0)
+        : line.unitPrice.toStringAsFixed(2);
+    final ctrl = TextEditingController(text: text);
+    _linePriceCtrls[line.id] = ctrl;
+    return ctrl;
+  }
+
+  void _disposePriceCtrl(String lineId) {
+    final ctrl = _linePriceCtrls.remove(lineId);
+    ctrl?.dispose();
+  }
+
+  void _disposeAllPriceCtrls() {
+    for (final c in _linePriceCtrls.values) {
+      c.dispose();
+    }
+    _linePriceCtrls.clear();
   }
 
   void _onSyncChanged() {
@@ -228,26 +268,48 @@ class _SellScreenState extends State<SellScreen>
     }
   }
 
-  PosProduct _mapProduct(Map<String, dynamic> p) => PosProduct(
-    id: (p['id'] ?? p['_id'] ?? '').toString(),
-    name: (p['name'] ?? 'Product').toString(),
-    sku: (p['sku'] ?? '').toString(),
-    barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
-    qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
-    categoryId: (p['categoryId'] ?? p['subcategoryId'] ?? '').toString(),
-    price: double.tryParse('${p['sellingPrice'] ?? p['price'] ?? 0}') ?? 0,
-    stock: MasterSqliteDb.parseStockOf(p),
-    trackStock: p['trackStock'] != false && p['trackInventory'] != false,
-    image:
-        (p['mainImage'] ??
-                p['image'] ??
-                (p['images'] is List && (p['images'] as List).isNotEmpty
-                    ? (p['images'] as List).first
-                    : '') ??
-                '')
-            .toString(),
-    raw: p,
-  );
+  PosProduct _mapProduct(Map<String, dynamic> p) {
+    final itemType = (p['itemType'] ?? 'READY_ITEM').toString().toUpperCase();
+    final isMenu = itemType == 'MENU_ITEM' || itemType == 'MODIFIER';
+    final salesUnit = (p['salesUnitName'] ??
+            p['salesUnit'] ??
+            p['unitName'] ??
+            p['unit'] ??
+            p['stockUnitName'] ??
+            p['stockUnit'] ??
+            'Pcs')
+        .toString();
+    return PosProduct(
+      id: (p['id'] ?? p['_id'] ?? '').toString(),
+      name: (p['name'] ?? 'Product').toString(),
+      sku: (p['sku'] ?? '').toString(),
+      barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
+      qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
+      categoryId: (p['categoryId'] ?? p['subcategoryId'] ?? '').toString(),
+      price: double.tryParse('${p['sellingPrice'] ?? p['price'] ?? 0}') ?? 0,
+      stock: MasterSqliteDb.parseStockOf(p),
+      trackStock: isMenu
+          ? false
+          : (p['trackStock'] != false && p['trackInventory'] != false),
+      itemType: itemType,
+      salesUnit: salesUnit.isEmpty ? 'Pcs' : salesUnit,
+      showInPos: p['showInPos'] != false && itemType != 'INGREDIENT',
+      allowFractionalQty: p['allowFractionalQty'] == true ||
+          _isFractionalUnitName(salesUnit) ||
+          _isFractionalUnitName(
+            (p['stockUnitName'] ?? p['stockUnit'] ?? p['unit'] ?? '').toString(),
+          ),
+      image:
+          (p['mainImage'] ??
+                  p['image'] ??
+                  (p['images'] is List && (p['images'] as List).isNotEmpty
+                      ? (p['images'] as List).first
+                      : '') ??
+                  '')
+              .toString(),
+      raw: p,
+    );
+  }
 
   List<String>? _activeCategoryIds() {
     if (_search.isNotEmpty || _categoryId == null) return null;
@@ -280,7 +342,13 @@ class _SellScreenState extends State<SellScreen>
       if (!mounted) return;
       final mapped = prods
           .map(_mapProduct)
-          .where((p) => p.id.isNotEmpty)
+          .where((p) {
+            if (p.id.isEmpty) return false;
+            if (!_isRestaurant) return true;
+            // Mirror desktop: hide ingredients / showInPos=false from New Order grid.
+            if (p.isIngredient || !p.showInPos) return false;
+            return true;
+          })
           .toList();
       setState(() {
         if (reset) {
@@ -388,6 +456,89 @@ class _SellScreenState extends State<SellScreen>
     _liveProducts = const [];
   });
 
+  bool _isFractionalUnitName(String unit) {
+    final u = unit.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (u.isEmpty) return false;
+    if (RegExp(
+      r'^(KG|KGS|G|GS|GRAM|GRAMS|KILOGRAM|KILOGRAMS|LTR|L|LITRE|LITER|LITRES|LITERS|ML|M|MTR|METER|METRE)$',
+    ).hasMatch(u)) {
+      return true;
+    }
+    return u.contains('KILO') ||
+        u.contains('GRAM') ||
+        u.contains('LITR') ||
+        u.contains('MILLI') ||
+        u.contains('METR') ||
+        u.contains('KARHAI') ||
+        u.contains('KARAHI');
+  }
+
+  List<double> _weightQuickAmounts(String unit) {
+    final u = unit.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (u == 'G' || u.contains('GRAM')) {
+      return const [50, 100, 250, 500, 750, 1000];
+    }
+    if (u == 'ML' || u.contains('MILLI')) {
+      return const [50, 100, 250, 500, 750, 1000];
+    }
+    return const [0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 5];
+  }
+
+  ({String salesUnit, bool allowFractional, double step}) _resolveUom(
+    PosProduct p,
+  ) {
+    final salesUnit =
+        p.salesUnit.trim().isNotEmpty ? p.salesUnit.trim() : 'Pcs';
+    final allowFractional = p.allowFractionalQty ||
+        _isFractionalUnitName(salesUnit) ||
+        _isFractionalUnitName(
+          (p.raw['stockUnitName'] ?? p.raw['stockUnit'] ?? '').toString(),
+        );
+    return (
+      salesUnit: salesUnit,
+      allowFractional: allowFractional,
+      step: allowFractional ? 0.1 : 1,
+    );
+  }
+
+  ({String salesUnit, bool allowFractional, double step}) _resolveUomFromLine(
+    CartLine line,
+  ) {
+    final raw = line.productRaw ?? const <String, dynamic>{};
+    final salesUnit = line.unitName.trim().isNotEmpty
+        ? line.unitName.trim()
+        : (raw['salesUnitName'] ??
+                raw['salesUnit'] ??
+                raw['unitName'] ??
+                'Pcs')
+            .toString();
+    final allowFractional = raw['allowFractionalQty'] == true ||
+        _isFractionalUnitName(salesUnit) ||
+        _isFractionalUnitName(
+          (raw['stockUnitName'] ?? raw['stockUnit'] ?? '').toString(),
+        );
+    return (
+      salesUnit: salesUnit,
+      allowFractional: allowFractional,
+      step: allowFractional ? 0.1 : 1,
+    );
+  }
+
+  double _normalizeCartQty(double qty) {
+    if (!qty.isFinite || qty <= 0) return 0;
+    return (qty * 1000).round() / 1000;
+  }
+
+  String _formatSellQty(double qty, String unit) {
+    final text = qty % 1 == 0
+        ? qty.toStringAsFixed(0)
+        : qty.toStringAsFixed(
+            qty * 100 % 1 == 0 ? 1 : 2,
+          );
+    final u = unit.trim();
+    return u.isEmpty ? text : '$text $u';
+  }
+
   Future<void> _onProductTap(PosProduct p) async {
     debugPrint('PRODUCT TAP id=${p.id} sku=${p.sku} stock=${p.stock}');
     debugPrint('PRODUCT RAW = ${p.raw}');
@@ -395,19 +546,69 @@ class _SellScreenState extends State<SellScreen>
       _toast('Out of stock: ${p.name}');
       return;
     }
-    final qty = await _askQty(p);
-    if (qty == null || qty <= 0) return;
-    _addToCart(p, qty);
+    // Restaurant: Plate/Pcs quick-add 1; Kg/weight asks how many.
+    if (_isRestaurant) {
+      final uom = _resolveUom(p);
+      if (uom.allowFractional) {
+        final qty = await _promptProductQty(p);
+        if (qty == null || qty <= 0) return;
+        _addToCart(p, qty);
+      } else {
+        _addToCart(p, 1);
+      }
+      return;
+    }
+    final picked = await _askQtyAndPrice(p);
+    if (picked == null || picked.qty <= 0) return;
+    _addToCart(p, picked.qty, unitPrice: picked.unitPrice);
   }
 
-  void _addToCart(PosProduct p, double qty) {
-    if (p.trackStock && qty > 0) {
+  double _cartQtyForProduct(String productId) {
+    final existing = _cart.where((l) => l.productId == productId).toList();
+    if (existing.isEmpty) return 0;
+    return existing.first.qty;
+  }
+
+  void _setCartQtyForProduct(PosProduct p, double qty) {
+    final next = _normalizeCartQty(qty);
+    if (next <= 0) {
       final existing = _cart.where((l) => l.productId == p.id).toList();
-      final currentInCart = existing.isNotEmpty ? existing.first.qty : 0;
-      final newTotal = currentInCart + qty;
+      if (existing.isNotEmpty) _removeCartLine(existing.first);
+      return;
+    }
+    final existing = _cart.where((l) => l.productId == p.id).toList();
+    if (existing.isEmpty) {
+      _addToCart(p, next);
+      return;
+    }
+    if (p.trackStock && next > p.stock) {
+      _toast(
+        'Only ${_formatSellQty(p.stock, p.salesUnit)} available',
+      );
+      return;
+    }
+    setState(() => existing.first.qty = next);
+  }
+
+  void _addToCart(PosProduct p, double qty, {double? unitPrice}) {
+    final price = (unitPrice ?? p.price);
+    final addQty = _normalizeCartQty(qty);
+    if (addQty <= 0) {
+      _toast('Enter a valid quantity in ${p.salesUnit}');
+      return;
+    }
+    if (price < 0) {
+      _toast('Price cannot be negative');
+      return;
+    }
+    if (p.trackStock && addQty > 0) {
+      final existing = _cart.where((l) => l.productId == p.id).toList();
+      final currentInCart =
+          existing.isNotEmpty ? existing.first.qty : 0.0;
+      final newTotal = currentInCart + addQty;
       if (newTotal > p.stock) {
         _toast(
-          'Cannot add — only ${p.stock.toStringAsFixed(0)} unit(s) of "${p.name}" available (${currentInCart.toStringAsFixed(0)} already in cart)',
+          'Cannot add — only ${_formatSellQty(p.stock, p.salesUnit)} of "${p.name}" available (${_formatSellQty(currentInCart, p.salesUnit)} already in cart)',
         );
         return;
       }
@@ -415,7 +616,16 @@ class _SellScreenState extends State<SellScreen>
     setState(() {
       final existing = _cart.where((l) => l.productId == p.id).toList();
       if (existing.isNotEmpty) {
-        existing.first.qty += qty;
+        existing.first.qty =
+            _normalizeCartQty(existing.first.qty + addQty);
+        existing.first.unitPrice = price;
+        existing.first.unitName = p.salesUnit;
+        final ctrl = _linePriceCtrls[existing.first.id];
+        if (ctrl != null) {
+          ctrl.text = price % 1 == 0
+              ? price.toStringAsFixed(0)
+              : price.toStringAsFixed(2);
+        }
       } else {
         _cart.add(
           CartLine(
@@ -423,17 +633,22 @@ class _SellScreenState extends State<SellScreen>
             productId: p.id,
             name: p.name,
             sku: p.sku,
-            qty: qty,
-            unitPrice: p.price,
+            qty: addQty,
+            unitPrice: price,
+            unitName: p.salesUnit,
             productRaw: p.raw,
           ),
         );
       }
     });
-    if (!_isWide(context) && mounted) {
+    if (!_isWide(context) && mounted && !_isRestaurant) {
       _mobileTab.animateTo(1);
     }
-    _toast('${p.name} added');
+    if (_isRestaurant) {
+      _toast('${p.name} · ${_formatSellQty(addQty, p.salesUnit)}');
+    } else {
+      _toast('${p.name} added');
+    }
   }
 
   void _addCustomLine() {
@@ -452,6 +667,7 @@ class _SellScreenState extends State<SellScreen>
           name: name,
           qty: qty,
           unitPrice: price,
+          unitName: 'Pcs',
         ),
       );
       _customNameCtrl.clear();
@@ -462,10 +678,18 @@ class _SellScreenState extends State<SellScreen>
 
   void _clearCart() {
     setState(() {
+      _disposeAllPriceCtrls();
       _cart.clear();
       _discountCtrl.text = '0';
       _customerName = null;
       _customerCtrl.clear();
+    });
+  }
+
+  void _removeCartLine(CartLine line) {
+    setState(() {
+      _disposePriceCtrl(line.id);
+      _cart.remove(line);
     });
   }
 
@@ -514,6 +738,8 @@ class _SellScreenState extends State<SellScreen>
     _clearCart();
   }
 
+  // Kept for later restore (UI currently hidden).
+  // ignore: unused_element
   Future<void> _sendToKitchen() async {
     if (!_isRestaurant || _sendingKitchen) return;
     if (_cart.isEmpty) {
@@ -541,13 +767,17 @@ class _SellScreenState extends State<SellScreen>
           )
           .toList();
       final res = await PosApiService.instance.createRestaurantOrder(token, {
-        'tableLabel': _tableCtrl.text.trim(),
+        'tableLabel': _tableCtrl.text.trim().isEmpty
+            ? '1'
+            : _tableCtrl.text.trim(),
         'orderType': _orderType,
         'notes': _orderNotesCtrl.text.trim(),
         if (shift?['locationId'] != null) 'locationId': shift!['locationId'],
         if (shift?['id'] != null) 'shiftId': shift!['id'],
         if (shift?['terminalId'] != null) 'terminalId': shift!['terminalId'],
         'clientRequestId': 'pos-m-${DateTime.now().millisecondsSinceEpoch}',
+        // Desktop uses `lines`; keep `items` as fallback for older APIs.
+        'lines': lines,
         'items': lines,
       });
       if (!mounted) return;
@@ -573,8 +803,9 @@ class _SellScreenState extends State<SellScreen>
     final stockUnit =
         (raw['stockUnitName'] ?? raw['stockUnit'] ?? raw['unit'] ?? 'Pcs')
             .toString();
-    final salesUnit =
-        (raw['salesUnitName'] ??
+    final salesUnit = l.unitName.trim().isNotEmpty
+        ? l.unitName
+        : (raw['salesUnitName'] ??
                 raw['unitName'] ??
                 raw['salesUnit'] ??
                 stockUnit)
@@ -641,6 +872,18 @@ class _SellScreenState extends State<SellScreen>
           }
           final paidAmount = isCredit ? 0.0 : amount;
           final shift = await LocalDb.instance.getActiveShift();
+          final printFlow =
+              await PosDataService.instance.getPostSalePrintFlow();
+          String? tokenNumber;
+          if (printFlow == 'token') {
+            try {
+              tokenNumber = await PosDataService.instance.allocateTokenNumber();
+            } catch (err) {
+              debugPrint('[Sale] token allocate failed: $err');
+              _toast('Could not allocate token number');
+              return;
+            }
+          }
           debugPrint('SALE shift=$shift');
           debugPrint('SALE locationId=${shift?['locationId']}');
           debugPrint(
@@ -674,6 +917,7 @@ class _SellScreenState extends State<SellScreen>
               },
             ],
             'items': itemsSnapshot,
+            'tokenNumber': ?tokenNumber,
           });
           debugPrint('SALE result success=${res.success} message=${res.message}');
           if (!mounted) return;
@@ -710,7 +954,15 @@ class _SellScreenState extends State<SellScreen>
           _loadCatalog();
           if (!_isWide(context)) _mobileTab.animateTo(0);
           if (!mounted) return;
-          await _openSaleReceipt(receiptSale);
+          if (printFlow == 'token' &&
+              (tokenNumber ?? '').toString().trim().isNotEmpty) {
+            await _openSaleToken(
+              receiptSale,
+              (tokenNumber ?? saleMap['tokenNumber'] ?? '').toString(),
+            );
+          } else {
+            await _openSaleReceipt(receiptSale);
+          }
         },
       ),
     );
@@ -888,10 +1140,478 @@ class _SellScreenState extends State<SellScreen>
     );
   }
 
-  Future<double?> _askQty(PosProduct p) async {
-    final ctrl = TextEditingController(text: '1');
+  /// Post-sale token slip — prints queue number instead of full receipt.
+  Future<void> _openSaleToken(ReceiptSaleData sale, String tokenNumber) async {
+    final template = await ReceiptService.instance.loadTemplate();
+    final tokenCfg =
+        await PosDataService.instance.getRestaurantTokenSettings();
+    final printCustomer = tokenCfg['printCustomer'] != false;
+    final printKitchen = tokenCfg['printKitchen'] == true;
+    final header = (tokenCfg['headerCustomer'] ?? 'TOKEN').toString().trim();
+    if (!mounted) return;
+
+    String qtyStr(double v) =>
+        v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+    String money(double v) => v.toStringAsFixed(0);
+
+    Future<void> doPrint({bool kitchen = false}) async {
+      try {
+        await ReceiptService.instance.printThermalToken(
+          tokenNumber: tokenNumber,
+          sale: sale,
+          tokenSettings: tokenCfg,
+          template: template,
+          kitchenCopy: kitchen,
+        );
+      } catch (err) {
+        debugPrint('[Token] print failed: $err');
+      }
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          if (!ctx.mounted) return;
+          if (printCustomer) await doPrint();
+          if (printKitchen) await doPrint(kitchen: true);
+        });
+        return DraggableScrollableSheet(
+          initialChildSize: 0.72,
+          minChildSize: 0.45,
+          maxChildSize: 0.95,
+          builder: (_, scrollCtrl) {
+            return Container(
+              decoration: const BoxDecoration(
+                color: Color(0xFFF7F7F8),
+                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+              ),
+              child: ListView(
+                controller: scrollCtrl,
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD1D5DB),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Sale token',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: SellColors.ink,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => doPrint(),
+                        icon: const Icon(Icons.print_rounded, size: 18),
+                        label: const Text('Print'),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: SellColors.line),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          header.isEmpty ? 'TOKEN' : header,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: SellColors.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          tokenNumber,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 44,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.2,
+                            color: SellColors.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Divider(height: 1),
+                        const SizedBox(height: 8),
+                        const Row(
+                          children: [
+                            Expanded(
+                              flex: 5,
+                              child: Text(
+                                'Item',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: SellColors.muted,
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 40,
+                              child: Text(
+                                'Qty',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: SellColors.muted,
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 56,
+                              child: Text(
+                                'Price',
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: SellColors.muted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        for (final item in sale.items) ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  flex: 5,
+                                  child: Text(
+                                    item.name,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 40,
+                                  child: Text(
+                                    qtyStr(item.qty),
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(fontSize: 14),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 56,
+                                  child: Text(
+                                    money(item.total),
+                                    textAlign: TextAlign.right,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        const Divider(height: 1),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'TOTAL',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              money(sale.total),
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: SellColors.brand,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text(
+                        'New sale',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<double?> _promptProductQty(
+    PosProduct p, {
+    String mode = 'add',
+    double? initialQty,
+  }) async {
+    final uom = _resolveUom(p);
     final maxQty = p.trackStock ? p.stock : double.infinity;
+    if (p.trackStock && maxQty <= 0) {
+      _toast('Out of stock: ${p.name}');
+      return null;
+    }
+    final quick = uom.allowFractional
+        ? _weightQuickAmounts(uom.salesUnit)
+        : const [1.0, 2.0, 3.0, 5.0, 10.0];
+    final existing = _cart.where((l) => l.productId == p.id).toList();
+    final seed = mode == 'edit'
+        ? (initialQty ?? (existing.isNotEmpty ? existing.first.qty : 1))
+        : (uom.allowFractional ? null : 1.0);
+    final qtyCtrl = TextEditingController(
+      text: seed == null
+          ? ''
+          : (seed % 1 == 0
+                ? seed.toStringAsFixed(0)
+                : seed.toStringAsFixed(seed * 100 % 1 == 0 ? 1 : 2)),
+    );
     return showModalBottomSheet<double>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(ctx).viewInsets.bottom,
+          ),
+          child: Container(
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+            ),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: SellColors.line,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  mode == 'edit' ? 'Edit quantity' : 'Enter quantity',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  p.name,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: SellColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${_pkr(p.price)} / ${uom.salesUnit}'
+                  '${p.trackStock ? ' · Available ${_formatSellQty(maxQty, uom.salesUnit)}' : ''}',
+                  style: const TextStyle(color: SellColors.muted, fontSize: 12.5),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Quantity (${uom.salesUnit})',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: qtyCtrl,
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                  ],
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: SellColors.bg,
+                    suffixText: uom.salesUnit,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    hintText: uom.allowFractional
+                        ? 'e.g. 0.5, 1.5, 2'
+                        : 'Enter quantity',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: quick
+                      .where((n) => !p.trackStock || n <= maxQty)
+                      .map(
+                        (n) => ActionChip(
+                          label: Text(_formatSellQty(n, uom.salesUnit)),
+                          onPressed: () {
+                            qtyCtrl.text = n % 1 == 0
+                                ? n.toStringAsFixed(0)
+                                : n.toStringAsFixed(
+                                    n * 100 % 1 == 0 ? 1 : 2,
+                                  );
+                          },
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    onPressed: () {
+                      final q = _normalizeCartQty(
+                        double.tryParse(qtyCtrl.text.trim()) ?? 0,
+                      );
+                      if (q <= 0) {
+                        _toast('Enter a valid quantity in ${uom.salesUnit}');
+                        return;
+                      }
+                      if (p.trackStock && q > maxQty) {
+                        _toast(
+                          'Only ${_formatSellQty(maxQty, uom.salesUnit)} available',
+                        );
+                        return;
+                      }
+                      Navigator.pop(ctx, q);
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: SellColors.brand,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    child: Text(
+                      mode == 'edit' ? 'Update quantity' : 'Add to cart',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _editCartLineQty(CartLine line) async {
+    final raw = line.productRaw ?? const <String, dynamic>{};
+    final product = PosProduct(
+      id: line.productId,
+      name: line.name,
+      sku: line.sku ?? '',
+      categoryId: (raw['categoryId'] ?? '').toString(),
+      price: line.unitPrice,
+      stock: MasterSqliteDb.parseStockOf(raw),
+      trackStock: raw['trackInventory'] != false &&
+          raw['trackStock'] != false &&
+          (raw['itemType'] ?? '').toString().toUpperCase() != 'MENU_ITEM',
+      itemType: (raw['itemType'] ?? 'READY_ITEM').toString(),
+      salesUnit: line.unitName,
+      allowFractionalQty: raw['allowFractionalQty'] == true,
+      raw: raw,
+    );
+    final qty = await _promptProductQty(
+      product,
+      mode: 'edit',
+      initialQty: line.qty,
+    );
+    if (qty == null) return;
+    if (qty <= 0) {
+      _removeCartLine(line);
+      return;
+    }
+    if (product.trackStock && qty > product.stock) {
+      _toast(
+        'Only ${_formatSellQty(product.stock, product.salesUnit)} available',
+      );
+      return;
+    }
+    setState(() => line.qty = qty);
+  }
+
+  Future<({double qty, double unitPrice})?> _askQtyAndPrice(PosProduct p) async {
+    final uom = _resolveUom(p);
+    final qtyCtrl = TextEditingController(
+      text: uom.allowFractional ? '' : '1',
+    );
+    final priceCtrl = TextEditingController(
+      text: p.price % 1 == 0
+          ? p.price.toStringAsFixed(0)
+          : p.price.toStringAsFixed(2),
+    );
+    final maxQty = p.trackStock ? p.stock : double.infinity;
+    final quick = uom.allowFractional
+        ? _weightQuickAmounts(uom.salesUnit)
+        : const [1.0, 2.0, 3.0, 5.0, 10.0];
+    return showModalBottomSheet<({double qty, double unitPrice})>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -930,18 +1650,43 @@ class _SellScreenState extends State<SellScreen>
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${p.sku} · ${_pkr(p.price)}'
-                  '${p.trackStock ? ' · Stock ${p.stock.toStringAsFixed(0)}' : ''}',
+                  '${p.sku} · Catalog ${_pkr(p.price)} / ${uom.salesUnit}'
+                  '${p.trackStock ? ' · Stock ${_formatSellQty(p.stock, uom.salesUnit)}' : ''}',
                   style: const TextStyle(color: SellColors.muted, fontSize: 13),
                 ),
                 const SizedBox(height: 16),
                 const Text(
-                  'Quantity',
+                  'Sell price (PKR)',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
                 TextField(
-                  controller: ctrl,
+                  controller: priceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                  ],
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: SellColors.bg,
+                    prefixText: 'PKR ',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    hintText: 'Enter any sell price',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'Quantity (${uom.salesUnit})',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: qtyCtrl,
                   autofocus: true,
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
@@ -952,24 +1697,34 @@ class _SellScreenState extends State<SellScreen>
                   decoration: InputDecoration(
                     filled: true,
                     fillColor: SellColors.bg,
+                    suffixText: uom.salesUnit,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide.none,
                     ),
-                    hintText: p.trackStock
-                        ? 'Max ${p.stock.toStringAsFixed(0)} available'
-                        : null,
+                    hintText: uom.allowFractional
+                        ? 'e.g. 0.5, 1.5, 2'
+                        : (p.trackStock
+                            ? 'Max ${p.stock.toStringAsFixed(0)} available'
+                            : null),
                   ),
                 ),
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
-                  children: [1, 2, 3, 5, 10]
+                  runSpacing: 8,
+                  children: quick
                       .where((n) => !p.trackStock || n <= maxQty)
                       .map(
                         (n) => ActionChip(
-                          label: Text('$n'),
-                          onPressed: () => ctrl.text = '$n',
+                          label: Text(_formatSellQty(n, uom.salesUnit)),
+                          onPressed: () {
+                            qtyCtrl.text = n % 1 == 0
+                                ? n.toStringAsFixed(0)
+                                : n.toStringAsFixed(
+                                    n * 100 % 1 == 0 ? 1 : 2,
+                                  );
+                          },
                         ),
                       )
                       .toList(),
@@ -988,18 +1743,26 @@ class _SellScreenState extends State<SellScreen>
                   height: 52,
                   child: ElevatedButton(
                     onPressed: () {
-                      final q = double.tryParse(ctrl.text.trim()) ?? 0;
+                      final q = _normalizeCartQty(
+                        double.tryParse(qtyCtrl.text.trim()) ?? 0,
+                      );
+                      final price =
+                          double.tryParse(priceCtrl.text.trim()) ?? p.price;
                       if (q <= 0) {
-                        _toast('Enter a valid quantity');
+                        _toast('Enter a valid quantity in ${uom.salesUnit}');
+                        return;
+                      }
+                      if (price < 0) {
+                        _toast('Price cannot be negative');
                         return;
                       }
                       if (p.trackStock && q > maxQty) {
                         _toast(
-                          'Only ${maxQty.toStringAsFixed(0)} unit(s) of "${p.name}" available',
+                          'Only ${_formatSellQty(maxQty, uom.salesUnit)} of "${p.name}" available',
                         );
                         return;
                       }
-                      Navigator.pop(ctx, q);
+                      Navigator.pop(ctx, (qty: q, unitPrice: price));
                     },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: SellColors.brand,
@@ -1223,60 +1986,7 @@ class _SellScreenState extends State<SellScreen>
                       ),
                     ),
                   ),
-                  if (_isRestaurant) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const RestaurantModuleScreen(
-                              initialSection: 'ready',
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.room_service_rounded, size: 17),
-                      label: const Text('Ready'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFFC2410C),
-                        side: const BorderSide(color: Color(0xFFFDBA74)),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 10,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                    ),
-                    if (AuthController.instance.isManagerUser()) ...[
-                      const SizedBox(width: 6),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const RestaurantModuleScreen(
-                                initialSection: 'kds',
-                              ),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.soup_kitchen_rounded, size: 17),
-                        label: const Text('KDS'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: SellColors.brand,
-                          side: const BorderSide(color: SellColors.line),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 10,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ] else ...[
+                  if (!_isRestaurant) ...[
                     const SizedBox(width: 8),
                     SizedBox(
                       width: 140,
@@ -1533,11 +2243,11 @@ class _SellScreenState extends State<SellScreen>
     return GridView.builder(
       controller: _productScrollCtrl,
       padding: const EdgeInsets.all(14),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 168,
         mainAxisSpacing: 12,
         crossAxisSpacing: 12,
-        childAspectRatio: 0.72,
+        childAspectRatio: _isRestaurant ? 0.58 : 0.72,
       ),
       itemCount: products.length + extra,
       itemBuilder: (_, i) {
@@ -1568,14 +2278,20 @@ class _SellScreenState extends State<SellScreen>
         final p = products[i - extra];
         final low = p.trackStock && p.stock <= 10;
         final out = p.trackStock && p.stock <= 0;
+        final inCartQty = _cartQtyForProduct(p.id);
         return InkWell(
-          onTap: () => _onProductTap(p),
+          onTap: out ? null : () => _onProductTap(p),
           borderRadius: BorderRadius.circular(18),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: SellColors.line),
+              border: Border.all(
+                color: inCartQty > 0
+                    ? SellColors.brand
+                    : SellColors.line,
+                width: inCartQty > 0 ? 1.4 : 1,
+              ),
             ),
             padding: const EdgeInsets.all(9),
             child: Column(
@@ -1619,24 +2335,52 @@ class _SellScreenState extends State<SellScreen>
                     color: SellColors.ink,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  p.sku,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11, color: SellColors.muted),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  _pkr(p.price),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: SellColors.brand,
+                if (!_isRestaurant) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    p.sku,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        const TextStyle(fontSize: 11, color: SellColors.muted),
                   ),
+                ],
+                const SizedBox(height: 3),
+                Text.rich(
+                  TextSpan(
+                    text: _pkr(p.price),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: SellColors.brand,
+                    ),
+                    children: _isRestaurant
+                        ? [
+                            TextSpan(
+                              text: ' / ${p.salesUnit}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: SellColors.muted,
+                              ),
+                            ),
+                          ]
+                        : const [],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
+                if (_isRestaurant && p.isMenuItem)
+                  const Text(
+                    'Made to order',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF15803D),
+                    ),
+                  ),
                 if (p.trackStock)
                   Text(
                     out
@@ -1654,6 +2398,71 @@ class _SellScreenState extends State<SellScreen>
                           : SellColors.green,
                     ),
                   ),
+                if (_isRestaurant) ...[
+                  const SizedBox(height: 6),
+                  if (inCartQty > 0)
+                    Builder(
+                      builder: (_) {
+                        final step = _resolveUom(p).step;
+                        return Row(
+                          children: [
+                            _qtyBtn(Icons.remove, () {
+                              _setCartQtyForProduct(p, inCartQty - step);
+                            }),
+                            Expanded(
+                              child: InkWell(
+                                onTap: () async {
+                                  final qty = await _promptProductQty(
+                                    p,
+                                    mode: 'edit',
+                                    initialQty: inCartQty,
+                                  );
+                                  if (qty == null) return;
+                                  _setCartQtyForProduct(p, qty);
+                                },
+                                child: Text(
+                                  inCartQty % 1 == 0
+                                      ? inCartQty.toStringAsFixed(0)
+                                      : inCartQty.toStringAsFixed(1),
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            _qtyBtn(Icons.add, () {
+                              _setCartQtyForProduct(p, inCartQty + step);
+                            }),
+                          ],
+                        );
+                      },
+                    )
+                  else
+                    SizedBox(
+                      width: double.infinity,
+                      height: 30,
+                      child: OutlinedButton(
+                        onPressed: out ? null : () => _onProductTap(p),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: SellColors.brand,
+                          side: const BorderSide(color: SellColors.brand),
+                          padding: EdgeInsets.zero,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: const Text(
+                          'Add to Dish',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ],
             ),
           ),
@@ -1669,7 +2478,7 @@ class _SellScreenState extends State<SellScreen>
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
             child: Row(
               children: [
                 Expanded(
@@ -1698,231 +2507,195 @@ class _SellScreenState extends State<SellScreen>
           ),
           const Divider(height: 1, color: SellColors.line),
 
-          if (_isRestaurant)
-            Container(
-              color: const Color(0xFFFFF7ED),
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 90,
-                        child: TextField(
-                          controller: _tableCtrl,
-                          decoration: _fieldDeco(hint: 'Table #'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Container(
-                          height: 42,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: SellColors.line),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              value: _orderType,
-                              isExpanded: true,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: SellColors.ink,
-                                fontWeight: FontWeight.w600,
-                              ),
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'dine_in',
-                                  child: Text('Dine in'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'takeaway',
-                                  child: Text('Takeaway'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'delivery',
-                                  child: Text('Delivery'),
-                                ),
-                              ],
-                              onChanged: (v) {
-                                if (v != null) setState(() => _orderType = v);
-                              },
+          // Scrollable middle: restaurant panel + customer + cart lines.
+          Expanded(
+            child: CustomScrollView(
+              slivers: [
+                // Restaurant table / dine-in / kitchen notes panel — hidden for now.
+                // Customer
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _customerCtrl,
+                            onSubmitted: (v) {
+                              if (v.trim().isEmpty) return;
+                              setState(() => _customerName = v.trim());
+                            },
+                            decoration: _fieldDeco(
+                              hint: _customerName ??
+                                  'Search customer (name, phone)...',
+                              icon: Icons.person_outline_rounded,
                             ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _orderNotesCtrl,
-                    decoration: _fieldDeco(
-                      hint: 'Kitchen notes (e.g. extra spicy, no onion)…',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-          // Customer
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _customerCtrl,
-                    onSubmitted: (v) {
-                      if (v.trim().isEmpty) return;
-                      setState(() => _customerName = v.trim());
-                    },
-                    decoration: _fieldDeco(
-                      hint: _customerName ?? 'Search customer (name, phone)...',
-                      icon: Icons.person_outline_rounded,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  height: 42,
-                  child: OutlinedButton(
-                    onPressed: () {
-                      final n = _customerCtrl.text.trim();
-                      if (n.isEmpty) {
-                        _toast('Enter customer name');
-                        return;
-                      }
-                      setState(() => _customerName = n);
-                      _toast('Customer: $n');
-                    },
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: SellColors.brand,
-                      side: const BorderSide(color: SellColors.brand),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: const Text(
-                      '+ Add',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (_customerName != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEFF6FF),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFBFDBFE)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.person, size: 18, color: SellColors.brand),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _customerName!,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    InkWell(
-                      onTap: () => setState(() {
-                        _customerName = null;
-                        _customerCtrl.clear();
-                      }),
-                      child: const Icon(Icons.close, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-          // Custom line
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: TextField(
-                    controller: _customNameCtrl,
-                    decoration: _fieldDeco(hint: 'Item name...'),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  flex: 2,
-                  child: TextField(
-                    controller: _customPriceCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: _fieldDeco(hint: 'Price'),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(
-                  width: 52,
-                  child: TextField(
-                    controller: _customQtyCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: _fieldDeco(hint: 'Qty'),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(
-                  height: 42,
-                  child: ElevatedButton(
-                    onPressed: _addCustomLine,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: SellColors.brand,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: const Text('Add'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          Expanded(
-            child: _cart.isEmpty
-                ? const Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.shopping_cart_outlined,
-                          size: 48,
-                          color: SellColors.line,
-                        ),
-                        SizedBox(height: 10),
-                        Text(
-                          'Cart is empty',
-                          style: TextStyle(color: SellColors.muted),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 42,
+                          child: OutlinedButton(
+                            onPressed: () {
+                              final n = _customerCtrl.text.trim();
+                              if (n.isEmpty) {
+                                _toast('Enter customer name');
+                                return;
+                              }
+                              setState(() => _customerName = n);
+                              _toast('Customer: $n');
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: SellColors.brand,
+                              side: const BorderSide(color: SellColors.brand),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            child: const Text(
+                              '+ Add',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                    itemCount: _cart.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
-                    itemBuilder: (_, i) => _cartLineTile(_cart[i]),
                   ),
+                ),
+                if (_customerName != null)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFBFDBFE)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.person,
+                              size: 18,
+                              color: SellColors.brand,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _customerName!,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () => setState(() {
+                                _customerName = null;
+                                _customerCtrl.clear();
+                              }),
+                              child: const Icon(Icons.close, size: 18),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // Custom line
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _customNameCtrl,
+                            decoration: _fieldDeco(hint: 'Item name...'),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: _customPriceCtrl,
+                            keyboardType:
+                                const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: _fieldDeco(hint: 'Price'),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 52,
+                          child: TextField(
+                            controller: _customQtyCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: _fieldDeco(hint: 'Qty'),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          height: 42,
+                          child: ElevatedButton(
+                            onPressed: _addCustomLine,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: SellColors.brand,
+                              foregroundColor: Colors.white,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            child: const Text('Add'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                if (_cart.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.shopping_cart_outlined,
+                            size: 48,
+                            color: SellColors.line,
+                          ),
+                          SizedBox(height: 10),
+                          Text(
+                            'Cart is empty',
+                            style: TextStyle(color: SellColors.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) {
+                          if (i.isOdd) return const SizedBox(height: 8);
+                          final index = i ~/ 2;
+                          return _cartLineTile(_cart[index]);
+                        },
+                        childCount: _cart.isEmpty ? 0 : _cart.length * 2 - 1,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
 
           _cartFooter(),
@@ -1954,7 +2727,7 @@ class _SellScreenState extends State<SellScreen>
                 ),
               ),
               InkWell(
-                onTap: () => setState(() => _cart.remove(line)),
+                onTap: () => _removeCartLine(line),
                 child: const Icon(
                   Icons.close_rounded,
                   size: 18,
@@ -1963,46 +2736,135 @@ class _SellScreenState extends State<SellScreen>
               ),
             ],
           ),
-          if (line.sku != null)
+          if (line.sku != null && !_isRestaurant)
             Text(
               line.sku!,
               style: const TextStyle(fontSize: 11, color: SellColors.muted),
             ),
+          if (_isRestaurant)
+            Text(
+              '${line.qty % 1 == 0 ? line.qty.toStringAsFixed(0) : line.qty.toStringAsFixed(1)} ${line.unitName} × ${_pkr(line.unitPrice)}',
+              style: const TextStyle(fontSize: 11.5, color: SellColors.muted),
+            ),
+          const SizedBox(height: 8),
+          Builder(
+            builder: (_) {
+              final uom = _resolveUomFromLine(line);
+              final step = uom.step;
+              return Row(
+                children: [
+                  _qtyBtn(Icons.remove, () {
+                    final next = _normalizeCartQty(line.qty - step);
+                    if (next <= 0) {
+                      _removeCartLine(line);
+                    } else {
+                      setState(() => line.qty = next);
+                    }
+                  }),
+                  InkWell(
+                    onTap: () => _editCartLineQty(line),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        line.qty % 1 == 0
+                            ? line.qty.toStringAsFixed(0)
+                            : line.qty.toStringAsFixed(2),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          decoration: TextDecoration.underline,
+                          decorationColor: SellColors.muted,
+                        ),
+                      ),
+                    ),
+                  ),
+                  _qtyBtn(
+                    Icons.add,
+                    () => setState(
+                      () => line.qty = _normalizeCartQty(line.qty + step),
+                    ),
+                  ),
+                  if (_isRestaurant) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      line.unitName,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: SellColors.muted,
+                      ),
+                    ),
+                  ],
+                  const Spacer(),
+                  Text(
+                    _pkr(line.lineTotal),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: SellColors.brand,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
           const SizedBox(height: 8),
           Row(
             children: [
-              _qtyBtn(Icons.remove, () {
-                setState(() {
-                  if (line.qty <= 1) {
-                    _cart.remove(line);
-                  } else {
-                    line.qty -= 1;
-                  }
-                });
-              }),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Text(
-                  line.qty % 1 == 0
-                      ? line.qty.toStringAsFixed(0)
-                      : line.qty.toStringAsFixed(2),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 15,
+              const Text(
+                'Price',
+                style: TextStyle(fontSize: 12, color: SellColors.muted),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 88,
+                height: 32,
+                child: TextField(
+                  controller: _priceCtrlFor(line),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
                   ),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                  ],
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: Colors.white,
+                    contentPadding: EdgeInsets.zero,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: SellColors.line),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: SellColors.line),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(color: SellColors.brand),
+                    ),
+                  ),
+                  onChanged: (v) {
+                    final parsed = double.tryParse(v.trim());
+                    if (parsed == null || parsed < 0) return;
+                    setState(() => line.unitPrice = parsed);
+                  },
+                  onSubmitted: (v) {
+                    final parsed = double.tryParse(v.trim()) ?? line.unitPrice;
+                    setState(() => line.unitPrice = parsed < 0 ? 0 : parsed);
+                  },
                 ),
               ),
-              _qtyBtn(Icons.add, () => setState(() => line.qty += 1)),
-              const Spacer(),
-              Text(
-                '${line.qty.toStringAsFixed(line.qty % 1 == 0 ? 0 : 2)} × ${_pkr(line.unitPrice)}',
-                style: const TextStyle(fontSize: 12, color: SellColors.muted),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
+              const SizedBox(width: 12),
               const Text(
                 'Disc %',
                 style: TextStyle(fontSize: 12, color: SellColors.muted),
@@ -2042,15 +2904,6 @@ class _SellScreenState extends State<SellScreen>
                   },
                 ),
               ),
-              const Spacer(),
-              Text(
-                _pkr(line.lineTotal),
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  color: SellColors.brand,
-                  fontSize: 14,
-                ),
-              ),
             ],
           ),
         ],
@@ -2078,13 +2931,14 @@ class _SellScreenState extends State<SellScreen>
   Widget _cartFooter() {
     final disabled = _cart.isEmpty;
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(top: BorderSide(color: SellColors.line)),
       ),
       child: SafeArea(
         top: false,
+        minimum: EdgeInsets.zero,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2148,31 +3002,7 @@ class _SellScreenState extends State<SellScreen>
             const Divider(height: 16),
             _totalRow('Total', _pkr(_grandTotal), bold: true),
             const SizedBox(height: 12),
-            if (_isRestaurant) ...[
-              SizedBox(
-                width: double.infinity,
-                height: 46,
-                child: ElevatedButton.icon(
-                  onPressed: disabled || _sendingKitchen
-                      ? null
-                      : _sendToKitchen,
-                  icon: const Icon(Icons.soup_kitchen_rounded, size: 18),
-                  label: Text(
-                    _sendingKitchen ? 'Sending to kitchen…' : 'Send to Kitchen',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFC2410C),
-                    disabledBackgroundColor: SellColors.line,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
+            // Send to Kitchen — hidden for now.
             SizedBox(
               width: double.infinity,
               height: 48,
@@ -2186,7 +3016,11 @@ class _SellScreenState extends State<SellScreen>
                   shape: const StadiumBorder(),
                 ),
                 child: Text(
-                  disabled ? 'Checkout' : 'Checkout — ${_pkr(_grandTotal)}',
+                  disabled
+                      ? (_isRestaurant ? 'Take payment' : 'Checkout')
+                      : (_isRestaurant
+                          ? 'Take payment — ${_pkr(_grandTotal)}'
+                          : 'Checkout — ${_pkr(_grandTotal)}'),
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),

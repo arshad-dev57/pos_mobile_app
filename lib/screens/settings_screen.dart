@@ -1,5 +1,4 @@
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
-import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
@@ -48,7 +47,7 @@ const _sections = [
   _SettingsSectionMeta(
     'sync',
     'Cloud sync',
-    'Push / Get offline data',
+    'Push / Get · Wipe sales',
     Icons.cloud_sync_rounded,
   ),
   _SettingsSectionMeta(
@@ -72,17 +71,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _section = 'printing';
 
   // Printing & slips
-  bool _autoPrintThermal = true;
-  bool _askCashReceived = true;
-  String _receiptSyncStatus = 'Synced from web admin';
+  /// After checkout: `receipt` opens full bill, `token` prints queue slip.
+  String _postSalePrintFlow = 'receipt';
 
-  // Restaurant token flow
-  bool _tokenEnabled = false;
+  // Token flow
   bool _tokenPrintCustomer = true;
   bool _tokenPrintKitchen = true;
-  final _tokenPrefixCtrl = TextEditingController(text: 'T');
+  final _tokenPrefixCtrl = TextEditingController(text: '');
   final _tokenNextCtrl = TextEditingController(text: '1');
-  final _tokenPadCtrl = TextEditingController(text: '3');
+  final _tokenPadCtrl = TextEditingController(text: '4');
   String _tokenResetMode = 'daily';
   final _tokenResetHourCtrl = TextEditingController(text: '0');
   String _tokenPaperWidth = '80';
@@ -112,16 +109,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadSettings() async {
     final receipt = await PosDataService.instance.getReceiptSettings();
     final pos = await PosDataService.instance.getPosSettings();
-    final isRestaurant = AuthController.instance.isRestaurantPos;
-    final tokenCfg = isRestaurant
-        ? await PosDataService.instance.getRestaurantTokenSettings()
-        : <String, dynamic>{};
+    final tokenCfg =
+        await PosDataService.instance.getRestaurantTokenSettings();
     final pending = await PosDataService.instance.getPendingSyncCount();
     final online = await PosDataService.instance.checkOnline();
+    final printFlow = await PosDataService.instance.getPostSalePrintFlow();
     if (!mounted) return;
     setState(() {
       _connectionStatus = online ? 'Online' : 'Offline';
       _pendingSync = pending;
+      _postSalePrintFlow = printFlow;
 
       if (receipt != null) {
         if (receipt['footerText'] != null) {
@@ -129,16 +126,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         } else if (receipt['receiptFooter'] != null) {
           _tokenFooterCtrl.text = receipt['receiptFooter'].toString();
         }
-        _receiptSyncStatus = 'Synced from server';
       }
 
       if (pos.isNotEmpty) {
-        if (pos['autoPrintThermal'] != null) {
-          _autoPrintThermal = pos['autoPrintThermal'] == true;
-        }
-        if (pos['askCashReceived'] != null) {
-          _askCashReceived = pos['askCashReceived'] != false;
-        }
         if (pos['invoicePrefix'] != null) {
           _invPrefixCtrl.text = pos['invoicePrefix'].toString();
         }
@@ -166,9 +156,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
 
       if (tokenCfg.isNotEmpty) {
-        _tokenEnabled = tokenCfg['enabled'] == true;
         _tokenPrintCustomer = tokenCfg['printCustomer'] != false;
-        _tokenPrintKitchen = tokenCfg['printKitchen'] != false;
+        _tokenPrintKitchen = tokenCfg['printKitchen'] == true;
         if (tokenCfg['prefix'] != null) {
           _tokenPrefixCtrl.text = tokenCfg['prefix'].toString();
         }
@@ -177,6 +166,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
         if (tokenCfg['padLength'] != null) {
           _tokenPadCtrl.text = tokenCfg['padLength'].toString();
+        } else {
+          _tokenPadCtrl.text = '4';
         }
         if (tokenCfg['resetMode'] != null) {
           _tokenResetMode = tokenCfg['resetMode'].toString();
@@ -219,10 +210,100 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     });
   }
+
+  Future<void> _savePostSalePrintFlow(String flow) async {
+    final next = flow == 'token' ? 'token' : 'receipt';
+    setState(() => _postSalePrintFlow = next);
+    await PosDataService.instance.savePosSettings({
+      'postSalePrintFlow': next,
+    });
+    final existing =
+        await PosDataService.instance.getRestaurantTokenSettings();
+    await PosDataService.instance.saveRestaurantTokenSettings({
+      ...existing,
+      'enabled': next == 'token',
+    });
+    _toast(next == 'token'
+        ? 'New sale will print token'
+        : 'New sale will open receipt');
+  }
+
+  Map<String, dynamic> _tokenSettingsPayload() => {
+        'enabled': _postSalePrintFlow == 'token',
+        'printCustomer': _tokenPrintCustomer,
+        'printKitchen': _tokenPrintKitchen,
+        'prefix': _tokenPrefixCtrl.text.trim(),
+        'nextNumber': int.tryParse(_tokenNextCtrl.text.trim()) ?? 1,
+        'padLength': int.tryParse(_tokenPadCtrl.text.trim()) ?? 4,
+        'resetMode': _tokenResetMode,
+        'resetHour': int.tryParse(_tokenResetHourCtrl.text.trim()) ?? 0,
+        'paperWidthMm': int.tryParse(_tokenPaperWidth) ?? 80,
+        'headerCustomer': _tokenHeaderCustCtrl.text.trim(),
+        'headerKitchen': _tokenHeaderKitchenCtrl.text.trim(),
+        'copyLabel': _tokenCopyLabelCtrl.text.trim(),
+        'customerMessage': _tokenMsgCtrl.text.trim(),
+        'customerHint': _tokenHintCtrl.text.trim(),
+        'footerText': _tokenFooterCtrl.text.trim(),
+        'poweredBy': _tokenPoweredCtrl.text.trim(),
+        'showLogo': _tokenShowLogo,
+        'showAddress': _tokenShowAddress,
+        'showPhone': _tokenShowPhone,
+        'showDateTime': _tokenShowDatetime,
+        'showTable': _tokenShowTable,
+        'showTicket': _tokenShowTicket,
+        'showItemsOnCustomer': _tokenShowItemsCust,
+        'showCashier': _tokenShowCashier,
+      };
+
+  Future<void> _resetTokenCounter() async {
+    setState(() {
+      _tokenNextCtrl.text = '1';
+      _tokenPadCtrl.text = '4';
+    });
+    final existing =
+        await PosDataService.instance.getRestaurantTokenSettings();
+    await PosDataService.instance.saveRestaurantTokenSettings({
+      ...existing,
+      'nextNumber': 1,
+      'padLength': 4,
+      'lastResetAt': DateTime.now().toIso8601String(),
+    });
+    _toast('Token counter reset — next is $_nextTokenPreview');
+  }
+
+  Future<void> _wipeDailySales({required bool todayOnly}) async {
+    final title = todayOnly ? 'Wipe today’s sales?' : 'Wipe all sales?';
+    final body = todayOnly
+        ? 'This clears today’s sales from Sales / Dashboard on this device so totals go back to 0. Push to Cloud first if you still need them on the server.'
+        : 'This deletes ALL local sales on this device. Sales page and dashboard will start from zero. Push to Cloud first if needed.';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: SetColors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Wipe all'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final result =
+        await PosDataService.instance.wipeLocalSales(todayOnly: todayOnly);
+    final h = result['history'] ?? 0;
+    final q = result['queue'] ?? 0;
+    _toast('All sales wiped — start from 0 (removed $h + queue $q)');
+  }
   bool _tokenShowTicket = true;
   bool _tokenShowItemsCust = false;
   bool _tokenShowCashier = false;
-  bool _showTokenPreview = false;
 
   // Invoice serial
   final _invPrefixCtrl = TextEditingController(text: 'INV');
@@ -278,11 +359,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   String get _nextTokenPreview {
-    final prefix = _tokenPrefixCtrl.text.trim().isEmpty
-        ? 'T'
-        : _tokenPrefixCtrl.text.trim();
+    final prefix = _tokenPrefixCtrl.text.trim();
     final numVal = int.tryParse(_tokenNextCtrl.text.trim()) ?? 1;
-    final pad = (int.tryParse(_tokenPadCtrl.text.trim()) ?? 3).clamp(1, 8);
+    final pad = (int.tryParse(_tokenPadCtrl.text.trim()) ?? 4).clamp(1, 8);
     return '$prefix${numVal.toString().padLeft(pad, '0')}';
   }
 
@@ -519,133 +598,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
   //  1. PRINTING & SLIPS
   // ══════════════════════════════════════════════════════════════════
   Widget _printingSection() {
+    final tokenFlow = _postSalePrintFlow == 'token';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _sectionHead(
           'Printing & slips',
-          'Customer receipt = full bill. Token = queue number slip (restaurant only).',
+          'Choose Receipt or Token after checkout. Token uses the number below.',
         ),
-        // Card 1: Customer receipt print
         _settingsCard(
-          title: '1. Customer receipt print',
+          title: 'After-sale print',
           tag: 'This device',
-          tagColor: SetColors.green,
-          tagBg: SetColors.greenBg,
-          subtitle: 'Full bill / invoice printed after checkout.',
-          children: [
-            _switchTile(
-              'Auto-print receipt on sale',
-              'Full customer receipt prints automatically after checkout.',
-              _autoPrintThermal,
-              (v) => setState(() => _autoPrintThermal = v),
-            ),
-            const SizedBox(height: 12),
-            _btn('Save receipt print', SetColors.brand, () async {
-              await PosDataService.instance.savePosSettings({
-                'autoPrintThermal': _autoPrintThermal,
-              });
-              _toast('Receipt print setting saved');
-            }),
-          ],
-        ),
-        // Card 2: Receipt template
-        _settingsCard(
-          title: '2. Receipt template',
-          tag: 'From web admin',
-          tagColor: SetColors.blue,
-          tagBg: SetColors.blueBg,
-          subtitle:
-              'Logo, store name, header/footer come from POS Admin → Receipt. Sync here; local options save separately.',
-          children: [
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                _btn('↻ Sync receipt from web', SetColors.brand, () async {
-                  final receipt =
-                      await PosDataService.instance.getReceiptSettings(
-                    forceRefresh: true,
-                  );
-                  if (!mounted) return;
-                  setState(() {
-                    _receiptSyncStatus = receipt != null
-                        ? 'Synced just now from web admin'
-                        : 'Offline — using local receipt cache';
-                  });
-                  _toast(receipt != null
-                      ? 'Receipt template synced'
-                      : 'Could not reach server — using local cache');
-                }),
-                Text(_receiptSyncStatus,
-                    style: const TextStyle(
-                        fontSize: 12, color: SetColors.muted)),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _switchTile(
-              'Ask cashier for cash received',
-              'Local only — cashier enters cash amount and change is calculated.',
-              _askCashReceived,
-              (v) => setState(() => _askCashReceived = v),
-            ),
-            const SizedBox(height: 12),
-            _btn('Save local option', SetColors.brand, () async {
-              await PosDataService.instance.savePosSettings({
-                'askCashReceived': _askCashReceived,
-              });
-              _toast('Local receipt option saved');
-            }),
-          ],
-        ),
-        // Card 3: Restaurant token flow (restaurant mode only)
-        if (AuthController.instance.isRestaurantPos)
-          _settingsCard(
-          title: '3. Restaurant token flow',
-          tag: 'Restaurant',
           tagColor: SetColors.orange,
           tagBg: SetColors.orangeBg,
-          badgeText: _tokenEnabled ? 'ON' : 'OFF',
-          badgeOn: _tokenEnabled,
-          subtitle:
-              'Queue number slips (separate from receipt). Enable → print options → Save token settings.',
+          badgeText: tokenFlow ? 'TOKEN' : 'RECEIPT',
+          badgeOn: true,
+          subtitle: 'Receipt = full bill. Token = short slip with items.',
           children: [
-            _switchTile(
-              'Enable token flow',
-              'OFF = receipt only.',
-              _tokenEnabled,
-              (v) => setState(() => _tokenEnabled = v),
+            Row(
+              children: [
+                Expanded(
+                  child: _flowChoiceChip(
+                    label: 'Receipt',
+                    selected: !tokenFlow,
+                    onTap: () => _savePostSalePrintFlow('receipt'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _flowChoiceChip(
+                    label: 'Token',
+                    selected: tokenFlow,
+                    onTap: () => _savePostSalePrintFlow('token'),
+                  ),
+                ),
+              ],
             ),
-            if (_tokenEnabled) ...[
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  SizedBox(
-                    width: _wide ? 280 : double.infinity,
-                    child: _switchTile(
-                      'Print customer token',
-                      '',
-                      _tokenPrintCustomer,
-                      (v) => setState(() => _tokenPrintCustomer = v),
-                    ),
-                  ),
-                  SizedBox(
-                    width: _wide ? 280 : double.infinity,
-                    child: _switchTile(
-                      'Print kitchen token / KOT',
-                      '',
-                      _tokenPrintKitchen,
-                      (v) => setState(() => _tokenPrintKitchen = v),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
+          ],
+        ),
+        if (tokenFlow)
+          _settingsCard(
+            title: 'Token number',
+            tag: 'Active',
+            tagColor: SetColors.orange,
+            tagBg: SetColors.orangeBg,
+            badgeText: 'ON',
+            badgeOn: true,
+            subtitle: 'Next token after reset starts at 0001.',
+            children: [
               _grid([
-                _input('Token prefix', _tokenPrefixCtrl,
+                _input('Token prefix (optional)', _tokenPrefixCtrl,
                     onChanged: (_) => setState(() {})),
                 _input('Next token #', _tokenNextCtrl,
                     keyboard: TextInputType.number,
@@ -653,185 +655,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _input('Digits', _tokenPadCtrl,
                     keyboard: TextInputType.number,
                     onChanged: (_) => setState(() {})),
-                _dropdownField(
-                  'Reset tokens',
-                  _tokenResetMode,
-                  const {
-                    'daily': 'Every day (24h)',
-                    'never': 'Never (keep running)',
-                    'shift': 'On new day after reset hour',
-                  },
-                  (v) => setState(() => _tokenResetMode = v ?? 'daily'),
-                ),
-                _input('Daily reset hour', _tokenResetHourCtrl,
-                    keyboard: TextInputType.number),
                 _previewBox('Next token will be', _nextTokenPreview),
               ]),
-              const SizedBox(height: 14),
-              const Text(
-                'Token design / theme',
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: SetColors.ink),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Same printer as sales receipt. Logo/address come from receipt template.',
-                style: TextStyle(fontSize: 12, color: SetColors.muted),
-              ),
-              const SizedBox(height: 10),
-              _grid([
-                _dropdownField(
-                  'Paper width',
-                  _tokenPaperWidth,
-                  const {'80': '80 mm', '58': '58 mm'},
-                  (v) => setState(() => _tokenPaperWidth = v ?? '80'),
-                ),
-                _input('Customer header', _tokenHeaderCustCtrl),
-                _input('Kitchen header', _tokenHeaderKitchenCtrl),
-                _input('Copy label', _tokenCopyLabelCtrl),
-              ]),
-              _input('Customer message', _tokenMsgCtrl),
-              _input('Customer hint', _tokenHintCtrl),
-              _input('Footer text', _tokenFooterCtrl),
-              _input('Powered by', _tokenPoweredCtrl),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _miniToggle('Show logo', _tokenShowLogo,
-                      (v) => setState(() => _tokenShowLogo = v)),
-                  _miniToggle('Show address', _tokenShowAddress,
-                      (v) => setState(() => _tokenShowAddress = v)),
-                  _miniToggle('Show phone', _tokenShowPhone,
-                      (v) => setState(() => _tokenShowPhone = v)),
-                  _miniToggle('Show date / time', _tokenShowDatetime,
-                      (v) => setState(() => _tokenShowDatetime = v)),
-                  _miniToggle('Show table', _tokenShowTable,
-                      (v) => setState(() => _tokenShowTable = v)),
-                  _miniToggle('Show ticket #', _tokenShowTicket,
-                      (v) => setState(() => _tokenShowTicket = v)),
-                  _miniToggle('Show items on token', _tokenShowItemsCust,
-                      (v) => setState(() => _tokenShowItemsCust = v)),
-                  _miniToggle('Show cashier', _tokenShowCashier,
-                      (v) => setState(() => _tokenShowCashier = v)),
-                ],
-              ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
                   _btn('Save token settings', SetColors.brand, () async {
-                    await PosDataService.instance.saveRestaurantTokenSettings({
-                      'enabled': _tokenEnabled,
-                      'printCustomer': _tokenPrintCustomer,
-                      'printKitchen': _tokenPrintKitchen,
-                      'prefix': _tokenPrefixCtrl.text.trim(),
-                      'nextNumber':
-                          int.tryParse(_tokenNextCtrl.text.trim()) ?? 1,
-                      'padLength': int.tryParse(_tokenPadCtrl.text.trim()) ?? 3,
-                      'resetMode': _tokenResetMode,
-                      'resetHour':
-                          int.tryParse(_tokenResetHourCtrl.text.trim()) ?? 0,
-                      'paperWidthMm': int.tryParse(_tokenPaperWidth) ?? 80,
-                      'headerCustomer': _tokenHeaderCustCtrl.text.trim(),
-                      'headerKitchen': _tokenHeaderKitchenCtrl.text.trim(),
-                      'copyLabel': _tokenCopyLabelCtrl.text.trim(),
-                      'customerMessage': _tokenMsgCtrl.text.trim(),
-                      'customerHint': _tokenHintCtrl.text.trim(),
-                      'footerText': _tokenFooterCtrl.text.trim(),
-                      'poweredBy': _tokenPoweredCtrl.text.trim(),
-                      'showLogo': _tokenShowLogo,
-                      'showAddress': _tokenShowAddress,
-                      'showPhone': _tokenShowPhone,
-                      'showDateTime': _tokenShowDatetime,
-                      'showTable': _tokenShowTable,
-                      'showTicket': _tokenShowTicket,
-                      'showItemsOnCustomer': _tokenShowItemsCust,
-                      'showCashier': _tokenShowCashier,
-                    });
+                    await PosDataService.instance
+                        .saveRestaurantTokenSettings(_tokenSettingsPayload());
                     _toast('Token settings saved');
                   }),
-                  _btn(
-                    _showTokenPreview
-                        ? 'Hide preview'
-                        : 'Preview customer token',
-                    const Color(0xFF334155),
-                    () => setState(
-                        () => _showTokenPreview = !_showTokenPreview),
-                  ),
-                  _btn('Reset counter now', SetColors.teal, () async {
-                    setState(() => _tokenNextCtrl.text = '1');
-                    final existing = await PosDataService.instance
-                        .getRestaurantTokenSettings();
-                    await PosDataService.instance.saveRestaurantTokenSettings({
-                      ...existing,
-                      'nextNumber': 1,
-                    });
-                    _toast('Token counter reset to 1');
-                  }),
+                  _btn('Reset to 0001', SetColors.teal, _resetTokenCounter),
                 ],
               ),
-              if (_showTokenPreview) ...[
-                const SizedBox(height: 12),
-                _tokenPreviewBox(),
-              ],
             ],
-          ],
-        ),
+          ),
       ],
     );
   }
 
-  Widget _tokenPreviewBox() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: SetColors.bg,
+  Widget _flowChoiceChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: selected ? SetColors.brand : SetColors.pillBg,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: SetColors.line),
-      ),
-      child: Center(
         child: Container(
-          width: 240,
-          padding: const EdgeInsets.all(14),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: SetColors.line),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected ? SetColors.brand : SetColors.line,
+            ),
           ),
-          child: Column(
-            children: [
-              Text(_tokenHeaderCustCtrl.text.trim(),
-                  style: const TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.w800)),
-              const Divider(height: 16),
-              Text(
-                _nextTokenPreview,
-                style: const TextStyle(
-                    fontSize: 32,
-                    fontWeight: FontWeight.w900,
-                    color: SetColors.ink),
-              ),
-              const SizedBox(height: 6),
-              Text(_tokenMsgCtrl.text.trim(),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 11)),
-              Text(_tokenHintCtrl.text.trim(),
-                  textAlign: TextAlign.center,
-                  style:
-                      const TextStyle(fontSize: 10, color: SetColors.muted)),
-              const Divider(height: 16),
-              Text(_tokenFooterCtrl.text.trim(),
-                  style: const TextStyle(fontSize: 10)),
-              Text(_tokenPoweredCtrl.text.trim(),
-                  style: const TextStyle(
-                      fontSize: 9.5, color: SetColors.muted)),
-            ],
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: selected ? Colors.white : SetColors.ink,
+            ),
           ),
         ),
       ),
@@ -928,6 +799,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _sectionHead(
           'Cloud sync',
           'Offline first — Push uploads pending records, Get downloads latest catalog.',
+        ),
+        _settingsCard(
+          title: 'Wipe sales',
+          tag: 'This device',
+          tagColor: SetColors.orange,
+          tagBg: SetColors.orangeBg,
+          subtitle:
+              'Delete all local sales so Sales / Dashboard start from zero.',
+          children: [
+            _btn(
+              'Wipe all sales (start from 0)',
+              SetColors.red,
+              () => _wipeDailySales(todayOnly: false),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Tip: Push to Cloud first if you still need these sales on the server.',
+              style: TextStyle(fontSize: 12, color: SetColors.muted),
+            ),
+          ],
         ),
         _settingsCard(
           title: 'Cloud Synchronization',
@@ -1369,22 +1260,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _miniToggle(
-      String label, bool value, ValueChanged<bool> onChanged) {
-    return FilterChip(
-      label: Text(label),
-      selected: value,
-      onSelected: onChanged,
-      selectedColor: SetColors.brand.withValues(alpha: 0.14),
-      checkmarkColor: SetColors.brand,
-      labelStyle: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        color: value ? SetColors.brand : SetColors.ink,
-      ),
-    );
-  }
-
   Widget _grid(List<Widget> items) {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1428,39 +1303,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: onChanged,
             decoration: _deco(),
             style: const TextStyle(fontSize: 13),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _dropdownField(
-    String label,
-    String value,
-    Map<String, String> options,
-    ValueChanged<String?> onChanged,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Text(label,
-                style: const TextStyle(
-                    fontSize: 12, fontWeight: FontWeight.w600)),
-          ),
-          DropdownButtonFormField<String>(
-            initialValue: value,
-            isExpanded: true,
-            decoration: _deco(),
-            items: [
-              for (final e in options.entries)
-                DropdownMenuItem(value: e.key, child: Text(e.value)),
-            ],
-            onChanged: onChanged,
-            style: const TextStyle(fontSize: 13, color: SetColors.ink),
           ),
         ],
       ),

@@ -308,6 +308,7 @@ class _Sidebar extends StatelessWidget {
               child: Builder(
                 builder: (context) {
                   final isRestaurant = AuthController.instance.isRestaurantPos;
+                  // Always keep Sales (index 2) visible in sidebar.
                   final visibleIndices = <int>[
                     for (int i = 0; i < _navItems.length; i++)
                       if (i != 15 || isRestaurant) i,
@@ -324,17 +325,19 @@ class _Sidebar extends StatelessWidget {
                             Icons.restaurant_menu_rounded,
                             'New Order',
                           );
-                        } else if (i == 2) {
-                          item = const NavItem(
-                            Icons.receipt_long_rounded,
-                            'Orders',
-                          );
                         } else if (i == 8) {
                           item = const NavItem(
                             Icons.inventory_2_rounded,
                             'Items',
                           );
                         }
+                      }
+                      // Keep label "Sales" for index 2 in all modes.
+                      if (i == 2) {
+                        item = const NavItem(
+                          Icons.receipt_long_rounded,
+                          'Sales',
+                        );
                       }
                       return _SideTile(
                         item: item,
@@ -603,7 +606,7 @@ class _BottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Bottom items -> nav index: Home 0, Returns 3, Sell 1, Products 8, More = drawer
+    // Bottom items -> nav index: Home 0, Sales 2, Sell 1, Products 8, More = drawer
     return Container(
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -617,7 +620,7 @@ class _BottomBar extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               _bItem(Icons.dashboard_rounded, 'Home', 0),
-              _bItem(Icons.assignment_return_rounded, 'Returns', 3),
+              _bItem(Icons.receipt_long_rounded, 'Sales', 2),
               // Center Sell button
               Expanded(
                 child: Center(
@@ -1327,7 +1330,7 @@ class _HomeContentState extends State<_HomeContent> {
 
     final stats = [
       _Stat(
-        AuthController.instance.isRestaurantPos ? 'Orders' : 'Sales',
+        'Sales',
         '$_ordersCount',
         'Local',
         true,

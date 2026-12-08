@@ -83,7 +83,13 @@ class PosDataService {
       limit: limit,
       offset: offset,
     );
-    if (local.isNotEmpty) return local;
+    // Filtered / empty SQLite results are valid — do not replace with the
+    // unfiltered JSON cache (that made product search look broken).
+    final hasFilter = query.trim().isNotEmpty ||
+        stockFilter != 'all' ||
+        (categoryId != null && categoryId.isNotEmpty) ||
+        (categoryIds != null && categoryIds.isNotEmpty);
+    if (local.isNotEmpty || hasFilter || _sqlite.isOpen) return local;
     return _localDb.getProductsCache();
   }
 
@@ -163,8 +169,12 @@ class PosDataService {
     return ApiResponse(success: true, data: record, message: 'Customer saved locally');
   }
 
+  /// Local-first product save — never waits on API.
+  /// Cloud upload happens later via Settings → Push / [pushAllPendingLocalData].
   Future<ApiResponse<dynamic>> saveProduct(Map<String, dynamic> product) async {
-    final id = (product['id'] ?? 'local-prod-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final id = (product['id'] ??
+            'local-prod-${DateTime.now().millisecondsSinceEpoch}')
+        .toString();
     final syncId = (product['syncId'] ?? id).toString();
     final record = {
       ...product,
@@ -177,37 +187,23 @@ class PosDataService {
     };
     await _sqlite.upsertProducts([record]);
     unawaited(StockAlertService.instance.checkAndNotify());
-    final token = await _token();
-    if (token.isNotEmpty) {
-      // Local file/data-URL images stay on device; push only cloud-safe URLs.
-      final forCloud = MasterSqliteDb.sanitizeRecordForPush(record);
-      final res = await _api.publishMasterData(token, {
-        'products': [forCloud],
-      });
-      if (res.success) {
-        await _sqlite.upsertProducts([
-          {...record, 'syncStatus': 'SYNCED', '_localImageUpdate': true},
-        ]);
-        return res;
-      }
-    }
-    return ApiResponse(success: true, data: record, message: 'Product saved locally');
+    return ApiResponse(
+      success: true,
+      data: record,
+      message: 'Product saved locally — push to sync',
+    );
   }
 
   Future<void> deleteProduct(String id) async {
     await _sqlite.markProductDeleted(id);
-    final token = await _token();
-    if (token.isNotEmpty) {
-      await _api.publishMasterData(token, {
-        'products': [
-          {'id': id, 'isDeleted': true}
-        ],
-      });
-    }
+    // Deletion stays PENDING locally; Push to Cloud uploads it.
   }
 
+  /// Local-first category save — never waits on API.
   Future<ApiResponse<dynamic>> saveCategory(Map<String, dynamic> category) async {
-    final id = (category['id'] ?? 'local-cat-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final id = (category['id'] ??
+            'local-cat-${DateTime.now().millisecondsSinceEpoch}')
+        .toString();
     final record = {
       ...category,
       'id': id,
@@ -218,39 +214,16 @@ class PosDataService {
       '_localImageUpdate': true,
     };
     await _sqlite.upsertCategories([record]);
-    final token = await _token();
-    if (token.isNotEmpty) {
-      // Never push local category images to cloud (desktop listPendingSync).
-      final forCloud = MasterSqliteDb.sanitizeRecordForPush({
-        ...record,
-      })
-        ..remove('image')
-        ..remove('mainImage')
-        ..remove('imageUrl')
-        ..remove('images');
-      final res = await _api.publishMasterData(token, {
-        'categories': [forCloud],
-      });
-      if (res.success) {
-        await _sqlite.upsertCategories([
-          {...record, 'syncStatus': 'SYNCED', '_localImageUpdate': true},
-        ]);
-        return res;
-      }
-    }
-    return ApiResponse(success: true, data: record, message: 'Category saved locally');
+    return ApiResponse(
+      success: true,
+      data: record,
+      message: 'Category saved locally — push to sync',
+    );
   }
 
   Future<void> deleteCategory(String id) async {
     await _sqlite.markCategoryDeleted(id);
-    final token = await _token();
-    if (token.isNotEmpty) {
-      await _api.publishMasterData(token, {
-        'categories': [
-          {'id': id, 'isDeleted': true}
-        ],
-      });
-    }
+    // Deletion stays PENDING locally; Push to Cloud uploads it.
   }
 
   Future<ApiResponse<dynamic>> submitStockIn(Map<String, dynamic> payload) async {
@@ -746,6 +719,43 @@ class PosDataService {
 
   Future<void> saveRestaurantTokenSettings(Map<String, dynamic> settings) =>
       _localDb.saveRestaurantTokenSettings(settings);
+
+  Future<String> allocateTokenNumber() => _localDb.allocateTokenNumber();
+
+  /// `receipt` or `token` — what New Sale opens/prints after checkout.
+  Future<String> getPostSalePrintFlow() async {
+    final pos = await getPosSettings();
+    final flow = (pos['postSalePrintFlow'] ?? '').toString().trim().toLowerCase();
+    if (flow == 'token' || flow == 'receipt') return flow;
+    final token = await getRestaurantTokenSettings();
+    return token['enabled'] == true ? 'token' : 'receipt';
+  }
+
+  /// Wipe local sales so Sales / Dashboard show 0 again.
+  /// [todayOnly] clears from local midnight; otherwise clears all local history + queue.
+  Future<Map<String, int>> wipeLocalSales({bool todayOnly = true}) async {
+    var removedHistory = 0;
+    var removedQueue = 0;
+    if (todayOnly) {
+      final now = DateTime.now();
+      final start = DateTime(now.year, now.month, now.day);
+      removedHistory = await _sqlite.deleteLocalSalesSince(start);
+      removedQueue = await _localDb.removeSalesFromQueueSince(start);
+    } else {
+      removedHistory = await _sqlite.deleteAllLocalSales();
+      final queued = await _localDb.getSalesQueue();
+      removedQueue = queued.length;
+      await _localDb.clearSalesQueue();
+    }
+    await savePosSettings({
+      'salesWipedAt': DateTime.now().toIso8601String(),
+      'salesWipeMode': todayOnly ? 'today' : 'all',
+    });
+    debugPrint(
+      '[Sales] wipeLocalSales todayOnly=$todayOnly history=$removedHistory queue=$removedQueue',
+    );
+    return {'history': removedHistory, 'queue': removedQueue};
+  }
 
   Future<int> getPendingSyncCount() => _localDb.getPendingSyncCount();
 

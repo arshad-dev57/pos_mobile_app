@@ -1,10 +1,25 @@
 import 'dart:async';
+import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/master_sqlite_db.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/barcode_scanner_page.dart';
 import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
 import 'package:flutter/material.dart';
+
+const _restaurantSoldByUnits = [
+  'Pcs',
+  'Plate',
+  'Half Plate',
+  'Portion',
+  'Karhai',
+  'Kg',
+  'g',
+  'Litre',
+  'ml',
+  'Box',
+  'Dozen',
+];
 
 class ProdColors {
   static const brand = Color(0xFF111111);
@@ -47,6 +62,12 @@ class PosProductItem {
   String qrCode;
   String image;
   String productType;
+  /// Restaurant: MENU_ITEM | READY_ITEM | INGREDIENT | MODIFIER
+  String itemType;
+  String salesUnit;
+  bool showInPos;
+  bool trackInventory;
+  bool allowFractionalQty;
   String description;
   String tags;
   double costPrice;
@@ -130,6 +151,11 @@ class PosProductItem {
     this.qrCode = '',
     this.image = '',
     this.productType = 'Finished Good',
+    this.itemType = 'READY_ITEM',
+    this.salesUnit = 'Pcs',
+    this.showInPos = true,
+    this.trackInventory = true,
+    this.allowFractionalQty = false,
     this.description = '',
     this.tags = '',
     this.costPrice = 0,
@@ -283,6 +309,17 @@ class _ProductsScreenState extends State<ProductsScreen> {
           double.tryParse('${p['minStock'] ?? p['minimumStock'] ?? 5}') ?? 5,
       stockUnit: (p['unit'] ?? p['stockUnit'] ?? p['stockUnitName'] ?? 'Pcs')
           .toString(),
+      itemType: (p['itemType'] ?? 'READY_ITEM').toString().toUpperCase(),
+      salesUnit: (p['salesUnitName'] ??
+              p['salesUnit'] ??
+              p['unitName'] ??
+              p['unit'] ??
+              p['stockUnit'] ??
+              'Pcs')
+          .toString(),
+      showInPos: p['showInPos'] != false,
+      trackInventory: p['trackInventory'] != false && p['trackStock'] != false,
+      allowFractionalQty: p['allowFractionalQty'] == true,
       categoryId: (p['categoryId'] ?? cat?['id'] ?? '').toString(),
       categoryName: (cat?['name'] ?? p['categoryName'] ?? '').toString(),
       subCategoryId: (p['subcategoryId'] ?? p['subCategoryId'] ?? '')
@@ -1022,9 +1059,16 @@ class _ProductFormPageState extends State<ProductFormPage> {
   late final TextEditingController _notesCtrl;
 
   late String _prodType;
+  late String _itemType;
+  late String _salesUnit;
+  late bool _showInPos;
+  late bool _allowFractionalQty;
   late String _currency;
   late String _taxType;
   late String _stockUnit;
+  bool get _isRestaurant => AuthController.instance.isRestaurantPos;
+  bool get _isMenuItem =>
+      _isRestaurant && _itemType.toUpperCase() == 'MENU_ITEM';
   late String _categoryId;
   late String _category;
   late String _subCategoryId;
@@ -1054,7 +1098,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
   late bool _dangerousGoods;
   late bool _isReturnable;
   int _activeTab = 0;
-  String? _error;
+  bool _saving = false;
+  bool _addingCategory = false;
 
   bool get _isNew => widget.existing == null;
   bool get _wide => MediaQuery.sizeOf(context).width >= 700;
@@ -1136,6 +1181,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
     _notesCtrl = TextEditingController(text: p?.notes ?? '');
 
     _prodType = p?.productType ?? 'Finished Good';
+    _itemType = (p?.itemType ??
+            (AuthController.instance.isRestaurantPos
+                ? 'MENU_ITEM'
+                : 'READY_ITEM'))
+        .toUpperCase();
+    _salesUnit = p?.salesUnit ?? p?.stockUnit ?? 'Pcs';
+    _showInPos = p?.showInPos ?? true;
+    _allowFractionalQty = p?.allowFractionalQty ?? false;
     _currency = p?.currency ?? 'PKR';
     _taxType = p?.taxType ?? 'Exclusive';
     _stockUnit = p?.stockUnit ?? 'Pcs';
@@ -1231,36 +1284,33 @@ class _ProductFormPageState extends State<ProductFormPage> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     final name = _nameCtrl.text.trim();
     final sku = _skuCtrl.text.trim();
     final cost = double.tryParse(_costCtrl.text.trim()) ?? 0;
     final sell = double.tryParse(_sellCtrl.text.trim()) ?? 0;
     if (name.isEmpty) {
-      setState(() {
-        _activeTab = 0;
-        _error = 'Product name is required';
-      });
+      setState(() => _activeTab = 0);
+      _toast('Product name is required');
       return;
     }
     if (sku.isEmpty) {
-      setState(() {
-        _activeTab = 0;
-        _error = 'SKU is required';
-      });
+      setState(() => _activeTab = 0);
+      _toast('SKU is required');
       return;
     }
     if (sell <= 0) {
-      setState(() {
-        _activeTab = 1;
-        _error = 'Selling price must be > 0';
-      });
+      setState(() => _activeTab = 1);
+      _toast('Selling price must be > 0');
       return;
     }
+
+    setState(() => _saving = true);
 
     final target =
         widget.existing ??
         PosProductItem(
-          id: 'p${DateTime.now().millisecondsSinceEpoch}',
+          id: 'local-prod-${DateTime.now().millisecondsSinceEpoch}',
           name: name,
           sku: sku,
         );
@@ -1270,6 +1320,36 @@ class _ProductFormPageState extends State<ProductFormPage> {
     target.qrCode = _qrCtrl.text.trim();
     target.image = _image;
     target.productType = _prodType;
+    target.itemType = _isRestaurant ? _itemType.toUpperCase() : 'READY_ITEM';
+    if (_isRestaurant) {
+      if (target.itemType == 'MENU_ITEM') {
+        target.salesUnit = _salesUnit;
+        target.stockUnit = _salesUnit;
+        target.trackInventory = false;
+        target.showInPos = _showInPos;
+      } else if (target.itemType == 'INGREDIENT') {
+        target.salesUnit = _stockUnit;
+        target.stockUnit = _stockUnit;
+        target.trackInventory = true;
+        target.showInPos = false;
+      } else if (target.itemType == 'MODIFIER') {
+        target.salesUnit = _stockUnit;
+        target.stockUnit = _stockUnit;
+        target.trackInventory = false;
+        target.showInPos = _showInPos;
+      } else {
+        target.salesUnit = _stockUnit;
+        target.stockUnit = _stockUnit;
+        target.trackInventory = true;
+        target.showInPos = _showInPos;
+      }
+    } else {
+      target.salesUnit = _stockUnit;
+      target.stockUnit = _stockUnit;
+      target.trackInventory = true;
+      target.showInPos = true;
+    }
+    target.allowFractionalQty = _allowFractionalQty;
     target.description = _descCtrl.text.trim();
     target.tags = _tagsCtrl.text.trim();
     target.costPrice = cost;
@@ -1278,7 +1358,6 @@ class _ProductFormPageState extends State<ProductFormPage> {
     target.currency = _currency;
     target.taxRate = double.tryParse(_taxRateCtrl.text.trim()) ?? 0;
     target.taxType = _taxType;
-    target.stockUnit = _stockUnit;
     if (_isNew) {
       target.currentStock = double.tryParse(_curStockCtrl.text.trim()) ?? 0;
     }
@@ -1338,38 +1417,64 @@ class _ProductFormPageState extends State<ProductFormPage> {
     target.isReturnable = _isReturnable;
     target.returnDays = int.tryParse(_returnDaysCtrl.text.trim()) ?? 7;
     target.notes = _notesCtrl.text.trim();
-    if (_isNew) _products.insert(0, target);
 
-    await PosDataService.instance.saveProduct({
-      'id': target.id,
-      'name': target.name,
-      'sku': target.sku,
-      'barcode': target.barcode,
-      'qrCode': target.qrCode,
-      'image': target.image,
-      'mainImage': target.image,
-      'description': target.description,
-      'costPrice': target.costPrice,
-      'sellingPrice': target.sellingPrice,
-      'stockQuantity': target.currentStock,
-      'minStock': target.minimumStock,
-      'unit': target.stockUnit,
-      if (target.categoryId.isNotEmpty) 'categoryId': target.categoryId,
-      if (target.subCategoryId.isNotEmpty)
-        'subcategoryId': target.subCategoryId,
-      'categoryName': target.categoryName,
-      'subCategoryName': target.subCategoryName,
-      if (target.supplierId.isNotEmpty) 'supplierId': target.supplierId,
-      'supplierName': target.supplierName,
-      'hasExpiry': target.hasExpiry,
-      'isExpiryManaged': target.isExpiryManaged,
-      'expiryDate': target.expiryDate,
-      'batchNumber': target.batchNumber,
-      'isActive': target.isActive,
-    });
-
-    if (!mounted) return;
-    Navigator.of(context).pop(true);
+    try {
+      final res = await PosDataService.instance.saveProduct({
+        'id': target.id,
+        'name': target.name,
+        'sku': target.sku,
+        'barcode': target.barcode,
+        'qrCode': target.qrCode,
+        'image': target.image,
+        'mainImage': target.image,
+        'description': target.description,
+        'productType': target.productType,
+        'itemType': target.itemType,
+        'showInPos': target.showInPos,
+        'trackInventory': target.trackInventory,
+        'trackStock': target.trackInventory,
+        'costPrice': target.costPrice,
+        'sellingPrice': target.sellingPrice,
+        'stockQuantity': target.currentStock,
+        'minStock': target.minimumStock,
+        'unit': target.stockUnit,
+        'stockUnit': target.stockUnit,
+        'stockUnitName': target.stockUnit,
+        'salesUnit': target.salesUnit,
+        'salesUnitName': target.salesUnit,
+        'salesConversionFactor': 1,
+        'allowFractionalQty': target.allowFractionalQty,
+        if (target.categoryId.isNotEmpty) 'categoryId': target.categoryId,
+        if (target.subCategoryId.isNotEmpty)
+          'subcategoryId': target.subCategoryId,
+        'categoryName': target.categoryName,
+        'subCategoryName': target.subCategoryName,
+        if (target.supplierId.isNotEmpty) 'supplierId': target.supplierId,
+        'supplierName': target.supplierName,
+        'hasExpiry': target.hasExpiry,
+        'isExpiryManaged': target.isExpiryManaged,
+        'expiryDate': target.expiryDate,
+        'batchNumber': target.batchNumber,
+        'isActive': target.isActive,
+      });
+      if (!mounted) return;
+      if (!res.success) {
+        setState(() => _saving = false);
+        _toast(
+          res.message.isNotEmpty
+              ? res.message
+              : 'Could not save product — try again',
+        );
+        return;
+      }
+      if (_isNew) _products.insert(0, target);
+      _toast(_isNew ? 'Product saved' : 'Product updated');
+      Navigator.of(context).pop(true);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      _toast('Save failed — ${err.toString()}');
+    }
   }
 
   Future<void> _loadLookups() async {
@@ -1446,6 +1551,11 @@ class _ProductFormPageState extends State<ProductFormPage> {
   }
 
   Future<void> _quickAddCategory({required bool isSub}) async {
+    if (_addingCategory) return;
+    if (isSub && _categoryId.isEmpty) {
+      _toast('Select a category first');
+      return;
+    }
     final ctrl = TextEditingController();
     final name = await showDialog<String>(
       context: context,
@@ -1478,37 +1588,59 @@ class _ProductFormPageState extends State<ProductFormPage> {
       ),
     );
     Future.delayed(const Duration(milliseconds: 350), ctrl.dispose);
-    if (name == null || name.isEmpty) return;
+    if (name == null || name.isEmpty) {
+      if (name != null) _toast('Category name is required');
+      return;
+    }
 
-    final newId = 'local-cat-${DateTime.now().millisecondsSinceEpoch}';
-    final payload = <String, dynamic>{
-      'id': newId,
-      'name': name,
-      if (isSub && _categoryId.isNotEmpty) 'parentId': _categoryId,
-    };
-    await PosDataService.instance.saveCategory(payload);
-    if (!mounted) return;
-
-    setState(() {
-      if (isSub) {
-        final list = _subCategoriesByCatId.putIfAbsent(_categoryId, () => []);
-        if (!list.any((s) => s['name']!.toLowerCase() == name.toLowerCase())) {
-          list.add({'id': newId, 'name': name});
-        }
-        _subCategoryId = newId;
-        _subCategory = name;
-      } else {
-        if (!_categories.any(
-          (c) => c['name']!.toLowerCase() == name.toLowerCase(),
-        )) {
-          _categories.add({'id': newId, 'name': name});
-        }
-        _categoryId = newId;
-        _category = name;
-        _subCategoryId = '';
-        _subCategory = '';
+    setState(() => _addingCategory = true);
+    try {
+      final newId = 'local-cat-${DateTime.now().millisecondsSinceEpoch}';
+      final payload = <String, dynamic>{
+        'id': newId,
+        'name': name,
+        if (isSub && _categoryId.isNotEmpty) 'parentId': _categoryId,
+      };
+      final res = await PosDataService.instance.saveCategory(payload);
+      if (!mounted) return;
+      if (!res.success) {
+        _toast(
+          res.message.isNotEmpty
+              ? res.message
+              : 'Could not save category — try again',
+        );
+        return;
       }
-    });
+
+      setState(() {
+        if (isSub) {
+          final list =
+              _subCategoriesByCatId.putIfAbsent(_categoryId, () => []);
+          if (!list
+              .any((s) => s['name']!.toLowerCase() == name.toLowerCase())) {
+            list.add({'id': newId, 'name': name});
+          }
+          _subCategoryId = newId;
+          _subCategory = name;
+        } else {
+          if (!_categories.any(
+            (c) => c['name']!.toLowerCase() == name.toLowerCase(),
+          )) {
+            _categories.add({'id': newId, 'name': name});
+          }
+          _categoryId = newId;
+          _category = name;
+          _subCategoryId = '';
+          _subCategory = '';
+        }
+      });
+      _toast(isSub ? 'Sub-category added' : 'Category added');
+    } catch (err) {
+      if (!mounted) return;
+      _toast('Category save failed — ${err.toString()}');
+    } finally {
+      if (mounted) setState(() => _addingCategory = false);
+    }
   }
 
   Future<void> _pickDate(
@@ -1549,25 +1681,50 @@ class _ProductFormPageState extends State<ProductFormPage> {
       SnackBar(
         content: Text(msg),
         behavior: SnackBarBehavior.floating,
-        duration: const Duration(milliseconds: 1400),
+        duration: const Duration(milliseconds: 2200),
       ),
     );
   }
 
+  List<Map<String, String>> _uniqueById(List<Map<String, String>> rows) {
+    final seen = <String>{};
+    final out = <Map<String, String>>[];
+    for (final row in rows) {
+      final id = (row['id'] ?? '').trim();
+      if (id.isEmpty || !seen.add(id)) continue;
+      out.add(row);
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final catNames = _categories.map((c) => c['name']!).toList();
-    if (_category.isNotEmpty && !catNames.contains(_category)) {
-      catNames.insert(0, _category);
+    final categories = _uniqueById([
+      ..._categories,
+      if (_categoryId.isNotEmpty &&
+          !_categories.any((c) => c['id'] == _categoryId))
+        {'id': _categoryId, 'name': _category.isEmpty ? _categoryId : _category},
+    ]);
+    final subsList = _uniqueById([
+      ...(_categoryId.isNotEmpty
+          ? (_subCategoriesByCatId[_categoryId] ?? const <Map<String, String>>[])
+          : const <Map<String, String>>[]),
+      if (_subCategoryId.isNotEmpty &&
+          !(_subCategoriesByCatId[_categoryId] ?? const [])
+              .any((s) => s['id'] == _subCategoryId))
+        {
+          'id': _subCategoryId,
+          'name':
+              _subCategory.isEmpty ? _subCategoryId : _subCategory,
+        },
+    ]);
+    final supplierNames = <String>[];
+    for (final s in _suppliers) {
+      final name = s['name'] ?? '';
+      if (name.isNotEmpty && !supplierNames.contains(name)) {
+        supplierNames.add(name);
+      }
     }
-    final subsList = _categoryId.isNotEmpty
-        ? (_subCategoriesByCatId[_categoryId] ?? const <Map<String, String>>[])
-        : const <Map<String, String>>[];
-    final subs = subsList.map((s) => s['name']!).toList();
-    if (_subCategory.isNotEmpty && !subs.contains(_subCategory)) {
-      subs.insert(0, _subCategory);
-    }
-    final supplierNames = _suppliers.map((s) => s['name']!).toList();
     if (_supplier.isNotEmpty && !supplierNames.contains(_supplier)) {
       supplierNames.insert(0, _supplier);
     }
@@ -1677,6 +1834,92 @@ class _ProductFormPageState extends State<ProductFormPage> {
                               () => _prodType = v ?? 'Finished Good',
                             ),
                           ),
+                          if (_isRestaurant) ...[
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Padding(
+                                    padding: EdgeInsets.only(bottom: 6),
+                                    child: Text(
+                                      'Item Type (Restaurant)',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  DropdownButtonFormField<String>(
+                                    initialValue: _itemType,
+                                    isDense: true,
+                                    decoration: _boxDeco(),
+                                    items: const [
+                                      DropdownMenuItem(
+                                        value: 'MENU_ITEM',
+                                        child: Text(
+                                          'Menu Item (made to order)',
+                                        ),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'READY_ITEM',
+                                        child: Text(
+                                          'Ready Item (resale / drinks)',
+                                        ),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'INGREDIENT',
+                                        child: Text(
+                                          'Ingredient (raw material)',
+                                        ),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'MODIFIER',
+                                        child: Text('Modifier (add-on)'),
+                                      ),
+                                    ],
+                                    onChanged: (v) => setState(() {
+                                      _itemType =
+                                          (v ?? 'MENU_ITEM').toUpperCase();
+                                      if (_itemType == 'INGREDIENT') {
+                                        _showInPos = false;
+                                      } else if (_itemType == 'MENU_ITEM') {
+                                        _showInPos = true;
+                                      }
+                                    }),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.only(bottom: 10),
+                              child: Text(
+                                'Menu Item = made to order (Plate/Pcs). Ready = drinks/resale. Ingredient = hidden from POS.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: ProdColors.muted,
+                                ),
+                              ),
+                            ),
+                            Material(
+                              color: Colors.transparent,
+                              child: SwitchListTile.adaptive(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text(
+                                  'Show in POS',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                value:
+                                    _showInPos && _itemType != 'INGREDIENT',
+                                onChanged: _itemType == 'INGREDIENT'
+                                    ? null
+                                    : (v) => setState(() => _showInPos = v),
+                              ),
+                            ),
+                          ],
                           _field('Description', _descCtrl, lines: 2),
                           _field('Tags (comma separated)', _tagsCtrl),
                           const Padding(
@@ -1838,31 +2081,131 @@ class _ProductFormPageState extends State<ProductFormPage> {
                               ),
                             ],
                           ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _dropdown(
-                                  'Stock Unit',
-                                  _stockUnit,
-                                  const ['Pcs', 'KG', 'Meter', 'Box'],
-                                  (v) =>
-                                      setState(() => _stockUnit = v ?? 'Pcs'),
+                          if (_isMenuItem) ...[
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 12),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF0FDF4),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: const Color(0xFFBBF7D0),
                                 ),
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Current Stock',
-                                  _curStockCtrl,
-                                  readOnly: !_isNew,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Sold by *',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  const Text(
+                                    'Customer is charged per this unit. Example: Burger → Pcs, Biryani → Plate.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: ProdColors.muted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _dropdown(
+                                    'Sold by',
+                                    _restaurantSoldByUnits.contains(_salesUnit)
+                                        ? _salesUnit
+                                        : 'Pcs',
+                                    _restaurantSoldByUnits,
+                                    (v) => setState(() {
+                                      _salesUnit = v ?? 'Pcs';
+                                      _stockUnit = _salesUnit;
+                                      final u = _salesUnit
+                                          .trim()
+                                          .toUpperCase()
+                                          .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+                                      final weightLike = RegExp(
+                                            r'^(KG|KGS|G|GS|GRAM|GRAMS|KILOGRAM|KILOGRAMS|LTR|L|LITRE|LITER|LITRES|LITERS|ML)$',
+                                          ).hasMatch(u) ||
+                                          u.contains('KILO') ||
+                                          u.contains('GRAM') ||
+                                          u.contains('LITR') ||
+                                          u.contains('MILLI') ||
+                                          u.contains('KARHAI') ||
+                                          u.contains('KARAHI');
+                                      if (weightLike) {
+                                        _allowFractionalQty = true;
+                                      }
+                                    }),
+                                  ),
+                                  Material(
+                                    color: Colors.transparent,
+                                    child: SwitchListTile.adaptive(
+                                      contentPadding: EdgeInsets.zero,
+                                      title: const Text(
+                                        'Allow decimal qty (e.g. 1.5 Kg)',
+                                        style: TextStyle(fontSize: 13),
                                       ),
+                                      value: _allowFractionalQty,
+                                      onChanged: (v) => setState(
+                                        () => _allowFractionalQty = v,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ] else
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _dropdown(
+                                    'Stock Unit',
+                                    _isRestaurant
+                                        ? (_restaurantSoldByUnits
+                                                .contains(_stockUnit)
+                                            ? _stockUnit
+                                            : 'Pcs')
+                                        : _stockUnit,
+                                    _isRestaurant
+                                        ? _restaurantSoldByUnits
+                                        : const [
+                                            'Pcs',
+                                            'KG',
+                                            'Meter',
+                                            'Box',
+                                          ],
+                                    (v) => setState(
+                                      () => _stockUnit = v ?? 'Pcs',
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: _field(
+                                    'Current Stock',
+                                    _curStockCtrl,
+                                    readOnly: !_isNew,
+                                    keyboard:
+                                        const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          if (_isMenuItem)
+                            const Padding(
+                              padding: EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                'Menu items do not track finished stock — recipe ingredients are used at kitchen send.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: ProdColors.muted,
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
                           Row(
                             children: [
                               Expanded(
@@ -1887,35 +2230,53 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               Expanded(
-                                child: _dropdown(
+                                child: _idDropdown(
                                   'Category *',
-                                  _category.isEmpty ? null : _category,
-                                  catNames,
-                                  (v) => setState(() {
-                                    _category = v ?? '';
-                                    final match = _categories.where(
-                                      (c) => c['name'] == _category,
-                                    );
-                                    _categoryId = match.isNotEmpty
-                                        ? match.first['id']!
-                                        : '';
-                                    _subCategory = '';
-                                    _subCategoryId = '';
-                                  }),
+                                  valueId: categories.any(
+                                          (c) => c['id'] == _categoryId)
+                                      ? _categoryId
+                                      : null,
+                                  options: categories,
                                   hint: 'Select category...',
+                                  onChanged: (id) {
+                                    setState(() {
+                                      _categoryId = id ?? '';
+                                      final match = categories.where(
+                                        (c) => c['id'] == _categoryId,
+                                      );
+                                      _category = match.isNotEmpty
+                                          ? (match.first['name'] ?? '')
+                                          : '';
+                                      _subCategory = '';
+                                      _subCategoryId = '';
+                                    });
+                                  },
                                 ),
                               ),
                               const SizedBox(width: 8),
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
-                                child: OutlinedButton(
-                                  onPressed: () =>
-                                      _quickAddCategory(isSub: false),
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(44, 44),
-                                    padding: EdgeInsets.zero,
+                                child: SizedBox(
+                                  width: 44,
+                                  height: 44,
+                                  child: OutlinedButton(
+                                    onPressed: _addingCategory
+                                        ? null
+                                        : () =>
+                                            _quickAddCategory(isSub: false),
+                                    style: OutlinedButton.styleFrom(
+                                      padding: EdgeInsets.zero,
+                                    ),
+                                    child: _addingCategory
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(Icons.add_rounded),
                                   ),
-                                  child: const Icon(Icons.add_rounded),
                                 ),
                               ),
                             ],
@@ -1924,38 +2285,54 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               Expanded(
-                                child: _dropdown(
+                                child: _idDropdown(
                                   'Sub-Category',
-                                  subs.contains(_subCategory)
-                                      ? _subCategory
+                                  valueId: subsList.any(
+                                          (s) => s['id'] == _subCategoryId)
+                                      ? _subCategoryId
                                       : null,
-                                  subs,
-                                  (v) => setState(() {
-                                    _subCategory = v ?? '';
-                                    final match = subsList.where(
-                                      (s) => s['name'] == _subCategory,
-                                    );
-                                    _subCategoryId = match.isNotEmpty
-                                        ? match.first['id']!
-                                        : '';
-                                  }),
-                                  hint: _category.isEmpty
+                                  options: subsList,
+                                  hint: _categoryId.isEmpty
                                       ? 'Select category first'
                                       : 'Select sub-category...',
+                                  onChanged: (id) {
+                                    setState(() {
+                                      _subCategoryId = id ?? '';
+                                      final match = subsList.where(
+                                        (s) => s['id'] == _subCategoryId,
+                                      );
+                                      _subCategory = match.isNotEmpty
+                                          ? (match.first['name'] ?? '')
+                                          : '';
+                                    });
+                                  },
                                 ),
                               ),
                               const SizedBox(width: 8),
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
-                                child: OutlinedButton(
-                                  onPressed: _category.isEmpty
-                                      ? null
-                                      : () => _quickAddCategory(isSub: true),
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(44, 44),
-                                    padding: EdgeInsets.zero,
+                                child: SizedBox(
+                                  width: 44,
+                                  height: 44,
+                                  child: OutlinedButton(
+                                    onPressed: _categoryId.isEmpty ||
+                                            _addingCategory
+                                        ? null
+                                        : () =>
+                                            _quickAddCategory(isSub: true),
+                                    style: OutlinedButton.styleFrom(
+                                      padding: EdgeInsets.zero,
+                                    ),
+                                    child: _addingCategory
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(Icons.add_rounded),
                                   ),
-                                  child: const Icon(Icons.add_rounded),
                                 ),
                               ),
                             ],
@@ -2469,16 +2846,6 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             _field('Notes', _notesCtrl, lines: 3),
                           ]),
                         ],
-                        if (_error != null) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            _error!,
-                            style: const TextStyle(
-                              color: ProdColors.red,
-                              fontSize: 12.5,
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -2499,7 +2866,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
             children: [
               Expanded(
                 child: OutlinedButton(
-                  onPressed: () => Navigator.of(context).pop(false),
+                  onPressed:
+                      _saving ? null : () => Navigator.of(context).pop(false),
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(
@@ -2513,19 +2881,29 @@ class _ProductFormPageState extends State<ProductFormPage> {
               Expanded(
                 flex: 2,
                 child: ElevatedButton(
-                  onPressed: _save,
+                  onPressed: _saving ? null : _save,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: ProdColors.brand,
                     foregroundColor: Colors.white,
+                    disabledBackgroundColor: ProdColors.line,
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  child: const Text(
-                    'Save Product',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
+                  child: _saving
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.4,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Text(
+                          _isNew ? 'Save Product' : 'Update Product',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
                 ),
               ),
             ],
@@ -2618,20 +2996,23 @@ class _ProductFormPageState extends State<ProductFormPage> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: ProdColors.line),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w800,
-              color: ProdColors.ink,
+      child: Material(
+        color: Colors.transparent,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: ProdColors.ink,
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          ...children,
-        ],
+            const SizedBox(height: 8),
+            ...children,
+          ],
+        ),
       ),
     );
   }
@@ -2973,6 +3354,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
     ValueChanged<String?> onChanged, {
     String? hint,
   }) {
+    final unique = <String>[];
+    for (final item in items) {
+      final v = item.trim();
+      if (v.isEmpty || unique.contains(v)) continue;
+      unique.add(v);
+    }
+    final safeValue =
+        (value != null && unique.contains(value)) ? value : null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
@@ -2989,13 +3378,73 @@ class _ProductFormPageState extends State<ProductFormPage> {
             ),
           ),
           DropdownButtonFormField<String>(
-            initialValue: value,
+            key: ValueKey('$label-$safeValue-${unique.length}'),
+            initialValue: safeValue,
             isDense: true,
-            hint: hint == null ? null : Text(hint),
+            isExpanded: true,
+            hint: hint == null
+                ? null
+                : Text(hint, overflow: TextOverflow.ellipsis),
             decoration: _boxDeco(),
             items: [
-              for (final item in items)
-                DropdownMenuItem(value: item, child: Text(item)),
+              for (final item in unique)
+                DropdownMenuItem(
+                  value: item,
+                  child: Text(item, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Category / subcategory dropdown keyed by id (duplicate names OK).
+  Widget _idDropdown(
+    String label, {
+    required String? valueId,
+    required List<Map<String, String>> options,
+    required ValueChanged<String?> onChanged,
+    String? hint,
+  }) {
+    final safeValue =
+        (valueId != null && options.any((o) => o['id'] == valueId))
+            ? valueId
+            : null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          DropdownButtonFormField<String>(
+            key: ValueKey('$label-$safeValue-${options.length}'),
+            initialValue: safeValue,
+            isDense: true,
+            isExpanded: true,
+            hint: hint == null
+                ? null
+                : Text(hint, overflow: TextOverflow.ellipsis),
+            decoration: _boxDeco(),
+            items: [
+              for (final o in options)
+                DropdownMenuItem(
+                  value: o['id'],
+                  child: Text(
+                    (o['name'] ?? o['id'] ?? '').toString(),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
             ],
             onChanged: onChanged,
           ),

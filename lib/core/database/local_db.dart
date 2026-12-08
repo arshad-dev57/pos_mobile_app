@@ -283,6 +283,67 @@ class LocalDb {
     return invoiceNumber;
   }
 
+  /// Apply daily/shift token reset when due, then return settings.
+  Future<Map<String, dynamic>> _tokenSettingsWithResetApplied() async {
+    var settings = await getRestaurantTokenSettings();
+    final resetMode = (settings['resetMode'] ?? 'daily').toString();
+    if (resetMode == 'never') return settings;
+
+    final resetHour =
+        (int.tryParse('${settings['resetHour'] ?? 0}') ?? 0).clamp(0, 23);
+    final lastResetAt = DateTime.tryParse('${settings['lastResetAt'] ?? ''}');
+    final now = DateTime.now();
+    final todayReset = DateTime(now.year, now.month, now.day, resetHour);
+    final periodStart = now.isBefore(todayReset)
+        ? todayReset.subtract(const Duration(days: 1))
+        : todayReset;
+
+    if (lastResetAt == null || lastResetAt.isBefore(periodStart)) {
+      settings = {
+        ...settings,
+        'nextNumber': 1,
+        'lastResetAt': now.toIso8601String(),
+      };
+      await saveRestaurantTokenSettings(settings);
+    }
+    return settings;
+  }
+
+  /// Atomically allocate next queue token (e.g. T0001 / 0001).
+  Future<String> allocateTokenNumber() async {
+    final settings = await _tokenSettingsWithResetApplied();
+    final prefix = (settings['prefix'] ?? '').toString().trim();
+    final next = (int.tryParse('${settings['nextNumber'] ?? 1}') ?? 1)
+        .clamp(1, 999999999);
+    final pad =
+        (int.tryParse('${settings['padLength'] ?? 4}') ?? 4).clamp(1, 8);
+    final tokenNumber = '$prefix${next.toString().padLeft(pad, '0')}';
+    await saveRestaurantTokenSettings({
+      ...settings,
+      'prefix': prefix,
+      'nextNumber': next + 1,
+      'padLength': pad,
+      'lastAllocatedAt': DateTime.now().toIso8601String(),
+    });
+    return tokenNumber;
+  }
+
+  /// Clears local sales sync queue (pending uploads).
+  Future<void> clearSalesQueue() => saveSalesQueue(const []);
+
+  /// Removes sales from the queue whose createdAt is on/after [since].
+  Future<int> removeSalesFromQueueSince(DateTime since) async {
+    final queue = await getSalesQueue();
+    final before = queue.length;
+    queue.removeWhere((s) {
+      final created = DateTime.tryParse('${s['createdAt'] ?? ''}');
+      if (created == null) return false;
+      return !created.isBefore(since);
+    });
+    await saveSalesQueue(queue);
+    return before - queue.length;
+  }
+
   Future<List<Map<String, dynamic>>> getReturnsQueue() =>
       _readMapList('queue_returns.json');
   Future<void> saveReturnsQueue(List<Map<String, dynamic>> rows) =>
