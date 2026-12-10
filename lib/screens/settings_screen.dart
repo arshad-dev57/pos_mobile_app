@@ -81,7 +81,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _tokenNextCtrl = TextEditingController(text: '1');
   final _tokenPadCtrl = TextEditingController(text: '4');
   String _tokenResetMode = 'daily';
-  final _tokenResetHourCtrl = TextEditingController(text: '0');
+  final _tokenResetHourCtrl = TextEditingController(text: '10');
   String _tokenPaperWidth = '80';
   final _tokenHeaderCustCtrl = TextEditingController(text: 'CUSTOMER TOKEN');
   final _tokenHeaderKitchenCtrl =
@@ -236,7 +236,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'nextNumber': int.tryParse(_tokenNextCtrl.text.trim()) ?? 1,
         'padLength': int.tryParse(_tokenPadCtrl.text.trim()) ?? 4,
         'resetMode': _tokenResetMode,
-        'resetHour': int.tryParse(_tokenResetHourCtrl.text.trim()) ?? 0,
+        'resetHour': int.tryParse(_tokenResetHourCtrl.text.trim()) ?? 10,
         'paperWidthMm': int.tryParse(_tokenPaperWidth) ?? 80,
         'headerCustomer': _tokenHeaderCustCtrl.text.trim(),
         'headerKitchen': _tokenHeaderKitchenCtrl.text.trim(),

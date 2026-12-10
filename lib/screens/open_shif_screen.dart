@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/controllers/shift_controller.dart';
+import 'package:bisonstechs_pos_mobile/screens/accounts_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_admin_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_homepage_screen.dart';
@@ -611,6 +612,17 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
         crossAxisAlignment: WrapCrossAlignment.center,
         runSpacing: s(2),
         children: [
+          _linkButton(
+            icon: Icons.account_balance_wallet_rounded,
+            label: 'Accounts',
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const AccountsModuleScreen(),
+                ),
+              );
+            },
+          ),
           if (_ctrl.isAdmin)
             _linkButton(
               icon: Icons.grid_view_rounded,

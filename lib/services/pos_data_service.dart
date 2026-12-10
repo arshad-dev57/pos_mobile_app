@@ -4,6 +4,7 @@ import '../controllers/auth_controller.dart';
 import '../core/database/local_db.dart';
 import '../core/database/master_sqlite_db.dart';
 import '../core/storage/auth_store.dart';
+import '../core/utils/business_day.dart';
 import '../models/auth_models.dart';
 import 'master_sync_service.dart';
 import 'pos_api_service.dart';
@@ -732,13 +733,13 @@ class PosDataService {
   }
 
   /// Wipe local sales so Sales / Dashboard show 0 again.
-  /// [todayOnly] clears from local midnight; otherwise clears all local history + queue.
+  /// [todayOnly] clears from current business-day start (10:00);
+  /// otherwise clears all local history + queue.
   Future<Map<String, int>> wipeLocalSales({bool todayOnly = true}) async {
     var removedHistory = 0;
     var removedQueue = 0;
     if (todayOnly) {
-      final now = DateTime.now();
-      final start = DateTime(now.year, now.month, now.day);
+      final start = BusinessDay.periodStart();
       removedHistory = await _sqlite.deleteLocalSalesSince(start);
       removedQueue = await _localDb.removeSalesFromQueueSince(start);
     } else {

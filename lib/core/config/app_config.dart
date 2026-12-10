@@ -4,7 +4,7 @@ class AppConfig {
   AppConfig._();
 
   static const String defaultApiUrl =
-      'https://bisonstechsbackend-production-e21d6ff9.up.railway.app';
+      'https://accountbackend-production-eaf5.up.railway.app';
 
   static const String _envApiUrl = String.fromEnvironment(
     'API_URL',

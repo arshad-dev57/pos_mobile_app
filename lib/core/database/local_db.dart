@@ -289,8 +289,9 @@ class LocalDb {
     final resetMode = (settings['resetMode'] ?? 'daily').toString();
     if (resetMode == 'never') return settings;
 
+    // Default 10 = business day 10:00→10:00 (not midnight).
     final resetHour =
-        (int.tryParse('${settings['resetHour'] ?? 0}') ?? 0).clamp(0, 23);
+        (int.tryParse('${settings['resetHour'] ?? 10}') ?? 10).clamp(0, 23);
     final lastResetAt = DateTime.tryParse('${settings['lastResetAt'] ?? ''}');
     final now = DateTime.now();
     final todayReset = DateTime(now.year, now.month, now.day, resetHour);

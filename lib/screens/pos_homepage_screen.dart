@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
+import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/screens/accounts_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/categories_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
@@ -996,9 +997,10 @@ class _HomeContentState extends State<_HomeContent> {
     if (!mounted) return;
 
     final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day);
-    final yesterdayStart = todayStart.subtract(const Duration(days: 1));
-    final weekStart = todayStart.subtract(Duration(days: now.weekday - 1));
+    // Business day: 10:00 → 10:00 (not calendar midnight).
+    final todayStart = BusinessDay.periodStart(now);
+    final yesterdayStart = BusinessDay.previousPeriodStart(now);
+    final weekStart = todayStart.subtract(Duration(days: todayStart.weekday - 1));
 
     double todayRev = 0;
     double yesterdayRev = 0;

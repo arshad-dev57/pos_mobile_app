@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
+import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/screens/notifications_screen.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
@@ -1509,9 +1510,12 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   List<AccEntry> get _rangedEntries {
-    final from = DateTime(_rangeFrom.year, _rangeFrom.month, _rangeFrom.day);
-    final to =
-        DateTime(_rangeTo.year, _rangeTo.month, _rangeTo.day, 23, 59, 59);
+    // Keep business-day start times (e.g. 10:00). Date-only ends stay inclusive.
+    final from = _rangeFrom;
+    var to = _rangeTo;
+    if (to.hour == 0 && to.minute == 0 && to.second == 0) {
+      to = DateTime(to.year, to.month, to.day, 23, 59, 59);
+    }
     return _entries
         .where((e) => !e.date.isBefore(from) && !e.date.isAfter(to))
         .toList()
@@ -1534,14 +1538,15 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           _pillTapBox('Today', () {
             final now = DateTime.now();
             setState(() {
-              _rangeFrom = DateTime(now.year, now.month, now.day);
+              // Business day 10:00 → 10:00
+              _rangeFrom = BusinessDay.periodStart(now);
               _rangeTo = now;
             });
           }),
           _pillTapBox('This Month', () {
             final now = DateTime.now();
             setState(() {
-              _rangeFrom = DateTime(now.year, now.month, 1);
+              _rangeFrom = DateTime(now.year, now.month, 1, BusinessDay.startHour);
               _rangeTo = now;
             });
           }),

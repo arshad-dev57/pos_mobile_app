@@ -18,7 +18,7 @@ void main() {
     test('defaults to Railway API URL', () {
       expect(
         AppConfig.resolveApiUrl(),
-        'https://bisonstechserpbackend-production.up.railway.app',
+        'https://accountbackend-production-eaf5.up.railway.app',
       );
     });
 

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/report_export_service.dart';
 import 'package:flutter/material.dart';
@@ -391,22 +392,22 @@ class _ReportsScreenState extends State<ReportsScreen> {
     super.dispose();
   }
 
-  DateTime _startOfDay(DateTime d) => DateTime(d.year, d.month, d.day);
-
   (DateTime, DateTime) _rangeFor(String preset) {
     final now = DateTime.now();
-    final today = _startOfDay(now);
+    // Business day: 10:00 → 10:00
+    final today = BusinessDay.periodStart(now);
+    final yesterday = BusinessDay.previousPeriodStart(now);
     return switch (preset) {
       'today' => (today, now),
       'yesterday' => (
-          today.subtract(const Duration(days: 1)),
+          yesterday,
           today.subtract(const Duration(milliseconds: 1))
         ),
       'week' => (
           today.subtract(Duration(days: (today.weekday - 1))),
           now,
         ),
-      'month' => (DateTime(today.year, today.month, 1), now),
+      'month' => (DateTime(today.year, today.month, 1, BusinessDay.startHour), now),
       _ => (today.subtract(const Duration(days: 29)), now),
     };
   }
