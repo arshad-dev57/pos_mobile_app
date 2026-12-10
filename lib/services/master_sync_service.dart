@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import '../core/database/local_db.dart';
 import '../core/database/master_sqlite_db.dart';
@@ -10,6 +12,7 @@ class MasterSyncService extends ChangeNotifier {
 
   bool _syncing = false;
   int _syncedProductsCount = 0;
+  Completer<void>? _activeCompleter;
 
   bool get isSyncing => _syncing;
   int get syncedProductsCount => _syncedProductsCount;
@@ -65,20 +68,54 @@ class MasterSyncService extends ChangeNotifier {
   /// Pulls catalog via master-data cursor, then merges **live warehouse
   /// products** (desktop `seedFromLiveApis`) so stock matches the cloud /
   /// active terminal location — cursor sync alone often skips stock-only updates.
-  Future<void> refreshCatalog(
+  ///
+  /// Syncs are serialized: if one is already running, callers wait for it.
+  /// A [forceFull] request always runs after the in-flight sync finishes
+  /// (so Settings → Get from Cloud never silently no-ops).
+  Future<Map<String, int>> refreshCatalog(
     String token, {
     String since = '',
     bool forceFull = false,
     String? locationId,
   }) async {
-    if (_syncing || token.isEmpty) return;
-    if (!MasterSqliteDb.instance.isOpen) return;
+    if (token.isEmpty) return const {};
+    if (!MasterSqliteDb.instance.isOpen) return const {};
+
+    // Wait out any in-flight sync so Get-from-cloud is never a silent no-op.
+    final inFlight = _activeCompleter;
+    if (inFlight != null && !inFlight.isCompleted) {
+      debugPrint('[MasterSync] waiting for in-flight catalog sync…');
+      try {
+        await inFlight.future;
+      } catch (_) {/* continue */}
+      // Non-force callers can reuse what just finished.
+      if (!forceFull) {
+        return MasterSqliteDb.instance.getCatalogCounts();
+      }
+    }
 
     _syncing = true;
     _syncedProductsCount = 0;
+    _activeCompleter = Completer<void>();
     notifyListeners();
 
     try {
+      // Keep company locations fresh so location resolution stays valid.
+      try {
+        final locRes = await PosApiService.instance.listLocations(token);
+        if (locRes.success && locRes.data is List) {
+          final rows = (locRes.data as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          if (rows.isNotEmpty) {
+            await LocalDb.instance.saveLocations(rows);
+          }
+        }
+      } catch (err) {
+        debugPrint('[MasterSync] locations refresh failed: $err');
+      }
+
       // Preserve POS-local category/product images across pull + live seed.
       final localOverlay =
           await MasterSqliteDb.instance.snapshotLocalPosOverlays();
@@ -212,40 +249,68 @@ class MasterSyncService extends ChangeNotifier {
       debugPrint(
         '[MasterSync] synced $pages pages + liveProducts=$liveCount loc=${loc.isEmpty ? 'company' : loc} -> SQLite totals: ${finalCounts['categories']} categories, ${finalCounts['products']} products, ${finalCounts['customers']} customers',
       );
+      return finalCounts;
     } catch (err) {
       debugPrint('[MasterSync] refreshCatalog failed: $err');
+      return const {};
     } finally {
       _syncing = false;
+      final done = _activeCompleter;
+      _activeCompleter = null;
+      if (done != null && !done.isCompleted) {
+        done.complete();
+      }
       notifyListeners();
     }
   }
 
+  Future<Set<String>> _validLocationIds() async {
+    final out = <String>{};
+    try {
+      final locs = await LocalDb.instance.getLocations();
+      for (final loc in locs) {
+        final id = (loc['id'] ?? loc['_id'] ?? '').toString().trim();
+        if (id.isNotEmpty && id != 'all') out.add(id);
+      }
+    } catch (_) {/* ignore */}
+    return out;
+  }
+
   Future<String> _resolveLocationId(String? locationId) async {
-    final explicit = (locationId ?? '').trim();
+    final valid = await _validLocationIds();
+
+    String pickIfValid(String id) {
+      final t = id.trim();
+      if (t.isEmpty) return '';
+      // Unknown / stale location (e.g. from another company shift) → company-wide.
+      if (valid.isNotEmpty && !valid.contains(t)) {
+        debugPrint(
+          '[MasterSync] location $t not in this company — using company-wide seed',
+        );
+        return '';
+      }
+      return t;
+    }
+
+    final explicit = pickIfValid(locationId ?? '');
     if (explicit.isNotEmpty) return explicit;
+
     try {
       final shift = await LocalDb.instance.getActiveShift();
-      final fromShift = (shift?['locationId'] ?? '').toString().trim();
+      final fromShift = pickIfValid((shift?['locationId'] ?? '').toString());
       if (fromShift.isNotEmpty) return fromShift;
       final terminal = shift?['terminal'];
       if (terminal is Map) {
-        final fromTerm = (terminal['locationId'] ?? '').toString().trim();
+        final fromTerm =
+            pickIfValid((terminal['locationId'] ?? '').toString());
         if (fromTerm.isNotEmpty) return fromTerm;
       }
     } catch (_) {
       /* ignore */
     }
-    // Fallback: first cached location so live seed still overlays warehouse qty
-    // when login refreshes catalog before a shift is opened.
-    try {
-      final locs = await LocalDb.instance.getLocations();
-      for (final loc in locs) {
-        final id = (loc['id'] ?? loc['_id'] ?? '').toString().trim();
-        if (id.isNotEmpty && id != 'all') return id;
-      }
-    } catch (_) {
-      /* ignore */
-    }
+
+    // Prefer first valid company location when shift has none.
+    if (valid.isNotEmpty) return valid.first;
     return '';
   }
 
@@ -255,10 +320,28 @@ class MasterSyncService extends ChangeNotifier {
   /// qty is 0 — same effective stock as desktop company-scoped catalog.
   Future<int> _seedLiveProducts(String token, String locationId) async {
     try {
-      final res = await PosApiService.instance.fetchAllProducts(
+      var usedLoc = locationId;
+      var res = await PosApiService.instance.fetchAllProducts(
         token,
-        locationId: locationId.isEmpty ? null : locationId,
+        locationId: usedLoc.isEmpty ? null : usedLoc,
       );
+
+      // Stale / wrong location → retry company-wide so Get from Cloud still works.
+      final msg = (res.message).toLowerCase();
+      final locationBad = !res.success &&
+          usedLoc.isNotEmpty &&
+          (msg.contains('location') ||
+              msg.contains('not found') ||
+              msg.contains('access'));
+      final emptyOk = res.success && (res.data == null || res.data!.isEmpty);
+      if ((locationBad || emptyOk) && usedLoc.isNotEmpty) {
+        debugPrint(
+          '[MasterSync] live seed loc=$usedLoc failed (${res.message}) — retry company-wide',
+        );
+        usedLoc = '';
+        res = await PosApiService.instance.fetchAllProducts(token);
+      }
+
       if (!res.success || res.data == null || res.data!.isEmpty) {
         debugPrint(
           '[MasterSync] live product seed skipped: ${res.message}',
@@ -275,11 +358,34 @@ class MasterSyncService extends ChangeNotifier {
       await LocalDb.instance.saveProductsCache(mapped);
       debugPrint(
         '[MasterSync] live seed upserted ${mapped.length} products'
-        '${locationId.isEmpty ? '' : ' (location $locationId)'}',
+        '${usedLoc.isEmpty ? ' (company-wide)' : ' (location $usedLoc)'}',
       );
       return mapped.length;
     } catch (err) {
       debugPrint('[MasterSync] live product seed failed: $err');
+      // Last chance: company-wide if a location was requested.
+      if (locationId.isNotEmpty) {
+        try {
+          final retry = await PosApiService.instance.fetchAllProducts(token);
+          if (retry.success &&
+              retry.data != null &&
+              retry.data!.isNotEmpty) {
+            final mapped = retry.data!
+                .map(_normalizeLiveProduct)
+                .whereType<Map<String, dynamic>>()
+                .toList();
+            if (mapped.isNotEmpty) {
+              await MasterSqliteDb.instance.upsertProducts(mapped);
+              _syncedProductsCount = mapped.length;
+              await LocalDb.instance.saveProductsCache(mapped);
+              debugPrint(
+                '[MasterSync] live seed upserted ${mapped.length} products (company-wide fallback)',
+              );
+              return mapped.length;
+            }
+          }
+        } catch (_) {/* fall through */}
+      }
       return 0;
     }
   }

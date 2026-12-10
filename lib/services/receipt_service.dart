@@ -216,6 +216,8 @@ class ReceiptLineItem {
   final double qty;
   final double unitPrice;
   final double total;
+  final String categoryId;
+  final String categoryName;
 
   const ReceiptLineItem({
     required this.name,
@@ -223,6 +225,8 @@ class ReceiptLineItem {
     required this.qty,
     required this.unitPrice,
     required this.total,
+    this.categoryId = '',
+    this.categoryName = '',
   });
 }
 
@@ -813,6 +817,7 @@ class ReceiptService {
     required Map<String, dynamic> tokenSettings,
     ReceiptTemplate? template,
     bool kitchenCopy = false,
+    String categoryLabel = '',
   }) async {
     final t = (template ?? await loadTemplate()).resolvedWithCompany();
     final paperMm =
@@ -830,6 +835,7 @@ class ReceiptService {
         : (tokenSettings['headerCustomer'] ?? 'TOKEN').toString();
     final footer =
         (tokenSettings['footerText'] ?? '').toString().trim();
+    final cat = categoryLabel.trim();
 
     final dt = sale.createdAt;
     final dateStr =
@@ -837,6 +843,7 @@ class ReceiptService {
     String qtyStr(double v) =>
         v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
     String money(double v) => v.toStringAsFixed(0);
+    final groupTotal = sale.items.fold<double>(0, (s, i) => s + i.total);
 
     final doc = pw.Document();
     doc.addPage(
@@ -859,6 +866,15 @@ class ReceiptService {
               style:
                   pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
             ),
+            if (cat.isNotEmpty) ...[
+              pw.SizedBox(height: 2),
+              pw.Text(
+                cat.toUpperCase(),
+                textAlign: pw.TextAlign.center,
+                style: pw.TextStyle(
+                    fontSize: 10, fontWeight: pw.FontWeight.bold),
+              ),
+            ],
             pw.SizedBox(height: 4),
             pw.Text(
               tokenNumber,
@@ -939,7 +955,7 @@ class ReceiptService {
                     style: pw.TextStyle(
                         fontSize: 9, fontWeight: pw.FontWeight.bold)),
                 pw.Text(
-                  money(sale.total),
+                  money(groupTotal > 0 ? groupTotal : sale.total),
                   style: pw.TextStyle(
                       fontSize: 9, fontWeight: pw.FontWeight.bold),
                 ),
@@ -958,12 +974,57 @@ class ReceiptService {
     return doc.save();
   }
 
+  /// Prefer silent direct print. When [forceDialog] is false, never opens the
+  /// system print preview — throws if no printer is available.
+  Future<void> _printPdfBytes({
+    required Uint8List bytes,
+    required String name,
+    required double widthMm,
+    bool forceDialog = false,
+  }) async {
+    final format = PdfPageFormat(
+      widthMm * PdfPageFormat.mm,
+      double.infinity,
+      marginAll: 4 * PdfPageFormat.mm,
+    );
+
+    if (!forceDialog) {
+      final printers = await Printing.listPrinters();
+      Printer? target;
+      for (final p in printers) {
+        if (p.isAvailable) {
+          target = p;
+          break;
+        }
+      }
+      target ??= printers.isNotEmpty ? printers.first : null;
+      if (target == null) {
+        throw StateError('No printer available for direct print');
+      }
+      await Printing.directPrintPdf(
+        printer: target,
+        name: name,
+        format: format,
+        onLayout: (_) async => bytes,
+      );
+      return;
+    }
+
+    await Printing.layoutPdf(
+      name: name,
+      format: format,
+      onLayout: (_) async => bytes,
+    );
+  }
+
   Future<void> printThermalToken({
     required String tokenNumber,
     required ReceiptSaleData sale,
     Map<String, dynamic>? tokenSettings,
     ReceiptTemplate? template,
     bool kitchenCopy = false,
+    String categoryLabel = '',
+    bool silent = true,
   }) async {
     final cfg = tokenSettings ??
         await PosDataService.instance.getRestaurantTokenSettings();
@@ -974,20 +1035,22 @@ class ReceiptService {
       tokenSettings: cfg,
       template: t,
       kitchenCopy: kitchenCopy,
+      categoryLabel: categoryLabel,
     );
     final paperMm =
         int.tryParse('${cfg['paperWidthMm'] ?? t.thermalPaperWidthMm}') ??
             t.thermalPaperWidthMm;
     final widthMm = paperMm == 58 ? 58.0 : 80.0;
     final label = kitchenCopy ? 'Kitchen' : 'Token';
-    await Printing.layoutPdf(
-      name: '$label-$tokenNumber.pdf',
-      format: PdfPageFormat(
-        widthMm * PdfPageFormat.mm,
-        double.infinity,
-        marginAll: 4 * PdfPageFormat.mm,
-      ),
-      onLayout: (_) async => bytes,
+    final cat = categoryLabel.trim();
+    final jobName = cat.isEmpty
+        ? '$label-$tokenNumber.pdf'
+        : '$label-$tokenNumber-$cat.pdf';
+    await _printPdfBytes(
+      bytes: bytes,
+      name: jobName,
+      widthMm: widthMm,
+      forceDialog: !silent,
     );
   }
 }

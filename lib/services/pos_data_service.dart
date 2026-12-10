@@ -205,6 +205,9 @@ class PosDataService {
     final id = (category['id'] ??
             'local-cat-${DateTime.now().millisecondsSinceEpoch}')
         .toString();
+    final parentId = (category['parentId'] ?? category['categoryId'] ?? '')
+        .toString()
+        .trim();
     final record = {
       ...category,
       'id': id,
@@ -214,7 +217,18 @@ class PosDataService {
       // Category images stay POS-local; flag allows clear on local edit.
       '_localImageUpdate': true,
     };
-    await _sqlite.upsertCategories([record]);
+    if (parentId.isNotEmpty) {
+      // Subcategories live in their own table (Sell sidebar + master sync).
+      await _sqlite.upsertSubcategories([
+        {
+          ...record,
+          'categoryId': parentId,
+          'parentId': parentId,
+        },
+      ]);
+    } else {
+      await _sqlite.upsertCategories([record]);
+    }
     return ApiResponse(
       success: true,
       data: record,
@@ -409,12 +423,21 @@ class PosDataService {
   /// Cloud sales enter `local_sales` only via [pullSalesFromCloud] (Get).
   Future<List<Map<String, dynamic>>> loadSales({
     Map<String, dynamic> query = const {},
+    bool syncRemote = false,
   }) async {
+    if (syncRemote) {
+      try {
+        await pullSalesFromCloud();
+      } catch (err) {
+        debugPrint('[Sales] syncRemote pull failed: $err');
+      }
+    }
+
     final localHistory = await _sqlite.listAllLocalSales();
     final queued = await _localDb.getSalesQueue();
     var merged = _mergeSales(queued, localHistory);
 
-    // Optional client-side filters (returns search) — still no HTTP.
+    // Optional client-side filters (returns search).
     final q = (query['q'] ?? '').toString().trim().toLowerCase();
     if (q.isNotEmpty) {
       merged = merged.where((s) {
@@ -425,6 +448,38 @@ class PosDataService {
       }).toList();
     }
     return merged;
+  }
+
+  /// Company shift history from cloud (paginated).
+  Future<List<Map<String, dynamic>>> loadShiftHistory({
+    int limit = 100,
+  }) async {
+    final token = await _token();
+    if (token.isEmpty) return const [];
+    final out = <Map<String, dynamic>>[];
+    for (var page = 1; page <= 20; page += 1) {
+      final res = await _api.getShiftHistory(token, query: {
+        'page': '$page',
+        'limit': '$limit',
+      });
+      if (!res.success) break;
+      List rows = const [];
+      if (res.data is List) {
+        rows = res.data as List;
+      } else if (res.data is Map) {
+        final m = res.data as Map;
+        final nested = m['shifts'] ?? m['data'] ?? m['items'];
+        if (nested is List) rows = nested;
+      }
+      final maps = rows
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      if (maps.isEmpty) break;
+      out.addAll(maps);
+      if (maps.length < limit) break;
+    }
+    return out;
   }
 
   /// Pull cloud sales into local_sales — used by Get from Cloud only.
@@ -765,7 +820,162 @@ class PosDataService {
     return _api.checkConnectivity(token);
   }
 
-  Future<String?> exportLocalBackup() => _localDb.exportLocalBackup();
+  Future<String?> exportLocalBackup() async {
+    List<Map<String, dynamic>> localSales = const [];
+    try {
+      localSales = await _sqlite.listAllLocalSales();
+    } catch (err) {
+      debugPrint('[Backup] listAllLocalSales failed: $err');
+    }
+    return _localDb.exportLocalBackup(localSales: localSales);
+  }
+
+  /// Settings → Get from Cloud: force-pull catalog, parties, held sales & sales.
+  /// Returns a summary map for UI logging (products/customers/sales/…).
+  Future<Map<String, dynamic>> pullAllFromCloud() async {
+    final token = await _token();
+    if (token.isEmpty) {
+      return {'ok': false, 'message': 'Not signed in'};
+    }
+    final online = await _api.checkConnectivity(token);
+    if (!online) {
+      return {'ok': false, 'message': 'Offline — cannot fetch from cloud'};
+    }
+
+    // Best-effort push so local edits are not lost, but never block the pull
+    // if push fails (e.g. missing products on server).
+    try {
+      await pushAllPendingLocalData(tokenOverride: token);
+    } catch (err) {
+      debugPrint('[GetCloud] push-before-pull failed: $err');
+    }
+
+    String? locId;
+    try {
+      final shift = await _localDb.getActiveShift();
+      final raw = (shift?['locationId'] ??
+              (shift?['terminal'] is Map
+                  ? (shift!['terminal'] as Map)['locationId']
+                  : '') ??
+              '')
+          .toString()
+          .trim();
+      locId = raw.isEmpty ? null : raw;
+    } catch (_) {
+      locId = null;
+    }
+
+    final catalog = await MasterSyncService.instance.refreshCatalog(
+      token,
+      forceFull: true,
+      locationId: locId,
+    );
+
+    // Extra pulls that refreshCatalog may not cover / may have skipped.
+    List cats = const [];
+    List custs = const [];
+    List sups = const [];
+    try {
+      cats = await loadCategories(forceRefresh: true);
+    } catch (err) {
+      debugPrint('[GetCloud] categories: $err');
+    }
+    try {
+      custs = await loadCustomers(forceRefresh: true);
+    } catch (err) {
+      debugPrint('[GetCloud] customers: $err');
+    }
+    try {
+      sups = await loadSuppliers(forceRefresh: true);
+    } catch (err) {
+      debugPrint('[GetCloud] suppliers: $err');
+    }
+    try {
+      await loadHeldSales(forceRefresh: true);
+    } catch (err) {
+      debugPrint('[GetCloud] held: $err');
+    }
+
+    Map<String, int> salesPull = const {'imported': 0, 'total': 0};
+    try {
+      salesPull = await pullSalesFromCloud();
+    } catch (err) {
+      debugPrint('[GetCloud] sales: $err');
+    }
+
+    final counts = catalog.isNotEmpty
+        ? catalog
+        : await _sqlite.getCatalogCounts();
+    final products = counts['products'] ?? 0;
+    final categories = counts['categories'] ?? cats.length;
+    final customers = counts['customers'] ?? custs.length;
+
+    final ok = products > 0 ||
+        categories > 0 ||
+        customers > 0 ||
+        (salesPull['total'] ?? 0) > 0 ||
+        sups.isNotEmpty;
+
+    return {
+      'ok': ok,
+      'message': ok
+          ? 'Updated from cloud'
+          : 'Cloud returned little/no data for this company',
+      'products': products,
+      'categories': categories,
+      'customers': customers,
+      'suppliers': sups.length,
+      'sales': salesPull['total'] ?? 0,
+      'salesImported': salesPull['imported'] ?? 0,
+      'pending': await getPendingSyncCount(),
+    };
+  }
+
+  /// Restore a JSON backup file. Also re-imports `localSales` into SQLite.
+  Future<Map<String, dynamic>> importLocalBackup(String filePath) async {
+    final result = await _localDb.importLocalBackup(filePath);
+    if (result['ok'] != true) return result;
+
+    final sales = result['localSales'];
+    var importedSales = 0;
+    if (sales is List) {
+      for (final row in sales.whereType<Map>()) {
+        try {
+          await _sqlite.upsertLocalSaleFromCloud(
+            Map<String, dynamic>.from(row),
+          );
+          importedSales += 1;
+        } catch (err) {
+          debugPrint('[Backup] restore sale failed: $err');
+        }
+      }
+    }
+
+    // Refresh SQLite master tables from restored JSON caches when present.
+    try {
+      final products = await _localDb.getProductsCache();
+      if (products.isNotEmpty) {
+        await _sqlite.upsertProducts(products);
+      }
+      final customers = await _localDb.getCustomersCache();
+      if (customers.isNotEmpty) {
+        await _sqlite.upsertCustomers(customers);
+      }
+      final categories = await _localDb.getCategoriesCache();
+      if (categories.isNotEmpty) {
+        await _sqlite.upsertCategories(categories);
+      }
+    } catch (err) {
+      debugPrint('[Backup] sqlite cache seed after restore failed: $err');
+    }
+
+    return {
+      ...result,
+      'importedSales': importedSales,
+      'message':
+          '${result['message'] ?? 'Restored'}${importedSales > 0 ? ' · $importedSales sales' : ''}',
+    };
+  }
 
   /// Pushes all locally queued/pending records (master data, sales, returns,
   /// stock, customers, suppliers, shifts, accounts) to the cloud.

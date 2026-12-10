@@ -1,6 +1,10 @@
+import 'dart:io';
+
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 // ── Colors aligned with desktop POS Settings + Flutter POS shell ─────
 class SetColors {
@@ -317,6 +321,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _lastPush = 'Never';
   String _lastGet = 'Never';
   final List<String> _syncLogs = [];
+  bool _pushing = false;
+  bool _getting = false;
+  bool _retrying = false;
+  bool _backingUp = false;
+  bool _restoring = false;
 
   // Backup
   bool _scheduledBackup = false;
@@ -374,16 +383,215 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return '$prefix${numVal.toString().padLeft(pad, '0')}';
   }
 
-  void _toast(String msg) {
+  void _toast(String msg, {bool isError = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg),
+        backgroundColor: isError ? SetColors.red : null,
         behavior: SnackBarBehavior.floating,
-        duration: const Duration(milliseconds: 1600),
+        duration: Duration(milliseconds: isError ? 2800 : 1800),
       ),
     );
+  }
+
+  Future<void> _pushToCloud() async {
+    if (_pushing || _getting) return;
+    setState(() => _pushing = true);
+    try {
+      final online = await PosDataService.instance.checkOnline();
+      if (!online) {
+        if (!mounted) return;
+        setState(() {
+          _connectionStatus = 'Offline';
+          _syncLogs.insert(0, 'Push skipped — device is offline.');
+        });
+        _toast('Offline — queued items will sync when online', isError: true);
+        return;
+      }
+      await PosDataService.instance.syncAllPending();
+      final pending = await PosDataService.instance.getPendingSyncCount();
+      if (!mounted) return;
+      setState(() {
+        _connectionStatus = 'Online';
+        _pendingSync = pending;
+        _lastPush = 'Just now';
+        _syncLogs.insert(0, 'Pushed pending local records to ERP cloud.');
+      });
+      _toast(pending == 0
+          ? 'Pushed to cloud — nothing pending'
+          : 'Pushed to cloud — $pending still pending');
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _syncLogs.insert(0, 'Push failed: $err'));
+      _toast('Push failed: $err', isError: true);
+    } finally {
+      if (mounted) setState(() => _pushing = false);
+    }
+  }
+
+  Future<void> _getFromCloud() async {
+    if (_pushing || _getting) return;
+    setState(() {
+      _getting = true;
+      _syncLogs.insert(0, 'Getting from cloud…');
+    });
+    try {
+      final result = await PosDataService.instance.pullAllFromCloud();
+      if (!mounted) return;
+      final ok = result['ok'] == true;
+      final msg = (result['message'] ?? '').toString();
+      final offline = msg.toLowerCase().contains('offline');
+      final products = result['products'] ?? 0;
+      final categories = result['categories'] ?? 0;
+      final customers = result['customers'] ?? 0;
+      final suppliers = result['suppliers'] ?? 0;
+      final sales = result['sales'] ?? 0;
+      final pending = result['pending'];
+      setState(() {
+        _connectionStatus = offline ? 'Offline' : 'Online';
+        if (pending is int) _pendingSync = pending;
+        _lastGet = 'Just now';
+        _syncLogs.insert(
+          0,
+          ok
+              ? 'Get complete — $products products, $categories categories, $customers customers, $suppliers suppliers, $sales sales.'
+              : 'Get issue — ${msg.isNotEmpty ? msg : 'little/no cloud data for this company'}',
+        );
+      });
+      _toast(
+        ok
+            ? 'Local data updated from cloud ($products products)'
+            : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
+        isError: !ok,
+      );
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _syncLogs.insert(0, 'Get failed: $err'));
+      _toast('Get failed: $err', isError: true);
+    } finally {
+      if (mounted) setState(() => _getting = false);
+    }
+  }
+
+  Future<void> _downloadBackup() async {
+    if (_backingUp || _restoring) return;
+    setState(() => _backingUp = true);
+    try {
+      final path = await PosDataService.instance.exportLocalBackup();
+      if (!mounted) return;
+      if (path == null || path.isEmpty) {
+        _toast('Could not export backup', isError: true);
+        return;
+      }
+      final file = File(path);
+      if (!await file.exists()) {
+        _toast('Backup file missing after export', isError: true);
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      final fileName = file.uri.pathSegments.last;
+      // Prefer native Save dialog; fall back to share sheet.
+      Uri? savedUri;
+      try {
+        savedUri = await FilePicker.saveFile(
+          dialogTitle: 'Save POS backup',
+          fileName: fileName,
+          bytes: bytes,
+          mimeType: 'application/json',
+        );
+      } catch (_) {
+        savedUri = null;
+      }
+      if (!mounted) return;
+      if (savedUri != null) {
+        _toast('Backup saved: $fileName');
+        return;
+      }
+      if (!mounted) return;
+      final box = context.findRenderObject() as RenderBox?;
+      final origin = box != null
+          ? box.localToGlobal(Offset.zero) & box.size
+          : null;
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(path, mimeType: 'application/json')],
+          subject: 'POS backup',
+          text: 'BisonTechs POS backup $fileName',
+          sharePositionOrigin: origin,
+        ),
+      );
+      if (!mounted) return;
+      _toast('Backup ready to share: $fileName');
+    } catch (err) {
+      _toast('Backup failed: $err', isError: true);
+    } finally {
+      if (mounted) setState(() => _backingUp = false);
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    if (_backingUp || _restoring) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restore backup?'),
+        content: const Text(
+          'This replaces local POS data on this device with the selected backup file. Cloud server data is not changed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: SetColors.amber),
+            child: const Text('Select file'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['json'],
+      dialogTitle: 'Select POS backup (.json)',
+    );
+    if (picked.isEmpty) return;
+    final path = picked.first.path;
+    if (path == null || path.isEmpty) {
+      _toast('Could not read selected file path', isError: true);
+      return;
+    }
+
+    setState(() => _restoring = true);
+    try {
+      final result = await PosDataService.instance.importLocalBackup(path);
+      if (!mounted) return;
+      final ok = result['ok'] == true;
+      if (ok) {
+        final pending = await PosDataService.instance.getPendingSyncCount();
+        setState(() {
+          _pendingSync = pending;
+          _syncLogs.insert(
+            0,
+            'Restored backup: ${result['message'] ?? 'OK'}',
+          );
+        });
+      }
+      _toast(
+        (result['message'] ?? (ok ? 'Backup restored' : 'Restore failed'))
+            .toString(),
+        isError: !ok,
+      );
+    } catch (err) {
+      _toast('Restore failed: $err', isError: true);
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
   }
 
   @override
@@ -845,84 +1053,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _btn('↑ Push to Cloud', SetColors.teal, () async {
-                  final online = await PosDataService.instance.checkOnline();
-                  if (!online) {
-                    if (!mounted) return;
-                    setState(() {
-                      _connectionStatus = 'Offline';
-                      _syncLogs.insert(
-                          0, 'Push skipped — device is offline.');
-                    });
-                    _toast('Offline — queued items will sync when online');
-                    return;
-                  }
-                  await PosDataService.instance.syncAllPending();
-                  final pending =
-                      await PosDataService.instance.getPendingSyncCount();
-                  if (!mounted) return;
-                  setState(() {
-                    _connectionStatus = 'Online';
-                    _pendingSync = pending;
-                    _lastPush = 'Just now';
-                    _syncLogs.insert(
-                        0, 'Pushed pending local records to ERP cloud.');
-                  });
-                  _toast('Pushed local records to cloud');
-                }),
-                _btn('↓ Get from Cloud', SetColors.brand, () async {
-                  final online = await PosDataService.instance.checkOnline();
-                  if (!online) {
-                    if (!mounted) return;
-                    setState(() {
-                      _connectionStatus = 'Offline';
-                      _syncLogs.insert(
-                          0, 'Get skipped — device is offline.');
-                    });
-                    _toast('Offline — cannot fetch from cloud');
-                    return;
-                  }
-                  // Get from Cloud: download catalog/stock/customers/sales into local DB.
-                  // Retail pages then read that local data only (no API on open).
-                  await PosDataService.instance.pushAllPendingLocalData();
-                  final prods = await PosDataService.instance
-                      .loadProducts(forceRefresh: true, limit: 1);
-                  final cats = await PosDataService.instance
-                      .loadCategories(forceRefresh: true);
-                  final custs = await PosDataService.instance
-                      .loadCustomers(forceRefresh: true);
-                  final sups = await PosDataService.instance
-                      .loadSuppliers(forceRefresh: true);
-                  await PosDataService.instance.loadHeldSales(forceRefresh: true);
-                  final salesPull =
-                      await PosDataService.instance.pullSalesFromCloud();
-                  final stats =
-                      await PosDataService.instance.getProductStats();
-                  final totalProds = stats['all'] ?? prods.length;
-                  final salesTotal = salesPull['total'] ?? 0;
-                  if (!mounted) return;
-                  setState(() {
-                    _connectionStatus = 'Online';
-                    _lastGet = 'Just now';
-                    _syncLogs.insert(
-                      0,
-                      'Get complete — $totalProds products, ${cats.length} categories, ${custs.length} customers, ${sups.length} suppliers, $salesTotal sales (live stock seeded).',
-                    );
-                  });
-                  _toast('Local data updated from cloud');
-                }),
-                _btn('↻ Retry failed', SetColors.amber, () async {
-                  await PosDataService.instance.syncAllPending();
-                  final pending =
-                      await PosDataService.instance.getPendingSyncCount();
-                  if (!mounted) return;
-                  setState(() {
-                    _pendingSync = pending;
-                    _failedSync = 0;
-                    _syncLogs.insert(0, 'Retried pending sync items.');
-                  });
-                  _toast('Sync retry completed');
-                }),
+                _btn(
+                  _pushing ? 'Pushing…' : '↑ Push to Cloud',
+                  SetColors.teal,
+                  _pushToCloud,
+                  loading: _pushing,
+                  enabled: !_getting && !_retrying,
+                ),
+                _btn(
+                  _getting ? 'Getting…' : '↓ Get from Cloud',
+                  SetColors.brand,
+                  _getFromCloud,
+                  loading: _getting,
+                  enabled: !_pushing && !_retrying,
+                ),
+                _btn(
+                  _retrying ? 'Retrying…' : '↻ Retry failed',
+                  SetColors.amber,
+                  () async {
+                    if (_retrying || _pushing || _getting) return;
+                    setState(() => _retrying = true);
+                    try {
+                      await PosDataService.instance.syncAllPending();
+                      final pending =
+                          await PosDataService.instance.getPendingSyncCount();
+                      if (!mounted) return;
+                      setState(() {
+                        _pendingSync = pending;
+                        _failedSync = 0;
+                        _syncLogs.insert(0, 'Retried pending sync items.');
+                      });
+                      _toast('Sync retry completed');
+                    } finally {
+                      if (mounted) setState(() => _retrying = false);
+                    }
+                  },
+                  loading: _retrying,
+                  enabled: !_pushing && !_getting,
+                ),
               ],
             ),
             const SizedBox(height: 12),
@@ -972,7 +1140,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.green,
           tagBg: SetColors.greenBg,
           subtitle:
-              'Complete company backup (.zip) — save to storage/USB and restore anytime.',
+              'Complete company backup (.json) — share/save the file, then restore anytime.',
           children: [
             Container(
               width: double.infinity,
@@ -1006,16 +1174,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                _btn('⬇ Download backup file', SetColors.teal, () async {
-                  final path =
-                      await PosDataService.instance.exportLocalBackup();
-                  if (!mounted) return;
-                  _toast(path != null
-                      ? 'Backup saved: ${path.split('/').last}'
-                      : 'Could not export backup');
-                }),
-                _btn('⬆ Restore from backup file', SetColors.amber,
-                    () => _toast('Select a .zip backup to restore')),
+                _btn(
+                  _backingUp ? 'Preparing backup…' : '⬇ Download backup file',
+                  SetColors.teal,
+                  _downloadBackup,
+                  loading: _backingUp,
+                  enabled: !_restoring,
+                ),
+                _btn(
+                  _restoring
+                      ? 'Restoring…'
+                      : '⬆ Restore from backup file',
+                  SetColors.amber,
+                  _restoreBackup,
+                  loading: _restoring,
+                  enabled: !_backingUp,
+                ),
               ],
             ),
           ],
@@ -1362,21 +1536,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _btn(String label, Color bg, VoidCallback onPressed) {
+  Widget _btn(
+    String label,
+    Color bg,
+    VoidCallback onPressed, {
+    bool loading = false,
+    bool enabled = true,
+  }) {
+    final canTap = enabled && !loading;
     return SizedBox(
       height: 36,
       child: ElevatedButton(
-        onPressed: onPressed,
+        onPressed: canTap ? onPressed : null,
         style: ElevatedButton.styleFrom(
           backgroundColor: bg,
           foregroundColor: Colors.white,
+          disabledBackgroundColor: bg.withValues(alpha: 0.55),
+          disabledForegroundColor: Colors.white70,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           textStyle:
               const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
           shape: const StadiumBorder(),
         ),
-        child: Text(label),
+        child: loading
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(label),
+                ],
+              )
+            : Text(label),
       ),
     );
   }

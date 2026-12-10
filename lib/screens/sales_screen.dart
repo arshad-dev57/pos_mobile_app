@@ -1,4 +1,5 @@
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
+import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
@@ -209,8 +210,9 @@ class SalesScreen extends StatefulWidget {
 class _SalesScreenState extends State<SalesScreen> {
   final _searchCtrl = TextEditingController();
   String _search = '';
-  DateTime? _dateFrom;
-  DateTime? _dateTo;
+  DateTime? _dateFrom = BusinessDay.periodStart();
+  DateTime? _dateTo =
+      BusinessDay.periodEnd().subtract(const Duration(milliseconds: 1));
   int _pageSize = 25;
   int _page = 1;
   bool _loading = false;
@@ -233,8 +235,9 @@ class _SalesScreenState extends State<SalesScreen> {
   Future<void> _loadSales() async {
     setState(() => _loading = true);
     try {
-      // No page/limit → service fetches all pages so KPIs match the dashboard.
-      final rows = await PosDataService.instance.loadSales();
+      // Pull cloud sales so register matches live backend (local-first merge).
+      final rows =
+          await PosDataService.instance.loadSales(syncRemote: true);
       if (!mounted) return;
       setState(() {
         _allSales = rows.map(_SaleRow.fromMap).toList();
@@ -249,17 +252,10 @@ class _SalesScreenState extends State<SalesScreen> {
   List<_SaleRow> get _filtered {
     return _allSales.where((s) {
       if (_dateFrom != null && s.createdAt != null) {
-        final d = DateTime(
-            s.createdAt!.year, s.createdAt!.month, s.createdAt!.day);
-        final from =
-            DateTime(_dateFrom!.year, _dateFrom!.month, _dateFrom!.day);
-        if (d.isBefore(from)) return false;
+        if (s.createdAt!.isBefore(_dateFrom!)) return false;
       }
       if (_dateTo != null && s.createdAt != null) {
-        final d = DateTime(
-            s.createdAt!.year, s.createdAt!.month, s.createdAt!.day);
-        final to = DateTime(_dateTo!.year, _dateTo!.month, _dateTo!.day);
-        if (d.isAfter(to)) return false;
+        if (s.createdAt!.isAfter(_dateTo!)) return false;
       }
       if (_search.isNotEmpty) {
         final q = _search;
@@ -302,9 +298,21 @@ class _SalesScreenState extends State<SalesScreen> {
     if (picked == null || !mounted) return;
     setState(() {
       if (isFrom) {
-        _dateFrom = picked;
+        // Business-day start at 10:00
+        _dateFrom = DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          BusinessDay.startHour,
+        );
       } else {
-        _dateTo = picked;
+        // Inclusive end = next calendar day 10:00 − 1ms
+        _dateTo = DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          BusinessDay.startHour,
+        ).add(const Duration(days: 1, milliseconds: -1));
       }
       _page = 1;
     });
@@ -314,7 +322,9 @@ class _SalesScreenState extends State<SalesScreen> {
     if (d == null) return placeholder;
     final mm = d.month.toString().padLeft(2, '0');
     final dd = d.day.toString().padLeft(2, '0');
-    return '${d.year}-$mm-$dd';
+    final hh = d.hour.toString().padLeft(2, '0');
+    final min = d.minute.toString().padLeft(2, '0');
+    return '${d.year}-$mm-$dd $hh:$min';
   }
 
   @override
@@ -449,12 +459,22 @@ class _SalesScreenState extends State<SalesScreen> {
                     ),
                   ),
                   _dateChip(
-                    label: _fmtShortDate(_dateFrom, 'From date'),
+                    label: 'Today 10→10',
+                    onTap: () => setState(() {
+                      final now = DateTime.now();
+                      _dateFrom = BusinessDay.periodStart(now);
+                      _dateTo = BusinessDay.periodEnd(now)
+                          .subtract(const Duration(milliseconds: 1));
+                      _page = 1;
+                    }),
+                  ),
+                  _dateChip(
+                    label: _fmtShortDate(_dateFrom, 'From 10:00'),
                     onTap: () => _pickDate(isFrom: true),
                   ),
                   const Text('–', style: TextStyle(color: SalesColors.muted)),
                   _dateChip(
-                    label: _fmtShortDate(_dateTo, 'To date'),
+                    label: _fmtShortDate(_dateTo, 'To 10:00'),
                     onTap: () => _pickDate(isFrom: false),
                   ),
                   if (_dateFrom != null || _dateTo != null)
@@ -464,7 +484,7 @@ class _SalesScreenState extends State<SalesScreen> {
                         _dateTo = null;
                         _page = 1;
                       }),
-                      child: const Text('Clear dates'),
+                      child: const Text('All dates'),
                     ),
                   SizedBox(
                     width: 135,

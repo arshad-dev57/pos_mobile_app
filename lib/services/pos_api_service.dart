@@ -464,6 +464,17 @@ class PosApiService {
   Future<ApiResponse<dynamic>> listCompanyUsers(String token) =>
       _api.authRequest(token, 'GET', '/api/admin/users');
 
+  Future<ApiResponse<dynamic>> createCompanyUser(
+    String token,
+    Map<String, dynamic> body,
+  ) =>
+      _api.authRequest(
+        token,
+        'POST',
+        '/api/admin/users',
+        body: body,
+      );
+
   Future<ApiResponse<dynamic>> updateCompanyUser(
     String token,
     String userId,

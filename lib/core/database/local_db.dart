@@ -425,7 +425,12 @@ class LocalDb {
     return lists.fold<int>(0, (sum, l) => sum + l.length);
   }
 
-  Future<String?> exportLocalBackup() async {
+  Future<String?> exportLocalBackup({
+    List<Map<String, dynamic>> localSales = const [],
+  }) async {
+    if (_dbPath.isEmpty) {
+      await initialize();
+    }
     if (_dbPath.isEmpty) return null;
     try {
       final backupDir = Directory(p.join(_basePath, 'backups'));
@@ -433,11 +438,16 @@ class LocalDb {
         await backupDir.create(recursive: true);
       }
       final payload = <String, dynamic>{
+        'format': 'bison_pos_backup_v1',
         'companyId': _activeCompanyId,
         'exportedAt': DateTime.now().toIso8601String(),
         'posSettings': await getPosSettings(),
         'receiptSettings': await getReceiptSettings(),
         'tokenSettings': await getRestaurantTokenSettings(),
+        'taxContext': await getTaxContext(),
+        'activeShift': await getActiveShift(),
+        'locations': await getLocations(),
+        'terminals': await getTerminals(),
         'products': await getProductsCache(),
         'categories': await getCategoriesCache(),
         'customers': await getCustomersCache(),
@@ -446,6 +456,13 @@ class LocalDb {
         'returnsQueue': await getReturnsQueue(),
         'heldQueue': await getHeldQueue(),
         'stockMovements': await getStockMovements(),
+        'stockQueue': await getStockQueue(),
+        'customerQueue': await getCustomerQueue(),
+        'supplierQueue': await getSupplierQueue(),
+        'shiftsQueue': await getShiftsQueue(),
+        'accountsLedger': await getAccountsLedger(),
+        'accountsQueue': await getAccountsQueue(),
+        'localSales': localSales,
       };
       final ts = DateTime.now()
           .toIso8601String()
@@ -453,11 +470,163 @@ class LocalDb {
           .split('.')
           .first;
       final outFile = File(p.join(backupDir.path, 'bison_pos_backup_$ts.json'));
-      await outFile.writeAsString(jsonEncode(payload));
+      await outFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(payload),
+      );
       return outFile.path;
     } catch (err) {
       debugPrint('[LocalDb] exportLocalBackup failed: $err');
       return null;
+    }
+  }
+
+  /// Restore a previously exported POS JSON backup into this company scope.
+  /// Returns a short result map: `{ok, message, restoredKeys}`.
+  Future<Map<String, dynamic>> importLocalBackup(String filePath) async {
+    if (_dbPath.isEmpty) {
+      await initialize();
+    }
+    if (_dbPath.isEmpty) {
+      return {'ok': false, 'message': 'Local database is not ready'};
+    }
+    try {
+      final file = File(filePath);
+      if (!await file.exists()) {
+        return {'ok': false, 'message': 'Backup file not found'};
+      }
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) {
+        return {'ok': false, 'message': 'Backup file is empty'};
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        return {'ok': false, 'message': 'Invalid backup format'};
+      }
+      final payload = Map<String, dynamic>.from(decoded);
+      final format = (payload['format'] ?? '').toString();
+      final hasCore = payload.containsKey('products') ||
+          payload.containsKey('salesQueue') ||
+          payload.containsKey('posSettings') ||
+          payload.containsKey('localSales');
+      if (!hasCore && format.isEmpty) {
+        return {
+          'ok': false,
+          'message': 'Not a valid POS backup file',
+        };
+      }
+
+      List<Map<String, dynamic>> asMaps(dynamic v) {
+        if (v is! List) return const [];
+        return v
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+
+      Map<String, dynamic>? asMapOrNull(dynamic v) {
+        if (v is Map) return Map<String, dynamic>.from(v);
+        return null;
+      }
+
+      final restored = <String>[];
+
+      if (payload['posSettings'] is Map) {
+        await savePosSettings(Map<String, dynamic>.from(payload['posSettings']));
+        restored.add('posSettings');
+      }
+      if (payload.containsKey('receiptSettings')) {
+        await saveReceiptSettings(asMapOrNull(payload['receiptSettings']));
+        restored.add('receiptSettings');
+      }
+      if (payload['tokenSettings'] is Map) {
+        await saveRestaurantTokenSettings(
+          Map<String, dynamic>.from(payload['tokenSettings']),
+        );
+        restored.add('tokenSettings');
+      }
+      if (payload.containsKey('taxContext')) {
+        await saveTaxContext(asMapOrNull(payload['taxContext']));
+        restored.add('taxContext');
+      }
+      if (payload.containsKey('activeShift')) {
+        await saveActiveShift(asMapOrNull(payload['activeShift']));
+        restored.add('activeShift');
+      }
+      if (payload.containsKey('locations')) {
+        await saveLocations(asMaps(payload['locations']));
+        restored.add('locations');
+      }
+      if (payload.containsKey('terminals')) {
+        await saveTerminals(asMaps(payload['terminals']));
+        restored.add('terminals');
+      }
+      if (payload.containsKey('products')) {
+        await saveProductsCache(asMaps(payload['products']));
+        restored.add('products');
+      }
+      if (payload.containsKey('categories')) {
+        await saveCategoriesCache(asMaps(payload['categories']));
+        restored.add('categories');
+      }
+      if (payload.containsKey('customers')) {
+        await saveCustomersCache(asMaps(payload['customers']));
+        restored.add('customers');
+      }
+      if (payload.containsKey('suppliers')) {
+        await saveSuppliersCache(asMaps(payload['suppliers']));
+        restored.add('suppliers');
+      }
+      if (payload.containsKey('salesQueue')) {
+        await saveSalesQueue(asMaps(payload['salesQueue']));
+        restored.add('salesQueue');
+      }
+      if (payload.containsKey('returnsQueue')) {
+        await saveReturnsQueue(asMaps(payload['returnsQueue']));
+        restored.add('returnsQueue');
+      }
+      if (payload.containsKey('heldQueue')) {
+        await saveHeldQueue(asMaps(payload['heldQueue']));
+        restored.add('heldQueue');
+      }
+      if (payload.containsKey('stockMovements')) {
+        await saveStockMovements(asMaps(payload['stockMovements']));
+        restored.add('stockMovements');
+      }
+      if (payload.containsKey('stockQueue')) {
+        await saveStockQueue(asMaps(payload['stockQueue']));
+        restored.add('stockQueue');
+      }
+      if (payload.containsKey('customerQueue')) {
+        await saveCustomerQueue(asMaps(payload['customerQueue']));
+        restored.add('customerQueue');
+      }
+      if (payload.containsKey('supplierQueue')) {
+        await saveSupplierQueue(asMaps(payload['supplierQueue']));
+        restored.add('supplierQueue');
+      }
+      if (payload.containsKey('shiftsQueue')) {
+        await saveShiftsQueue(asMaps(payload['shiftsQueue']));
+        restored.add('shiftsQueue');
+      }
+      if (payload.containsKey('accountsLedger')) {
+        await saveAccountsLedger(asMaps(payload['accountsLedger']));
+        restored.add('accountsLedger');
+      }
+      if (payload.containsKey('accountsQueue')) {
+        await saveAccountsQueue(asMaps(payload['accountsQueue']));
+        restored.add('accountsQueue');
+      }
+
+      return {
+        'ok': true,
+        'message': 'Backup restored (${restored.length} sections)',
+        'restoredKeys': restored,
+        'localSales': asMaps(payload['localSales']),
+        'companyId': (payload['companyId'] ?? '').toString(),
+      };
+    } catch (err) {
+      debugPrint('[LocalDb] importLocalBackup failed: $err');
+      return {'ok': false, 'message': 'Restore failed: $err'};
     }
   }
 }

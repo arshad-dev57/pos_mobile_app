@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../core/database/local_db.dart';
 import '../core/database/master_sqlite_db.dart';
+import '../core/permissions/pos_page_permissions.dart';
 import '../core/storage/auth_store.dart';
 import '../models/auth_models.dart';
 import '../services/backend_api_service.dart';
@@ -154,6 +155,35 @@ class AuthController extends ChangeNotifier {
     if (u == null) return false;
     final role = (u['role'] ?? '').toString().toLowerCase().trim();
     return isAdminUser(u) || role == 'manager';
+  }
+
+  /// Page keys granted to the signed-in user (`canView`).
+  Set<String> grantedPosPages([Map<String, dynamic>? user]) {
+    final u = user ?? _session?.user;
+    return PosPagePermissions.grantedPagesFromUser(u);
+  }
+
+  /// Admin / owner / manager see every POS page.
+  /// Others need an explicit `pos-*` permission (or legacy `pos` / `pos-register`).
+  /// Users with **no** permission rows keep a safe cashier default so existing
+  /// accounts are not locked out until admin re-allots.
+  bool canViewPosPage(String page, [Map<String, dynamic>? user]) {
+    final u = user ?? _session?.user;
+    if (u == null) return false;
+    if (isAdminUser(u) || isManagerUser(u)) return true;
+    final key = page.trim().toLowerCase();
+    if (key.isEmpty) return false;
+    final granted = grantedPosPages(u);
+    if (granted.isEmpty) {
+      return PosPagePermissions.defaultCashierPages().contains(key);
+    }
+    return granted.contains(key);
+  }
+
+  bool canViewNavIndex(int index, [Map<String, dynamic>? user]) {
+    final perm = PosPagePermissions.byNavIndex(index);
+    if (perm == null) return true;
+    return canViewPosPage(perm.page, user);
   }
 
   String _currentUserId(Map<String, dynamic>? user) {
@@ -702,9 +732,15 @@ class AuthController extends ChangeNotifier {
           ? Map<String, dynamic>.from(me['businessDetails'] as Map)
           : <String, dynamic>{};
 
+      // `/me` does not return permissions — keep login permissions.
+      final loginPerms = user['permissions'];
+      final mePerms = me['permissions'];
       return <String, dynamic>{
         ...user,
         ...me,
+        'permissions': (mePerms is List && mePerms.isNotEmpty)
+            ? mePerms
+            : loginPerms,
         'company': {...userCompany, ...meCompany},
         'businessDetails': {...userBiz, ...meBiz},
         'organizationName': (me['organizationName'] ??

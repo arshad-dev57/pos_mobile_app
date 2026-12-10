@@ -1,10 +1,13 @@
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/controllers/shift_controller.dart';
+import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
+import 'package:bisonstechs_pos_mobile/core/permissions/pos_page_permissions.dart';
 import 'package:bisonstechs_pos_mobile/screens/accounts_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_admin_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_homepage_screen.dart';
+import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -105,35 +108,41 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
 
   @override
   Widget build(BuildContext context) {
-    final mq = MediaQuery.of(context);
-    final w = mq.size.width;
-    _screenH = mq.size.height;
+    return ListenableBuilder(
+      listenable: LocaleController.instance,
+      builder: (context, _) {
+        final mq = MediaQuery.of(context);
+        final w = mq.size.width;
+        _screenH = mq.size.height;
 
-    final screen = w >= 1000
-        ? Screen.expanded
-        : (w >= 600 ? Screen.medium : Screen.compact);
+        final screen = w >= 1000
+            ? Screen.expanded
+            : (w >= 600 ? Screen.medium : Screen.compact);
 
-    // Phone: width ke hisaab se halka scale (small/large phones),
-    // Tablet portrait: thora bara, Expanded: 1.0
-    final k = screen == Screen.compact
-        ? (w / 390).clamp(0.88, 1.1).toDouble()
-        : (screen == Screen.medium ? 1.12 : 1.0);
-    s = Rx(k);
+        // Phone: width ke hisaab se halka scale (small/large phones),
+        // Tablet portrait: thora bara, Expanded: 1.0
+        final k = screen == Screen.compact
+            ? (w / 390).clamp(0.88, 1.1).toDouble()
+            : (screen == Screen.medium ? 1.12 : 1.0);
+        s = Rx(k);
 
-    return MediaQuery(
-      // System font size bohat bara ho to layout na tootay
-      data: mq.copyWith(textScaler: mq.textScaler.clamp(maxScaleFactor: 1.2)),
-      child: Scaffold(
-        backgroundColor: const Color(0xFFF1F5F9),
-        body: screen == Screen.expanded
-            ? Row(
-                children: [
-                  Expanded(flex: 5, child: _HeroPanel(s: s)),
-                  Expanded(flex: 6, child: _formSide(screen)),
-                ],
-              )
-            : _formSide(screen),
-      ),
+        return MediaQuery(
+          // System font size bohat bara ho to layout na tootay
+          data:
+              mq.copyWith(textScaler: mq.textScaler.clamp(maxScaleFactor: 1.2)),
+          child: Scaffold(
+            backgroundColor: const Color(0xFFF1F5F9),
+            body: screen == Screen.expanded
+                ? Row(
+                    children: [
+                      Expanded(flex: 5, child: _HeroPanel(s: s)),
+                      Expanded(flex: 6, child: _formSide(screen)),
+                    ],
+                  )
+                : _formSide(screen),
+          ),
+        );
+      },
     );
   }
 
@@ -250,7 +259,7 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
                     child: Text(
                       _ctrl.userDisplayName.isNotEmpty
                           ? _ctrl.userDisplayName
-                          : 'Cashier',
+                          : context.t('Cashier'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -265,6 +274,8 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
             ],
           ),
         ),
+        const SizedBox(width: 8),
+        const LanguagePicker(compact: true),
       ],
     );
   }
@@ -612,21 +623,24 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
         crossAxisAlignment: WrapCrossAlignment.center,
         runSpacing: s(2),
         children: [
-          _linkButton(
-            icon: Icons.account_balance_wallet_rounded,
-            label: 'Accounts',
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const AccountsModuleScreen(),
-                ),
-              );
-            },
-          ),
-          if (_ctrl.isAdmin)
+          if (AuthController.instance
+              .canViewPosPage(PosPagePermissions.accounts))
+            _linkButton(
+              icon: Icons.account_balance_wallet_rounded,
+              label: context.t('Accounts'),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const AccountsModuleScreen(),
+                  ),
+                );
+              },
+            ),
+          if (AuthController.instance
+              .canViewPosPage(PosPagePermissions.admin))
             _linkButton(
               icon: Icons.grid_view_rounded,
-              label: 'POS Management (Admin)',
+              label: context.t('POS Management (Admin)'),
               onTap: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const PosAdminScreen()),
@@ -635,7 +649,7 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
             ),
           _linkButton(
             icon: Icons.logout_rounded,
-            label: 'Sign out',
+            label: context.t('Sign out'),
             color: C.danger,
             onTap: _signOut,
           ),

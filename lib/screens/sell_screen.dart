@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/core/database/master_sqlite_db.dart';
+import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
@@ -9,6 +10,7 @@ import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/receipt_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/barcode_scanner_page.dart';
+import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -151,7 +153,7 @@ class _SellScreenState extends State<SellScreen>
 
   late TabController _mobileTab;
 
-  String? _categoryId; // null = root categories
+  String? _categoryId; // null = All products
   String _search = '';
   String _scanStatus = 'Scanner ready — barcode scan karein';
   bool _scanOk = true;
@@ -322,7 +324,6 @@ class _SellScreenState extends State<SellScreen>
   }
 
   Future<void> _loadVisibleProducts({bool reset = false}) async {
-    if (_search.isEmpty && _categoryId == null) return;
     if (reset) {
       _loadingProducts = true;
     } else {
@@ -368,6 +369,12 @@ class _SellScreenState extends State<SellScreen>
     }
   }
 
+  String? _normalizeParentId(dynamic raw) {
+    final p = (raw ?? '').toString().trim();
+    if (p.isEmpty || p.toLowerCase() == 'null') return null;
+    return p;
+  }
+
   Future<void> _loadCatalog() async {
     try {
       final cats = await PosDataService.instance.loadCategories();
@@ -377,14 +384,22 @@ class _SellScreenState extends State<SellScreen>
           _liveCategories = cats
               .map(
                 (c) => PosCategory(
-                  id: (c['id'] ?? c['_id'] ?? '').toString(),
+                  id: (c['id'] ?? c['_id'] ?? '').toString().trim(),
                   name: (c['name'] ?? 'Category').toString(),
-                  parentId: c['parentId']?.toString(),
+                  parentId: _normalizeParentId(
+                    c['parentId'] ?? c['parent_id'] ?? c['categoryId'],
+                  ),
                   image: (c['image'] ?? c['imageUrl'] ?? '').toString(),
                 ),
               )
               .where((c) => c.id.isNotEmpty)
               .toList();
+        }
+        // Default to first root category so products show immediately.
+        if (_categoryId == null) {
+          final roots =
+              _liveCategories.where((c) => c.parentId == null).toList();
+          if (roots.isNotEmpty) _categoryId = roots.first.id;
         }
       });
       await _loadVisibleProducts(reset: true);
@@ -396,6 +411,9 @@ class _SellScreenState extends State<SellScreen>
   // ── Derived ─────────────────────────────────────────────────────────
   List<PosCategory> get _rootCats =>
       _liveCategories.where((c) => c.parentId == null).toList();
+
+  List<PosCategory> _childrenOf(String parentId) =>
+      _liveCategories.where((c) => c.parentId == parentId).toList();
 
   PosCategory? get _currentCat {
     if (_categoryId == null) return null;
@@ -420,17 +438,7 @@ class _SellScreenState extends State<SellScreen>
     return c;
   }
 
-  // Subcategories always belong to the top category, so they stay visible
-  List<PosCategory> get _childCats {
-    final top = _topCat;
-    if (top == null) return const [];
-    return _liveCategories.where((c) => c.parentId == top.id).toList();
-  }
-
-  List<PosProduct> get _visibleProducts {
-    if (_search.isEmpty && _categoryId == null) return const [];
-    return _liveProducts;
-  }
+  List<PosProduct> get _visibleProducts => _liveProducts;
 
   int get _itemCount => _cart.fold(0, (s, l) => s + l.qty.round());
   double get _subtotal => _cart.fold(0.0, (s, l) => s + l.lineTotal);
@@ -452,10 +460,10 @@ class _SellScreenState extends State<SellScreen>
     _loadVisibleProducts(reset: true);
   }
 
-  void _goRoot() => setState(() {
-    _categoryId = null;
-    _liveProducts = const [];
-  });
+  void _goRoot() {
+    setState(() => _categoryId = null);
+    _loadVisibleProducts(reset: true);
+  }
 
   bool _isFractionalUnitName(String unit) {
     final u = unit.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
@@ -798,6 +806,41 @@ class _SellScreenState extends State<SellScreen>
     }
   }
 
+  /// Resolve root category id/name for a product (subcategory → parent).
+  ({String id, String name}) _rootCategoryOf({
+    String categoryId = '',
+    String categoryName = '',
+    Map<String, dynamic> raw = const {},
+  }) {
+    var id = categoryId.trim();
+    if (id.isEmpty) {
+      id = (raw['categoryId'] ?? raw['subcategoryId'] ?? raw['subCategoryId'] ?? '')
+          .toString()
+          .trim();
+    }
+    var name = categoryName.trim();
+    if (name.isEmpty) {
+      name = (raw['categoryName'] ?? '').toString().trim();
+    }
+    if (id.isNotEmpty) {
+      try {
+        final c = _liveCategories.firstWhere((x) => x.id == id);
+        if (c.parentId != null && c.parentId!.trim().isNotEmpty) {
+          try {
+            final parent =
+                _liveCategories.firstWhere((x) => x.id == c.parentId);
+            return (id: parent.id, name: parent.name);
+          } catch (_) {
+            return (id: c.id, name: c.name);
+          }
+        }
+        return (id: c.id, name: c.name);
+      } catch (_) {/* fall through */}
+    }
+    if (name.isEmpty) name = 'General';
+    return (id: id.isEmpty ? 'general' : id, name: name);
+  }
+
   Map<String, dynamic> _saleItemPayload(CartLine l) {
     final raw = l.productRaw ?? const <String, dynamic>{};
     final isCustom = l.productId.isEmpty || l.productId == 'custom';
@@ -816,6 +859,7 @@ class _SellScreenState extends State<SellScreen>
           '${raw['salesConversionFactor'] ?? raw['conversionFactor'] ?? 1}',
         ) ??
         1;
+    final cat = _rootCategoryOf(raw: raw);
     return {
       'productId': isCustom ? null : l.productId,
       'name': l.name,
@@ -835,6 +879,8 @@ class _SellScreenState extends State<SellScreen>
           raw['allowFractionalQty'] == true ||
           (l.qty - l.qty.roundToDouble()).abs() > 1e-9,
       'isCustom': isCustom,
+      'categoryId': cat.id,
+      'categoryName': cat.name,
     };
   }
 
@@ -1013,14 +1059,23 @@ class _SellScreenState extends State<SellScreen>
       change: changeAmount,
       items: items
           .map(
-            (i) => ReceiptLineItem(
-              name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
-              sku: (i['sku'] ?? '').toString(),
-              qty: double.tryParse('${i['quantity'] ?? i['qty'] ?? 0}') ?? 0,
-              unitPrice: double.tryParse('${i['unitPrice'] ?? 0}') ?? 0,
-              total: double.tryParse('${i['lineTotal'] ?? i['total'] ?? 0}') ??
-                  0,
-            ),
+            (i) {
+              final cat = _rootCategoryOf(
+                categoryId: (i['categoryId'] ?? '').toString(),
+                categoryName: (i['categoryName'] ?? '').toString(),
+              );
+              return ReceiptLineItem(
+                name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
+                sku: (i['sku'] ?? '').toString(),
+                qty: double.tryParse('${i['quantity'] ?? i['qty'] ?? 0}') ?? 0,
+                unitPrice: double.tryParse('${i['unitPrice'] ?? 0}') ?? 0,
+                total:
+                    double.tryParse('${i['lineTotal'] ?? i['total'] ?? 0}') ??
+                        0,
+                categoryId: cat.id,
+                categoryName: cat.name,
+              );
+            },
           )
           .toList(),
     );
@@ -1141,258 +1196,82 @@ class _SellScreenState extends State<SellScreen>
     );
   }
 
-  /// Post-sale token slip — prints queue number instead of full receipt.
+  /// Category-wise tokens — one silent print per root category (no UI sheet).
   Future<void> _openSaleToken(ReceiptSaleData sale, String tokenNumber) async {
     final template = await ReceiptService.instance.loadTemplate();
     final tokenCfg =
         await PosDataService.instance.getRestaurantTokenSettings();
     final printCustomer = tokenCfg['printCustomer'] != false;
     final printKitchen = tokenCfg['printKitchen'] == true;
-    final header = (tokenCfg['headerCustomer'] ?? 'TOKEN').toString().trim();
-    if (!mounted) return;
 
-    String qtyStr(double v) =>
-        v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
-    String money(double v) => v.toStringAsFixed(0);
-
-    Future<void> doPrint({bool kitchen = false}) async {
-      try {
-        await ReceiptService.instance.printThermalToken(
-          tokenNumber: tokenNumber,
-          sale: sale,
-          tokenSettings: tokenCfg,
-          template: template,
-          kitchenCopy: kitchen,
-        );
-      } catch (err) {
-        debugPrint('[Token] print failed: $err');
+    // Group cart lines by root category (BBQ / Tandoor / …).
+    final groups = <String, List<ReceiptLineItem>>{};
+    final groupOrder = <String>[];
+    for (final item in sale.items) {
+      final key = item.categoryName.trim().isEmpty
+          ? 'General'
+          : item.categoryName.trim();
+      if (!groups.containsKey(key)) {
+        groups[key] = [];
+        groupOrder.add(key);
       }
+      groups[key]!.add(item);
+    }
+    if (groupOrder.isEmpty) {
+      groupOrder.add('General');
+      groups['General'] = sale.items;
     }
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
-          await Future<void>.delayed(const Duration(milliseconds: 350));
-          if (!ctx.mounted) return;
-          if (printCustomer) await doPrint();
-          if (printKitchen) await doPrint(kitchen: true);
-        });
-        return DraggableScrollableSheet(
-          initialChildSize: 0.72,
-          minChildSize: 0.45,
-          maxChildSize: 0.95,
-          builder: (_, scrollCtrl) {
-            return Container(
-              decoration: const BoxDecoration(
-                color: Color(0xFFF7F7F8),
-                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-              ),
-              child: ListView(
-                controller: scrollCtrl,
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFD1D5DB),
-                        borderRadius: BorderRadius.circular(99),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Sale token',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: SellColors.ink,
-                          ),
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () => doPrint(),
-                        icon: const Icon(Icons.print_rounded, size: 18),
-                        label: const Text('Print'),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: SellColors.line),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          header.isEmpty ? 'TOKEN' : header,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: SellColors.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          tokenNumber,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 44,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.2,
-                            color: SellColors.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        const Divider(height: 1),
-                        const SizedBox(height: 8),
-                        const Row(
-                          children: [
-                            Expanded(
-                              flex: 5,
-                              child: Text(
-                                'Item',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: SellColors.muted,
-                                ),
-                              ),
-                            ),
-                            SizedBox(
-                              width: 40,
-                              child: Text(
-                                'Qty',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: SellColors.muted,
-                                ),
-                              ),
-                            ),
-                            SizedBox(
-                              width: 56,
-                              child: Text(
-                                'Price',
-                                textAlign: TextAlign.right,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: SellColors.muted,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        for (final item in sale.items) ...[
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  flex: 5,
-                                  child: Text(
-                                    item.name,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: 40,
-                                  child: Text(
-                                    qtyStr(item.qty),
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(fontSize: 14),
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: 56,
-                                  child: Text(
-                                    money(item.total),
-                                    textAlign: TextAlign.right,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 6),
-                        const Divider(height: 1),
-                        const SizedBox(height: 8),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text(
-                              'TOTAL',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            Text(
-                              money(sale.total),
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: SellColors.brand,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text(
-                        'New sale',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
+    var printed = 0;
+    for (final cat in groupOrder) {
+      final lines = groups[cat] ?? const <ReceiptLineItem>[];
+      if (lines.isEmpty) continue;
+      final groupTotal = lines.fold<double>(0, (s, i) => s + i.total);
+      final catSale = ReceiptSaleData(
+        invoiceNumber: sale.invoiceNumber,
+        createdAt: sale.createdAt,
+        customerName: sale.customerName,
+        cashierName: sale.cashierName,
+        terminalName: sale.terminalName,
+        paymentMethod: sale.paymentMethod,
+        subtotal: groupTotal,
+        discount: 0,
+        tax: 0,
+        total: groupTotal,
+        amountPaid: groupTotal,
+        change: 0,
+        items: lines,
+      );
+
+      Future<void> printCopy({required bool kitchen}) async {
+        try {
+          await ReceiptService.instance.printThermalToken(
+            tokenNumber: tokenNumber,
+            sale: catSale,
+            tokenSettings: tokenCfg,
+            template: template,
+            kitchenCopy: kitchen,
+            categoryLabel: cat,
+            silent: true,
+          );
+          printed++;
+        } catch (err) {
+          debugPrint('[Token] print failed ($cat): $err');
+        }
+      }
+
+      if (printCustomer) await printCopy(kitchen: false);
+      if (printKitchen) await printCopy(kitchen: true);
+    }
+
+    if (!mounted) return;
+    if (printed > 0) {
+      _toast(
+        'Token $tokenNumber · $printed slip${printed == 1 ? '' : 's'} printed',
+      );
+    } else {
+      _toast('Token $tokenNumber saved — printer not available');
+    }
   }
 
   Future<double?> _promptProductQty(
@@ -1849,50 +1728,69 @@ class _SellScreenState extends State<SellScreen>
   // ── Build ───────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    final wide = _isWide(context);
-    final body = wide ? _tabletLayout() : _mobileLayout();
+    return ListenableBuilder(
+      listenable: LocaleController.instance,
+      builder: (context, _) {
+        final wide = _isWide(context);
+        final body = wide ? _tabletLayout() : _mobileLayout();
 
-    if (widget.embedded) {
-      return ColoredBox(color: SellColors.bg, child: body);
-    }
+        if (widget.embedded) {
+          return ColoredBox(color: SellColors.bg, child: body);
+        }
 
-    return Scaffold(
-      backgroundColor: SellColors.bg,
-      appBar: AppBar(
-        backgroundColor: SellColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('New Sale'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: Center(
-              child: Material(
-                color: SellColors.green.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(20),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: () => ShiftActions.promptCloseShift(context),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    child: Text(
-                      'SHIFT OPEN · CLOSE',
-                      style: TextStyle(
-                        color: Color(0xFF6EE7B7),
-                        fontWeight: FontWeight.w700,
-                        fontSize: 11,
+        // Full New Sale page — only category sidebar (no dashboard/modules nav).
+        return Scaffold(
+          backgroundColor: SellColors.bg,
+          appBar: AppBar(
+            backgroundColor: SellColors.brand,
+            foregroundColor: Colors.white,
+            elevation: 0,
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back_rounded),
+              onPressed: () => Navigator.of(context).maybePop(),
+            ),
+            title: Text(
+              context.t(_isRestaurant ? 'New Order' : 'New Sale'),
+            ),
+            actions: [
+              LanguagePicker(
+                compact: true,
+                foreground: Colors.white,
+                background: Colors.white.withValues(alpha: 0.12),
+              ),
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Center(
+                  child: Material(
+                    color: SellColors.green.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(20),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => ShiftActions.promptCloseShift(context),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Text(
+                          context.t('SHIFT OPEN · CLOSE'),
+                          style: const TextStyle(
+                            color: Color(0xFF6EE7B7),
+                            fontWeight: FontWeight.w700,
+                            fontSize: 11,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        ],
-      ),
-      body: body,
+          body: SafeArea(top: false, child: body),
+        );
+      },
     );
   }
 
@@ -1921,12 +1819,12 @@ class _SellScreenState extends State<SellScreen>
             indicatorColor: SellColors.brand,
             indicatorWeight: 3,
             tabs: [
-              const Tab(text: 'Browse'),
+              Tab(text: context.t('Browse')),
               Tab(
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text('Cart'),
+                    Text(context.t('Cart')),
                     if (_cart.isNotEmpty) ...[
                       const SizedBox(width: 6),
                       Container(
@@ -1966,12 +1864,10 @@ class _SellScreenState extends State<SellScreen>
 
   // ── Product browser ─────────────────────────────────────────────────
   Widget _productBrowser() {
-    final searching = _search.isNotEmpty;
-    final showCats = !searching && _categoryId == null;
     final products = _visibleProducts;
-    final children = _childCats;
+    final wide = _isWide(context);
 
-    return Column(
+    final catalogPane = Column(
       children: [
         Container(
           color: Colors.white,
@@ -2052,191 +1948,193 @@ class _SellScreenState extends State<SellScreen>
                   ),
                 ],
               ),
-              if (!showCats && !searching) ...[
-                const SizedBox(height: 10),
-                _categoryBar(children),
-              ],
             ],
           ),
         ),
-        Expanded(
-          child: showCats
-              ? _categoryGrid(_rootCats)
-              : _productGrid(products, showBack: !searching),
+        Expanded(child: _productGrid(products)),
+      ],
+    );
+
+    // Full-page New Sale: only this category sidebar (no modules/dashboard nav).
+    final double sidebarW = widget.embedded
+        ? (wide ? 200.0 : 148.0)
+        : (wide ? 260.0 : 168.0);
+    return Row(
+      children: [
+        SizedBox(
+          width: sidebarW,
+          child: _categorySidebar(compact: !wide && widget.embedded),
         ),
+        Container(width: 1, color: SellColors.line),
+        Expanded(child: catalogPane),
       ],
     );
   }
 
-  Widget _categoryBar(List<PosCategory> children) {
-    final top = _topCat;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // Breadcrumb
-        SizedBox(
-          height: 28,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            children: [
-              Center(child: _crumb('All Categories', onTap: _goRoot)),
-              if (top != null) ...[
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6),
-                  child: Icon(
-                    Icons.chevron_right,
-                    size: 16,
-                    color: SellColors.muted,
-                  ),
-                ),
-                Center(
-                  child: _crumb(
-                    top.name,
-                    active: true,
-                    onTap: () => _openCategory(top.id),
-                  ),
-                ),
-              ],
-            ],
+  Widget _categorySidebar({required bool compact}) {
+    final roots = _rootCats;
+    final activeRootId = _topCat?.id;
+    final allSelected = _categoryId == null;
+
+    return ColoredBox(
+      color: Colors.white,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              compact ? 12 : 16,
+              16,
+              compact ? 12 : 16,
+              8,
+            ),
+            child: Text(
+              context.t(compact ? 'CATEGORIES' : 'MENU CATEGORIES'),
+              style: const TextStyle(
+                fontSize: 11,
+                letterSpacing: 1.1,
+                fontWeight: FontWeight.w700,
+                color: SellColors.muted,
+              ),
+            ),
           ),
-        ),
-        // Subcategory chips (small horizontal buttons)
-        if (top != null && children.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: children.length + 1,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final bool isAll = i == 0;
-                final String id = isAll ? top.id : children[i - 1].id;
-                final String label = isAll ? 'All' : children[i - 1].name;
-                final bool selected = _categoryId == id;
-                return GestureDetector(
-                  onTap: () => _openCategory(id),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: selected ? SellColors.brand : SellColors.bg,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: selected ? SellColors.brand : SellColors.line,
-                      ),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: selected ? Colors.white : SellColors.ink,
-                      ),
-                    ),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 8 : 12,
+                4,
+                compact ? 8 : 12,
+                12,
+              ),
+              children: [
+                _categorySideTile(
+                  label: context.t('All'),
+                  icon: Icons.apps_rounded,
+                  active: allSelected,
+                  compact: compact,
+                  onTap: _goRoot,
+                ),
+                for (final c in roots) ...[
+                  _categorySideTile(
+                    label: c.name,
+                    icon: c.icon,
+                    image: c.image,
+                    active: !allSelected && _categoryId == c.id,
+                    compact: compact,
+                    onTap: () => _openCategory(c.id),
                   ),
-                );
-              },
+                  // Nested subcategories under the active root (or always when present).
+                  if (_childrenOf(c.id).isNotEmpty &&
+                      (allSelected || activeRootId == c.id))
+                    for (final sub in _childrenOf(c.id))
+                      _categorySideTile(
+                        label: sub.name,
+                        icon: Icons.label_outline_rounded,
+                        image: sub.image,
+                        active: _categoryId == sub.id,
+                        compact: compact,
+                        nested: true,
+                        onTap: () => _openCategory(sub.id),
+                      ),
+                ],
+              ],
             ),
           ),
         ],
-      ],
+      ),
     );
   }
 
-  Widget _crumb(
-    String label, {
-    bool active = false,
+  Widget _categorySideTile({
+    required String label,
+    required IconData icon,
+    String image = '',
+    required bool active,
+    required bool compact,
+    bool nested = false,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: active ? SellColors.brand : SellColors.muted,
-        ),
+    return Padding(
+      padding: EdgeInsets.only(
+        left: nested ? (compact ? 12 : 18) : 0,
+        top: 3,
+        bottom: 3,
       ),
-    );
-  }
-
-  Widget _categoryGrid(List<PosCategory> cats) {
-    return GridView.builder(
-      padding: const EdgeInsets.all(14),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 150,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 1,
-      ),
-      itemCount: cats.length,
-      itemBuilder: (_, i) {
-        final c = cats[i];
-        final pastel =
-            SellColors.pastelPalette[i % SellColors.pastelPalette.length];
-        return InkWell(
-          onTap: () => _openCategory(c.id),
-          borderRadius: BorderRadius.circular(18),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: SellColors.line),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 14,
+              vertical: compact ? 10 : 12,
             ),
-            padding: const EdgeInsets.all(10),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+            decoration: BoxDecoration(
+              color: active ? SellColors.brand : Colors.transparent,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
               children: [
-                SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: PosImageView(
-                    source: c.image,
-                    borderRadius: BorderRadius.circular(22),
-                    fallback: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: pastel,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(c.icon, color: SellColors.ink, size: 22),
+                if (nested)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Icon(
+                      Icons.subdirectory_arrow_right_rounded,
+                      size: 14,
+                      color: active ? Colors.white70 : SellColors.muted,
                     ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Flexible(
+                if (image.trim().isNotEmpty)
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: PosImageView(
+                      source: image,
+                      borderRadius: BorderRadius.circular(6),
+                      fallback: Icon(
+                        icon,
+                        size: 18,
+                        color: active ? Colors.white : SellColors.muted,
+                      ),
+                    ),
+                  )
+                else
+                  Icon(
+                    icon,
+                    size: nested ? 16 : 18,
+                    color: active ? Colors.white : SellColors.muted,
+                  ),
+                SizedBox(width: compact ? 10 : 12),
+                Expanded(
                   child: Text(
-                    c.name,
-                    textAlign: TextAlign.center,
+                    label,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      height: 1.2,
-                      fontWeight: FontWeight.w700,
-                      color: SellColors.ink,
+                    style: TextStyle(
+                      fontSize: nested
+                          ? (compact ? 12 : 13)
+                          : (compact ? 12.5 : 13.5),
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      color: active ? Colors.white : SellColors.ink,
+                      height: 1.15,
                     ),
                   ),
                 ),
               ],
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
-  Widget _productGrid(List<PosProduct> products, {required bool showBack}) {
-    final extra = showBack ? 1 : 0;
+  Widget _productGrid(List<PosProduct> products) {
     if (_loadingProducts && products.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (products.isEmpty && !showBack) {
+    if (products.isEmpty) {
       return const Center(
         child: Text(
           'No products found',
@@ -2254,33 +2152,9 @@ class _SellScreenState extends State<SellScreen>
         crossAxisSpacing: 12,
         childAspectRatio: _isRestaurant ? 0.58 : 0.72,
       ),
-      itemCount: products.length + extra,
+      itemCount: products.length,
       itemBuilder: (_, i) {
-        if (showBack && i == 0) {
-          return InkWell(
-            onTap: _goRoot,
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: SellColors.line),
-              ),
-              child: const Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.arrow_back_rounded, color: SellColors.brand),
-                  SizedBox(height: 8),
-                  Text(
-                    'All Categories',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        final p = products[i - extra];
+        final p = products[i];
         final low = p.trackStock && p.stock <= 10;
         final out = p.trackStock && p.stock <= 0;
         final inCartQty = _cartQtyForProduct(p.id);
@@ -2317,9 +2191,8 @@ class _SellScreenState extends State<SellScreen>
                           width: 42,
                           height: 42,
                           decoration: BoxDecoration(
-                            color:
-                                SellColors.pastelPalette[(i - extra) %
-                                    SellColors.pastelPalette.length],
+                            color: SellColors.pastelPalette[
+                                i % SellColors.pastelPalette.length],
                             shape: BoxShape.circle,
                           ),
                           child: Icon(p.icon, size: 21, color: SellColors.ink),

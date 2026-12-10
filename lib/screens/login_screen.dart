@@ -1,7 +1,9 @@
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
+import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 import 'package:bisonstechs_pos_mobile/screens/company_select_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/open_shif_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_homepage_screen.dart';
+import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 
@@ -115,6 +117,13 @@ class _SignInPageState extends State<SignInPage> {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: LocaleController.instance,
+      builder: (context, _) => _buildLogin(context),
+    );
+  }
+
+  Widget _buildLogin(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFFAFAFA),
       body: Container(
@@ -196,27 +205,30 @@ class _SignInPageState extends State<SignInPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      width: isTablet ? 48 : 44,
-                      height: isTablet ? 48 : 44,
-                      decoration: BoxDecoration(
-                        color: isTablet
-                            ? const Color(0xFFF5F5F7)
-                            : Colors.white,
-                        shape: BoxShape.circle,
-                      ),
-                      child: IconButton(
-                        padding: EdgeInsets.zero,
-                        onPressed: () => Navigator.maybePop(context),
-                        icon: Icon(
-                          Icons.chevron_left,
-                          size: isTablet ? 28 : 26,
-                          color: const Color(0xFF555555),
+                  Row(
+                    children: [
+                      Container(
+                        width: isTablet ? 48 : 44,
+                        height: isTablet ? 48 : 44,
+                        decoration: BoxDecoration(
+                          color: isTablet
+                              ? const Color(0xFFF5F5F7)
+                              : Colors.white,
+                          shape: BoxShape.circle,
+                        ),
+                        child: IconButton(
+                          padding: EdgeInsets.zero,
+                          onPressed: () => Navigator.maybePop(context),
+                          icon: Icon(
+                            Icons.chevron_left,
+                            size: isTablet ? 28 : 26,
+                            color: const Color(0xFF555555),
+                          ),
                         ),
                       ),
-                    ),
+                      const Spacer(),
+                      const LanguagePicker(compact: true),
+                    ],
                   ),
 
                   SizedBox(height: sectionGap),
@@ -257,7 +269,7 @@ class _SignInPageState extends State<SignInPage> {
 
                   Center(
                     child: Text(
-                      'Sign in',
+                      context.t('Sign in'),
                       style: TextStyle(
                         fontSize: titleSize,
                         fontWeight: FontWeight.w700,
@@ -269,7 +281,9 @@ class _SignInPageState extends State<SignInPage> {
                   const SizedBox(height: 10),
                   Center(
                     child: Text(
-                      'Sign in to manage sales, inventory\nand customers with Bisonstechs POS',
+                      context.t(
+                        'Sign in to manage sales, inventory\nand customers with Bisonstechs POS',
+                      ),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: bodySize,
@@ -281,7 +295,7 @@ class _SignInPageState extends State<SignInPage> {
 
                   SizedBox(height: sectionGap + 6),
 
-                  _label('Email*', labelSize),
+                  _label(context.t('Email*'), labelSize),
                   TextField(
                     controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
@@ -289,7 +303,7 @@ class _SignInPageState extends State<SignInPage> {
                     onChanged: (_) => _auth.clearError(),
                     style: TextStyle(fontSize: fieldFont),
                     decoration: _decoration(
-                      'Email',
+                      context.t('Email'),
                       radius: fieldRadius,
                       fontSize: fieldFont,
                       vPad: fieldVPad,
@@ -298,7 +312,7 @@ class _SignInPageState extends State<SignInPage> {
 
                   SizedBox(height: sectionGap - 2),
 
-                  _label('Password*', labelSize),
+                  _label(context.t('Password*'), labelSize),
                   TextField(
                     controller: _passCtrl,
                     obscureText: _obscure,
@@ -358,7 +372,7 @@ class _SignInPageState extends State<SignInPage> {
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              'Remember me',
+                              context.t('Remember me'),
                               style: TextStyle(
                                 fontSize: smallSize,
                                 color: const Color(0xFF6B6B70),
@@ -455,7 +469,7 @@ class _SignInPageState extends State<SignInPage> {
                                       ],
                                     )
                                   : Text(
-                                      'Sign in',
+                                      context.t('Sign in'),
                                       style: TextStyle(
                                         fontSize: buttonFont,
                                         fontWeight: FontWeight.w600,

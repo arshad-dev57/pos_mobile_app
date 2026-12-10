@@ -1,5 +1,4 @@
-/// Application environment & API configuration.
-/// Mirrors `accounting-desktop/src/config.cjs`.
+
 class AppConfig {
   AppConfig._();
 
@@ -16,7 +15,6 @@ class AppConfig {
     return raw.replaceAll(RegExp(r'/+$'), '');
   }
 
-  /// Local backend is plain HTTP — https://localhost causes TLS handshake errors.
   static String normalizeLocalApiUrl(String? url) {
     final raw = stripSlash(url);
     if (raw.isEmpty) return raw;

@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
+import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
+import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:bisonstechs_pos_mobile/screens/accounts_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/categories_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
@@ -22,6 +24,7 @@ import 'package:bisonstechs_pos_mobile/screens/restaurant_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/settings_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
+import 'package:bisonstechs_pos_mobile/services/mj_menu_seed.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
 import 'package:flutter/material.dart';
@@ -85,13 +88,20 @@ const _txns = <Txn>[];
 
 class PosHomePage extends StatefulWidget {
   final int initialIndex;
-  const PosHomePage({super.key, this.initialIndex = 0});
+  final bool openSellOnStart;
+  const PosHomePage({
+    super.key,
+    this.initialIndex = 0,
+    this.openSellOnStart = false,
+  });
+
   static Widget resolveEntryScreen() {
     final auth = AuthController.instance;
     if (auth.isRestaurantPos && auth.isKitchenUser()) {
       return const RestaurantModuleScreen(initialSection: 'kds');
     }
-    return const PosHomePage(initialIndex: 1);
+    // Land on dashboard; New Sale opens as its own full page (category sidebar only).
+    return const PosHomePage(initialIndex: 0, openSellOnStart: true);
   }
 
   @override
@@ -105,7 +115,31 @@ class _PosHomePageState extends State<PosHomePage> {
   @override
   void initState() {
     super.initState();
-    _index = widget.initialIndex.clamp(0, _navItems.length - 1);
+    final start = widget.initialIndex.clamp(0, _navItems.length - 1);
+    // Index 1 is New Sale — never embed it; open as a pushed page instead.
+    _index = start == 1 ? 0 : start;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      MjMenuSeed.ensureSeeded();
+      if ((widget.openSellOnStart || start == 1) &&
+          AuthController.instance.canViewNavIndex(1)) {
+        _openNewSale();
+      }
+    });
+  }
+
+  void _openNewSale() {
+    if (!_canOpenNav(1)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(context.t('You do not have permission for New Sale')),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const SellScreen(embedded: false)),
+    );
   }
 
   void _openPosAdmin() {
@@ -126,8 +160,23 @@ class _PosHomePageState extends State<PosHomePage> {
     ).push(MaterialPageRoute(builder: (_) => const RestaurantModuleScreen()));
   }
 
+  bool _canOpenNav(int i) => AuthController.instance.canViewNavIndex(i);
+
   void _select(int i, {bool closeDrawer = false}) {
     if (closeDrawer) Navigator.of(context).pop();
+    if (!_canOpenNav(i)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(context.t('You do not have permission for this page')),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    if (i == 1) {
+      _openNewSale();
+      return;
+    }
     if (i == 12) {
       _openPosAdmin();
       return;
@@ -145,6 +194,13 @@ class _PosHomePageState extends State<PosHomePage> {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: LocaleController.instance,
+      builder: (context, _) => _buildShell(context),
+    );
+  }
+
+  Widget _buildShell(BuildContext context) {
     final w = MediaQuery.of(context).size.width;
     final wide = w >= 900; // permanent sidebar
 
@@ -181,24 +237,20 @@ class _PosHomePageState extends State<PosHomePage> {
               bottom: false,
               child: Column(
                 children: [
-                  if (_index != 1 && _index != 3)
+                  if (_index != 3)
                     _TopBar(
                       wide: wide,
                       onMenu: () => _scaffoldKey.currentState?.openDrawer(),
                     ),
-                  if ((_index == 1 || _index == 3) && !wide)
+                  if (_index == 3 && !wide)
                     _ModuleMobileHeader(
-                      title: _index == 1
-                          ? (AuthController.instance.isRestaurantPos
-                                ? 'New Order'
-                                : 'New Sale')
-                          : 'Returns',
+                      title: 'Returns',
                       onMenu: () => _scaffoldKey.currentState?.openDrawer(),
                     ),
                   Expanded(
                     child: switch (_index) {
                       0 => _HomeContent(
-                        onSell: () => _select(1),
+                        onSell: _openNewSale,
                         onOrders: () => _select(2),
                         onReturns: () => _select(3),
                         onHeld: () => _select(4),
@@ -206,12 +258,21 @@ class _PosHomePageState extends State<PosHomePage> {
                         onReports: () => _select(11),
                         onAccounts: _openAccounts,
                       ),
-                      1 => const SellScreen(embedded: true),
+                      // New Sale is a pushed full page — never embedded here.
+                      1 => _HomeContent(
+                        onSell: _openNewSale,
+                        onOrders: () => _select(2),
+                        onReturns: () => _select(3),
+                        onHeld: () => _select(4),
+                        onCustomers: () => _select(5),
+                        onReports: () => _select(11),
+                        onAccounts: _openAccounts,
+                      ),
                       2 => const SalesScreen(embedded: true),
                       3 => const ReturnsScreen(embedded: true),
                       4 => HeldScreen(
                         embedded: true,
-                        onRecall: () => _select(1),
+                        onRecall: _openNewSale,
                       ),
                       5 => const CustomersScreen(embedded: true),
                       6 => const SuppliersScreen(embedded: true),
@@ -290,13 +351,13 @@ class _Sidebar extends StatelessWidget {
                 ],
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'MAIN MENU',
-                  style: TextStyle(
+                  context.t('MAIN MENU'),
+                  style: const TextStyle(
                     fontSize: 11,
                     letterSpacing: 1.2,
                     fontWeight: FontWeight.w700,
@@ -309,11 +370,12 @@ class _Sidebar extends StatelessWidget {
             Expanded(
               child: Builder(
                 builder: (context) {
-                  final isRestaurant = AuthController.instance.isRestaurantPos;
-                  // Always keep Sales (index 2) visible in sidebar.
+                  final auth = AuthController.instance;
+                  final isRestaurant = auth.isRestaurantPos;
                   final visibleIndices = <int>[
                     for (int i = 0; i < _navItems.length; i++)
-                      if (i != 15 || isRestaurant) i,
+                      if ((i != 15 || isRestaurant) && auth.canViewNavIndex(i))
+                        i,
                   ];
                   return ListView.builder(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -495,7 +557,7 @@ class _SideTile extends StatelessWidget {
                 const SizedBox(width: 14),
                 Expanded(
                   child: Text(
-                    item.label,
+                    context.t(item.label),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: active ? FontWeight.w700 : FontWeight.w500,
@@ -544,6 +606,7 @@ class _BottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final auth = AuthController.instance;
     // Bottom items -> nav index: Home 0, Sales 2, Sell 1, Products 8, More = drawer
     return Container(
       decoration: const BoxDecoration(
@@ -557,35 +620,39 @@ class _BottomBar extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              _bItem(Icons.dashboard_rounded, 'Home', 0),
-              _bItem(Icons.receipt_long_rounded, 'Sales', 2),
+              if (auth.canViewNavIndex(0))
+                _bItem(context, Icons.dashboard_rounded, 'Home', 0),
+              if (auth.canViewNavIndex(2))
+                _bItem(context, Icons.receipt_long_rounded, 'Sales', 2),
               // Center Sell button
-              Expanded(
-                child: Center(
-                  child: Transform.translate(
-                    offset: const Offset(0, -14),
-                    child: GestureDetector(
-                      onTap: () => onSelect(1),
-                      child: Container(
-                        width: 58,
-                        height: 58,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFF111111),
-                          border: Border.all(color: Colors.white, width: 4),
-                        ),
-                        child: const Icon(
-                          Icons.point_of_sale_rounded,
-                          color: Colors.white,
-                          size: 26,
+              if (auth.canViewNavIndex(1))
+                Expanded(
+                  child: Center(
+                    child: Transform.translate(
+                      offset: const Offset(0, -14),
+                      child: GestureDetector(
+                        onTap: () => onSelect(1),
+                        child: Container(
+                          width: 58,
+                          height: 58,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFF111111),
+                            border: Border.all(color: Colors.white, width: 4),
+                          ),
+                          child: const Icon(
+                            Icons.point_of_sale_rounded,
+                            color: Colors.white,
+                            size: 26,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              _bItem(Icons.inventory_2_rounded, 'Products', 8),
-              _bItem(Icons.grid_view_rounded, 'More', -1),
+              if (auth.canViewNavIndex(8))
+                _bItem(context, Icons.inventory_2_rounded, 'Products', 8),
+              _bItem(context, Icons.grid_view_rounded, 'More', -1),
             ],
           ),
         ),
@@ -593,7 +660,12 @@ class _BottomBar extends StatelessWidget {
     );
   }
 
-  Widget _bItem(IconData icon, String label, int navIndex) {
+  Widget _bItem(
+    BuildContext context,
+    IconData icon,
+    String label,
+    int navIndex,
+  ) {
     final active = navIndex == index;
     return Expanded(
       child: InkWell(
@@ -616,7 +688,7 @@ class _BottomBar extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              label,
+              context.t(label),
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: active ? FontWeight.w700 : FontWeight.w500,
@@ -806,7 +878,7 @@ class _ShiftStatusCardState extends State<_ShiftStatusCard> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    child: const Text('Suspend'),
+                    child: Text(context.t('Suspend')),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -831,7 +903,7 @@ class _ShiftStatusCardState extends State<_ShiftStatusCard> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    child: const Text('Close shift'),
+                    child: Text(context.t('Close shift')),
                   ),
                 ),
               ],
@@ -872,20 +944,21 @@ class _TopBar extends StatelessWidget {
     'Dec',
   ];
 
-  String get _date {
+  String _date(BuildContext context) {
     final d = DateTime.now();
-    return '${_days[d.weekday - 1]}, ${d.day} ${_months[d.month - 1]} ${d.year}';
+    return '${context.t(_days[d.weekday - 1])}, ${d.day} ${context.t(_months[d.month - 1])} ${d.year}';
   }
 
-  String get _greeting {
+  String _greeting(BuildContext context) {
     final h = DateTime.now().hour;
-    if (h < 12) return 'Good morning';
-    if (h < 17) return 'Good afternoon';
-    return 'Good evening';
+    if (h < 12) return context.t('Good morning');
+    if (h < 17) return context.t('Good afternoon');
+    return context.t('Good evening');
   }
 
   @override
   Widget build(BuildContext context) {
+    final cashierFallback = context.t('Cashier');
     return Container(
       padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 12, wide ? 28 : 16, 10),
       color: const Color(0xFFF7F7F8),
@@ -899,11 +972,13 @@ class _TopBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '$_greeting, ${(() {
+                  '${_greeting(context)}, ${(() {
                     final u = AuthController.instance.currentUser;
                     final first = (u?['firstName'] ?? '').toString().trim();
                     if (first.isNotEmpty) return first;
-                    final name = (u?['name'] ?? u?['email'] ?? 'Cashier').toString().trim();
+                    final name = (u?['name'] ?? u?['email'] ?? cashierFallback)
+                        .toString()
+                        .trim();
                     return name.split(' ').first;
                   })()} 👋',
                   maxLines: 1,
@@ -917,13 +992,15 @@ class _TopBar extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  _date,
+                  _date(context),
                   style: const TextStyle(fontSize: 12.5, color: K.muted),
                 ),
               ],
             ),
           ),
           if (wide) const Spacer(),
+          const LanguagePicker(compact: true),
+          const SizedBox(width: 10),
           FutureBuilder<List<StockAlertItem>>(
             future: StockAlertService.instance.getActiveAlerts(),
             builder: (context, snap) {
@@ -1652,38 +1729,45 @@ class _HomeContentState extends State<_HomeContent> {
 
   // ---------- Quick actions ----------
   Widget _quickActions(int cols) {
+    final auth = AuthController.instance;
     final actions = [
-      _Action(
-        AuthController.instance.isRestaurantPos ? 'New Order' : 'New Sale',
-        Icons.point_of_sale_outlined,
-        _pBlue,
-        widget.onSell,
-      ),
-      _Action(
-        'Returns',
-        Icons.assignment_return_outlined,
-        _pCoral,
-        widget.onReturns,
-      ),
-      _Action(
-        'Hold Orders',
-        Icons.pause_circle_outline_rounded,
-        _pYellow,
-        widget.onHeld,
-      ),
-      _Action(
-        'Customers',
-        Icons.person_add_outlined,
-        _pPurple,
-        widget.onCustomers,
-      ),
-      _Action(
-        'Accounts',
-        Icons.account_balance_wallet_outlined,
-        _pGreen,
-        widget.onAccounts,
-      ),
-      _Action('Reports', Icons.insights_outlined, _pBlue, widget.onReports),
+      if (auth.canViewNavIndex(1))
+        _Action(
+          auth.isRestaurantPos ? 'New Order' : 'New Sale',
+          Icons.point_of_sale_outlined,
+          _pBlue,
+          widget.onSell,
+        ),
+      if (auth.canViewNavIndex(3))
+        _Action(
+          'Returns',
+          Icons.assignment_return_outlined,
+          _pCoral,
+          widget.onReturns,
+        ),
+      if (auth.canViewNavIndex(4))
+        _Action(
+          'Hold Orders',
+          Icons.pause_circle_outline_rounded,
+          _pYellow,
+          widget.onHeld,
+        ),
+      if (auth.canViewNavIndex(5))
+        _Action(
+          'Customers',
+          Icons.person_add_outlined,
+          _pPurple,
+          widget.onCustomers,
+        ),
+      if (auth.canViewNavIndex(13))
+        _Action(
+          'Accounts',
+          Icons.account_balance_wallet_outlined,
+          _pGreen,
+          widget.onAccounts,
+        ),
+      if (auth.canViewNavIndex(11))
+        _Action('Reports', Icons.insights_outlined, _pBlue, widget.onReports),
     ];
 
     return Container(
@@ -1692,9 +1776,9 @@ class _HomeContentState extends State<_HomeContent> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Quick Actions',
-            style: TextStyle(
+          Text(
+            context.t('Quick Actions'),
+            style: const TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w800,
               color: _dInk,
@@ -1738,7 +1822,7 @@ class _HomeContentState extends State<_HomeContent> {
                               ),
                               const SizedBox(height: 9),
                               Text(
-                                a.label,
+                                context.t(a.label),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(

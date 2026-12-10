@@ -1,16 +1,19 @@
 import 'dart:async';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
+import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 import 'package:bisonstechs_pos_mobile/screens/company_select_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/open_shif_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_homepage_screen.dart';
 import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await LocaleController.instance.load();
   await StockAlertService.instance.initialize();
   runApp(const MyApp());
 }
@@ -20,17 +23,45 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider.value(
-      value: AuthController.instance,
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: AuthController.instance),
+        ChangeNotifierProvider.value(value: LocaleController.instance),
+      ],
       child: ScreenUtilInit(
         designSize: const Size(390, 844),
         minTextAdapt: true,
         splitScreenMode: true,
-        builder: (context, child) => MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: ThemeData(useMaterial3: true, fontFamily: 'Roboto'),
-          home: child,
-        ),
+        builder: (context, child) {
+          return Consumer<LocaleController>(
+            builder: (context, locale, _) {
+              return MaterialApp(
+                debugShowCheckedModeBanner: false,
+                locale: locale.locale,
+                supportedLocales: const [
+                  Locale('en'),
+                  Locale('ur'),
+                ],
+                localizationsDelegates: const [
+                  GlobalMaterialLocalizations.delegate,
+                  GlobalWidgetsLocalizations.delegate,
+                  GlobalCupertinoLocalizations.delegate,
+                ],
+                builder: (context, appChild) {
+                  return Directionality(
+                    textDirection: locale.textDirection,
+                    child: appChild ?? const SizedBox.shrink(),
+                  );
+                },
+                theme: ThemeData(
+                  useMaterial3: true,
+                  fontFamily: 'Roboto',
+                ),
+                home: child,
+              );
+            },
+          );
+        },
         child: const _AuthGate(),
       ),
     );
@@ -82,20 +113,20 @@ class _AuthGateState extends State<_AuthGate> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      backgroundColor: Color(0xFFFAFAFA),
+    return Scaffold(
+      backgroundColor: const Color(0xFFFAFAFA),
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CircularProgressIndicator(
+            const CircularProgressIndicator(
               color: Color(0xFF4048F5),
               strokeWidth: 2.8,
             ),
-            SizedBox(height: 16),
+            const SizedBox(height: 16),
             Text(
-              'Loading Bisonstechs POS…',
-              style: TextStyle(
+              context.t('Loading Bisonstechs POS…'),
+              style: const TextStyle(
                 fontSize: 14,
                 color: Color(0xFF6B6B70),
                 fontWeight: FontWeight.w500,
