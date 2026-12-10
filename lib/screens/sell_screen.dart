@@ -3,6 +3,7 @@ import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/core/database/master_sqlite_db.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
@@ -1865,21 +1866,25 @@ class _SellScreenState extends State<SellScreen>
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: SellColors.green.withValues(alpha: 0.2),
+              child: Material(
+                color: SellColors.green.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(20),
+                child: InkWell(
                   borderRadius: BorderRadius.circular(20),
-                ),
-                child: const Text(
-                  'SHIFT OPEN',
-                  style: TextStyle(
-                    color: Color(0xFF6EE7B7),
-                    fontWeight: FontWeight.w700,
-                    fontSize: 11,
+                  onTap: () => ShiftActions.promptCloseShift(context),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    child: Text(
+                      'SHIFT OPEN · CLOSE',
+                      style: TextStyle(
+                        color: Color(0xFF6EE7B7),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
                   ),
                 ),
               ),

@@ -2,6 +2,7 @@ import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/models/auth_models.dart';
 import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/backend_api_service.dart';
 import 'package:flutter/material.dart';
 
@@ -265,6 +266,50 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       _infoRow('Opening Cash', '$currency $openingCash'),
                     ],
                   ),
+                  if (_activeShift != null) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () async {
+                              await ShiftActions.promptSuspendShift(context);
+                              if (mounted) await _loadData();
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: _ink,
+                              side: const BorderSide(color: _line),
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14),
+                              textStyle: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            child: const Text('Suspend shift'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: () async {
+                              await ShiftActions.promptCloseShift(context);
+                              if (mounted) await _loadData();
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _ink,
+                              foregroundColor: Colors.white,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14),
+                              textStyle: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            child: const Text('Close shift'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 20),
 
                   // Accessible Companies Card (when returned from login)

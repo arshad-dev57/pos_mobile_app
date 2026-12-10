@@ -20,6 +20,7 @@ import 'package:bisonstechs_pos_mobile/screens/pos_admin_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/profile_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/restaurant_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/settings_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
@@ -350,72 +351,8 @@ class _Sidebar extends StatelessWidget {
                 },
               ),
             ),
-            // Shift card
-            FutureBuilder<Map<String, dynamic>?>(
-              future: LocalDb.instance.getActiveShift(),
-              builder: (context, snap) {
-                final shift = snap.data;
-                final terminal = shift?['terminal'] is Map
-                    ? shift!['terminal'] as Map
-                    : null;
-                final termName = (terminal?['name'] ?? 'Active Terminal')
-                    .toString();
-                final opening = shift?['openingCash'] ?? 0;
-                return Container(
-                  margin: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF7F7F8),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFEAEAEE)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: shift != null ? K.green : K.orange,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Text(
-                            shift != null ? 'Shift open' : 'No active shift',
-                            style: const TextStyle(
-                              color: Color(0xFF111111),
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        termName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFF8E8E93),
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'Drawer: PKR $opening',
-                        style: const TextStyle(
-                          color: Color(0xFF8E8E93),
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
+            // Shift card + close / suspend
+            const _ShiftStatusCard(),
             // User
             Builder(
               builder: (context) {
@@ -722,21 +659,184 @@ class _ModuleMobileHeader extends StatelessWidget {
               ),
             ),
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: const Color(0xFFC9F2A8),
+          Material(
+            color: const Color(0xFFC9F2A8),
+            borderRadius: BorderRadius.circular(20),
+            child: InkWell(
               borderRadius: BorderRadius.circular(20),
-            ),
-            child: const Text(
-              'SHIFT OPEN',
-              style: TextStyle(
-                color: Color(0xFF111111),
-                fontWeight: FontWeight.w700,
-                fontSize: 11,
+              onTap: () => ShiftActions.promptCloseShift(context),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                child: Text(
+                  'SHIFT OPEN · CLOSE',
+                  style: TextStyle(
+                    color: Color(0xFF111111),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11,
+                  ),
+                ),
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShiftStatusCard extends StatefulWidget {
+  const _ShiftStatusCard();
+
+  @override
+  State<_ShiftStatusCard> createState() => _ShiftStatusCardState();
+}
+
+class _ShiftStatusCardState extends State<_ShiftStatusCard> {
+  Map<String, dynamic>? _shift;
+  bool _loading = true;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final shift = await LocalDb.instance.getActiveShift();
+    if (!mounted) return;
+    setState(() {
+      if (shift != null && (shift['status'] ?? 'Open').toString() == 'Open') {
+        _shift = shift;
+      } else {
+        _shift = null;
+      }
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const SizedBox(height: 12);
+    }
+    final shift = _shift;
+    final terminal = shift?['terminal'] is Map
+        ? shift!['terminal'] as Map
+        : null;
+    final termName =
+        (terminal?['name'] ?? (shift != null ? 'Active Terminal' : '—'))
+            .toString();
+    final opening = shift?['openingCash'] ?? 0;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7F7F8),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFEAEAEE)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: shift != null ? K.green : K.orange,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  shift != null ? 'Shift open' : 'No active shift',
+                  style: const TextStyle(
+                    color: Color(0xFF111111),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            termName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Color(0xFF8E8E93),
+              fontSize: 12,
+            ),
+          ),
+          if (shift != null) ...[
+            const SizedBox(height: 3),
+            Text(
+              'Drawer: PKR $opening',
+              style: const TextStyle(
+                color: Color(0xFF8E8E93),
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            setState(() => _busy = true);
+                            await ShiftActions.promptSuspendShift(context);
+                            if (mounted) {
+                              setState(() => _busy = false);
+                              await _reload();
+                            }
+                          },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF111111),
+                      side: const BorderSide(color: Color(0xFFEAEAEE)),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      textStyle: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    child: const Text('Suspend'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            setState(() => _busy = true);
+                            await ShiftActions.promptCloseShift(context);
+                            if (mounted) {
+                              setState(() => _busy = false);
+                              await _reload();
+                            }
+                          },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF111111),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      textStyle: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    child: const Text('Close shift'),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
