@@ -7,6 +7,7 @@ import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:bisonstechs_pos_mobile/screens/accounts_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/categories_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/deals_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/products_screen.dart';
@@ -69,6 +70,7 @@ const _navItems = [
   NavItem(Icons.account_balance_wallet_rounded, 'Accounts'),
   NavItem(Icons.settings_rounded, 'Settings'),
   NavItem(Icons.restaurant_rounded, 'Restaurant'),
+  NavItem(Icons.local_offer_rounded, 'Deals'),
 ];
 
 class Txn {
@@ -118,8 +120,10 @@ class _PosHomePageState extends State<PosHomePage> {
     final start = widget.initialIndex.clamp(0, _navItems.length - 1);
     // Index 1 is New Sale — never embed it; open as a pushed page instead.
     _index = start == 1 ? 0 : start;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      MjMenuSeed.ensureSeeded();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // Clears accidental MJ auto-seed on new companies (no re-seed).
+      await MjMenuSeed.ensureSeeded();
+      if (!mounted) return;
       if ((widget.openSellOnStart || start == 1) &&
           AuthController.instance.canViewNavIndex(1)) {
         _openNewSale();
@@ -282,6 +286,7 @@ class _PosHomePageState extends State<PosHomePage> {
                       10 => const ExpiryScreen(embedded: true),
                       11 => const ReportsScreen(embedded: true),
                       14 => const SettingsScreen(embedded: true),
+                      16 => const DealsScreen(embedded: true),
                       _ => _ComingSoon(item: _navItems[_index]),
                     },
                   ),

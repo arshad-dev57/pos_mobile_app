@@ -5,6 +5,7 @@ class AppConfig {
   static const String defaultApiUrl =
       'https://accountbackend-production-eaf5.up.railway.app';
 
+
   static const String _envApiUrl = String.fromEnvironment(
     'API_URL',
     defaultValue: '',

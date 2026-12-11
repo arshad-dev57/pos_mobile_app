@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
+import 'package:bisonstechs_pos_mobile/services/mj_menu_seed.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -305,6 +306,77 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final q = result['queue'] ?? 0;
     _toast('All sales wiped — start from 0 (removed $h + queue $q)');
   }
+
+  Future<void> _clearLocalCatalog() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear local catalog?'),
+        content: const Text(
+          'Deletes categories, products, deals and sales on this device only. Nothing is auto-created after.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: SetColors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _clearingCatalog = true);
+    try {
+      await MjMenuSeed.clearLocalCatalogOnly(wipeSales: true);
+      if (!mounted) return;
+      _toast('Local catalog cleared');
+    } catch (err) {
+      if (!mounted) return;
+      _toast('Clear failed — $err');
+    } finally {
+      if (mounted) setState(() => _clearingCatalog = false);
+    }
+  }
+
+  Future<void> _resetMjMenu() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Load MJ BBQ menu?'),
+        content: const Text(
+          'Optional. Clears local catalog on this device, then loads MJ Hot & Spicy BBQ categories, products, prices and deals from the PDF. Only use for the MJ restaurant company.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: SetColors.brand),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Load MJ menu'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _resettingMenu = true);
+    try {
+      await MjMenuSeed.resetMenuFromPdf();
+      if (!mounted) return;
+      _toast('MJ menu loaded on this company');
+    } catch (err) {
+      if (!mounted) return;
+      _toast('MJ menu load failed — $err');
+    } finally {
+      if (mounted) setState(() => _resettingMenu = false);
+    }
+  }
+
   bool _tokenShowTicket = true;
   bool _tokenShowItemsCust = false;
   bool _tokenShowCashier = false;
@@ -326,6 +398,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _retrying = false;
   bool _backingUp = false;
   bool _restoring = false;
+  bool _resettingMenu = false;
+  bool _clearingCatalog = false;
 
   // Backup
   bool _scheduledBackup = false;
@@ -1025,6 +1099,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Text(
               'Tip: Push to Cloud first if you still need these sales on the server.',
               style: TextStyle(fontSize: 12, color: SetColors.muted),
+            ),
+          ],
+        ),
+        _settingsCard(
+          title: 'Local catalog',
+          tag: 'This device',
+          tagColor: SetColors.orange,
+          tagBg: SetColors.orangeBg,
+          subtitle:
+              'New companies stay empty. Clear removes local categories/products/deals/sales. MJ menu loads only if you tap the second button.',
+          children: [
+            _btn(
+              _clearingCatalog ? 'Clearing…' : 'Clear local catalog',
+              SetColors.red,
+              _clearLocalCatalog,
+              loading: _clearingCatalog,
+            ),
+            const SizedBox(height: 8),
+            _btn(
+              _resettingMenu ? 'Loading…' : 'Load MJ BBQ menu (optional)',
+              SetColors.brand,
+              _resetMjMenu,
+              loading: _resettingMenu,
             ),
           ],
         ),

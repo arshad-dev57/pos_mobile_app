@@ -996,7 +996,15 @@ class PosDataService {
     // 2. Offline sales queue (only drop successfully synced rows — match desktop)
     final salesQueue = await _localDb.getSalesQueue();
     if (salesQueue.isNotEmpty) {
-      final res = await _api.syncSales(token, {'sales': salesQueue});
+      final syncRows = salesQueue.map((sale) {
+        if (!sale.containsKey('deals')) return sale;
+        final items = (sale['items'] as List)
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item)..remove('deal'))
+            .toList();
+        return {...sale, 'items': items}..remove('deals');
+      }).toList();
+      final res = await _api.syncSales(token, {'sales': syncRows});
       if (res.success) {
         final saleResults = res.data is List ? res.data as List : const [];
         final syncedIds = saleResults

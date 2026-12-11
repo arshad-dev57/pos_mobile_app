@@ -33,6 +33,7 @@ class PosPagePermissions {
   static const accounts = 'pos-accounts';
   static const settings = 'pos-settings';
   static const restaurant = 'pos-restaurant';
+  static const deals = 'pos-deals';
 
   /// All allottable POS pages (order used in Add User UI).
   static const catalog = <PosPagePerm>[
@@ -124,6 +125,12 @@ class PosPagePermissions {
       page: restaurant,
       label: 'Restaurant',
       navIndex: 15,
+    ),
+    PosPagePerm(
+      page: deals,
+      label: 'Deals',
+      navIndex: 16,
+      cashierDefault: true,
     ),
   ];
 

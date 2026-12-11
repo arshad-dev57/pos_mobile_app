@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import '../../models/pos_deal.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -81,6 +82,24 @@ class LocalDb {
     } catch (err) {
       debugPrint('[LocalDb] writeJson($filename) failed: $err');
     }
+  }
+
+  Future<List<PosDeal>> getDeals() async {
+    final rows = await _readMapList('deals.json');
+    return rows.map(PosDeal.fromJson).whereType<PosDeal>().toList();
+  }
+
+  Future<void> saveDeals(List<PosDeal> deals) async {
+    if (_activeCompanyId.isEmpty) throw StateError('No active company');
+    final file = File(p.join(_dbPath, 'deals.json'));
+    final pending = File(
+      '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    await pending.writeAsString(
+      jsonEncode(deals.map((deal) => deal.toJson()).toList()),
+      flush: true,
+    );
+    await pending.rename(file.path);
   }
 
   Future<List<Map<String, dynamic>>> _readMapList(String filename) async {

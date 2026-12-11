@@ -1,3 +1,4 @@
+import '../models/pos_deal.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
@@ -54,14 +55,45 @@ class HeldItem {
   final String sku;
   final double qty;
   final double unitPrice;
+  final String? productId;
+  final String unitName;
+  final double discountPct;
+  final Map<String, dynamic>? productRaw;
+  final DealSaleReference? deal;
+  final double? fixedTotal;
   const HeldItem({
     required this.name,
     this.sku = '',
     required this.qty,
     required this.unitPrice,
+    this.productId,
+    this.unitName = 'Pcs',
+    this.discountPct = 0,
+    this.productRaw,
+    this.deal,
+    this.fixedTotal,
   });
 
-  double get lineTotal => qty * unitPrice;
+  factory HeldItem.fromMap(Map item) {
+    final raw = item['productRaw'];
+    final deal = DealSaleReference.fromJson(item['deal']);
+    return HeldItem(
+      name: (item['name'] ?? 'Item').toString(),
+      sku: (item['sku'] ?? '').toString(),
+      productId: item['productId']?.toString(),
+      qty: double.tryParse('${item['quantity'] ?? item['qty'] ?? 1}') ?? 1,
+      unitPrice:
+          double.tryParse('${item['unitPrice'] ?? item['price'] ?? 0}') ?? 0,
+      unitName: (item['unitName'] ?? 'Pcs').toString(),
+      discountPct: double.tryParse('${item['discountPct'] ?? 0}') ?? 0,
+      productRaw: raw is Map ? Map<String, dynamic>.from(raw) : null,
+      deal: deal,
+      fixedTotal: deal == null ? null : double.tryParse('${item['total']}'),
+    );
+  }
+
+  double get lineTotal =>
+      fixedTotal ?? qty * unitPrice * (1 - discountPct / 100);
 }
 
 class HeldSale {
@@ -126,29 +158,23 @@ class _HeldScreenState extends State<HeldScreen> {
     setState(() {
       HeldStore.sales
         ..clear()
-        ..addAll(rows.map((r) {
-          final rawItems = r['items'] is List ? r['items'] as List : const [];
-          return HeldSale(
-            id: (r['id'] ?? r['_id'] ?? '').toString(),
-            label: (r['label'] ?? r['reference'] ?? '#HLD').toString(),
-            customerName: (r['customerName'] ?? 'Walk-in Customer').toString(),
-            createdAt: DateTime.tryParse(
-                    (r['heldAt'] ?? r['createdAt'] ?? '').toString()) ??
-                DateTime.now(),
-            items: rawItems
-                .whereType<Map>()
-                .map((i) => HeldItem(
-                      name: (i['name'] ?? 'Item').toString(),
-                      sku: (i['sku'] ?? '').toString(),
-                      qty: double.tryParse('${i['quantity'] ?? i['qty'] ?? 1}') ??
-                          1,
-                      unitPrice: double.tryParse(
-                              '${i['unitPrice'] ?? i['price'] ?? 0}') ??
-                          0,
-                    ))
-                .toList(),
-          );
-        }));
+        ..addAll(
+          rows.map((r) {
+            final rawItems = r['items'] is List ? r['items'] as List : const [];
+            return HeldSale(
+              id: (r['id'] ?? r['_id'] ?? '').toString(),
+              label: (r['label'] ?? r['reference'] ?? '#HLD').toString(),
+              customerName: (r['customerName'] ?? 'Walk-in Customer')
+                  .toString(),
+              createdAt:
+                  DateTime.tryParse(
+                    (r['heldAt'] ?? r['createdAt'] ?? '').toString(),
+                  ) ??
+                  DateTime.now(),
+              items: rawItems.whereType<Map>().map(HeldItem.fromMap).toList(),
+            );
+          }),
+        );
     });
   }
 

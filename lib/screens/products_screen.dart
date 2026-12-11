@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/master_sqlite_db.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
-import 'package:bisonstechs_pos_mobile/services/mj_menu_seed.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/barcode_scanner_page.dart';
 import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
@@ -267,8 +266,6 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   Future<void> _bootstrapCatalog() async {
-    await MjMenuSeed.ensureSeeded();
-    if (!mounted) return;
     await _loadProducts(reset: true);
   }
 

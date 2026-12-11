@@ -1,8 +1,10 @@
+import 'package:flutter/material.dart';
+
+import '../models/pos_deal.dart';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
-import 'package:flutter/material.dart';
 
 class SalesColors {
   static const brand = Color(0xFF111111);
@@ -65,6 +67,7 @@ class _SaleRow {
   final bool isCredit;
   final List<_SaleLine> items;
   final List<_SalePayment> payments;
+  final Map<String, int> deals;
   final Map<String, dynamic> raw;
 
   const _SaleRow({
@@ -79,6 +82,7 @@ class _SaleRow {
     required this.isCredit,
     required this.items,
     required this.payments,
+    required this.deals,
     required this.raw,
   });
 
@@ -86,7 +90,12 @@ class _SaleRow {
   double get costTotal => items.fold(0.0, (s, i) => s + i.qty * i.costPrice);
   double get profit => total - costTotal;
 
+  String get dealsSummary => deals.entries
+      .map((deal) => deal.value == 1 ? deal.key : '${deal.key} × ${deal.value}')
+      .join(', ');
+
   String get itemsSummary {
+    if (deals.isNotEmpty) return dealsSummary;
     if (items.isEmpty) return '—';
     final first = items.first.name;
     if (items.length == 1) return first;
@@ -119,6 +128,16 @@ class _SaleRow {
   }
 
   factory _SaleRow.fromMap(Map<String, dynamic> r) {
+    final deals = <String, int>{};
+    final rawDeals = r['deals'];
+    if (rawDeals is List) {
+      for (final rawDeal in rawDeals) {
+        final deal = DealSaleReference.fromJson(rawDeal);
+        if (deal != null) {
+          deals.update(deal.label, (count) => count + 1, ifAbsent: () => 1);
+        }
+      }
+    }
     final rawItems = r['items'] is List ? r['items'] as List : const [];
     final items = rawItems.whereType<Map>().map((i) {
       final qty = _numVal(i['quantity'] ?? i['qty'], 1);
@@ -185,6 +204,7 @@ class _SaleRow {
       isCredit: isCredit,
       items: items,
       payments: payments,
+      deals: deals,
       raw: Map<String, dynamic>.from(r),
     );
   }
@@ -216,6 +236,7 @@ class _SalesScreenState extends State<SalesScreen> {
   int _pageSize = 25;
   int _page = 1;
   bool _loading = false;
+  bool _syncingCloud = false;
   List<_SaleRow> _allSales = const [];
   /// Selected sale ids (header checkbox = select all visible invoices).
   final Set<String> _selectedIds = {};
@@ -223,7 +244,8 @@ class _SalesScreenState extends State<SalesScreen> {
   @override
   void initState() {
     super.initState();
-    _loadSales();
+    // Local first so the page never waits on cloud pagination.
+    _loadSales(pullCloudInBackground: true);
   }
 
   @override
@@ -232,20 +254,46 @@ class _SalesScreenState extends State<SalesScreen> {
     super.dispose();
   }
 
-  Future<void> _loadSales() async {
+  Future<void> _applyRows(List<Map<String, dynamic>> rows) async {
+    if (!mounted) return;
+    setState(() {
+      _allSales = rows.map(_SaleRow.fromMap).toList();
+      final valid = _allSales.map((s) => s.id).toSet();
+      _selectedIds.removeWhere((id) => !valid.contains(id));
+    });
+  }
+
+  Future<void> _loadSales({bool pullCloudInBackground = false}) async {
     setState(() => _loading = true);
     try {
-      // Pull cloud sales so register matches live backend (local-first merge).
-      final rows =
-          await PosDataService.instance.loadSales(syncRemote: true);
-      if (!mounted) return;
-      setState(() {
-        _allSales = rows.map(_SaleRow.fromMap).toList();
-        final valid = _allSales.map((s) => s.id).toSet();
-        _selectedIds.removeWhere((id) => !valid.contains(id));
-      });
+      final rows = await PosDataService.instance.loadSales(syncRemote: false);
+      await _applyRows(rows);
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+    if (pullCloudInBackground) {
+      // ignore: unawaited_futures
+      _syncCloudSales();
+    }
+  }
+
+  Future<void> _syncCloudSales() async {
+    if (_syncingCloud) return;
+    setState(() => _syncingCloud = true);
+    try {
+      await PosDataService.instance.pullSalesFromCloud().timeout(
+        const Duration(seconds: 25),
+        onTimeout: () {
+          debugPrint('[Sales] cloud pull timed out — keeping local list');
+          return const {'imported': 0, 'total': 0};
+        },
+      );
+      final rows = await PosDataService.instance.loadSales(syncRemote: false);
+      await _applyRows(rows);
+    } catch (err) {
+      debugPrint('[Sales] background cloud sync failed: $err');
+    } finally {
+      if (mounted) setState(() => _syncingCloud = false);
     }
   }
 
@@ -262,6 +310,7 @@ class _SalesScreenState extends State<SalesScreen> {
         final hit = s.invoiceNumber.toLowerCase().contains(q) ||
             s.customerName.toLowerCase().contains(q) ||
             s.cashierName.toLowerCase().contains(q) ||
+            s.dealsSummary.toLowerCase().contains(q) ||
             s.items.any(
               (i) =>
                   i.name.toLowerCase().contains(q) ||
@@ -380,9 +429,17 @@ class _SalesScreenState extends State<SalesScreen> {
               ),
             ),
             OutlinedButton.icon(
-              onPressed: _loading ? null : _loadSales,
-              icon: const Icon(Icons.refresh_rounded, size: 17),
-              label: const Text('Refresh'),
+              onPressed: _loading
+                  ? null
+                  : () => _loadSales(pullCloudInBackground: true),
+              icon: _syncingCloud
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh_rounded, size: 17),
+              label: Text(_syncingCloud ? 'Syncing…' : 'Refresh'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: SalesColors.brand,
                 side: const BorderSide(color: SalesColors.line),
@@ -449,7 +506,7 @@ class _SalesScreenState extends State<SalesScreen> {
                     child: TextField(
                       controller: _searchCtrl,
                       decoration: _fieldDeco(
-                        hint: 'Search invoice, customer, item, SKU…',
+                        hint: 'Search invoice, customer, item, SKU or deal…',
                         icon: Icons.search_rounded,
                       ),
                       onChanged: (v) => setState(() {
@@ -1039,6 +1096,7 @@ class _SalesScreenState extends State<SalesScreen> {
                   _metaItem('Customer', s.customerName),
                   _metaItem('Payment', s.paymentLabel),
                   _metaItem('Total', _pkr(s.total)),
+                  if (s.deals.isNotEmpty) _metaItem('Deals', s.dealsSummary),
                 ],
               ),
               const SizedBox(height: 14),

@@ -285,6 +285,34 @@ class MasterSqliteDb {
     return rows.map(_decodeRow).toList();
   }
 
+  Future<Map<String, Map<String, dynamic>>> getProductsById(
+    Set<String> ids,
+  ) async {
+    final products = <String, Map<String, dynamic>>{};
+    if (!isOpen) return products;
+    final db = _db!;
+    final all = ids.toList();
+    for (var start = 0; start < all.length; start += 400) {
+      final batch = all.skip(start).take(400).toList();
+      final placeholders = List.filled(batch.length, '?').join(', ');
+      final rows = await db.query(
+        'products',
+        where: 'is_deleted = 0 AND id IN ($placeholders)',
+        whereArgs: batch,
+      );
+      for (final row in rows) {
+        final id = row['id'].toString();
+        products[id] = {
+          ..._decodeRow(row),
+          'id': id,
+          'isActive': row['is_active'] == 1,
+          'stockQuantity': (row['stock_quantity'] as num?)?.toDouble() ?? 0.0,
+        };
+      }
+    }
+    return products;
+  }
+
   Future<Map<String, int>> getProductStats() async {
     if (!isOpen) {
       return const {
@@ -1035,44 +1063,49 @@ class MasterSqliteDb {
         .toString()
         .trim()
         .toLowerCase();
-    if (inv.isNotEmpty) {
-      final existing = await _db!.query('local_sales', columns: ['id', 'payload']);
-      for (final row in existing) {
-        final rowId = (row['id'] ?? '').toString();
-        if (rowId == id) continue;
-        try {
-          final decoded = jsonDecode((row['payload'] ?? '{}').toString());
-          if (decoded is Map) {
-            final rowInv =
-                (decoded['invoiceNumber'] ?? decoded['orderNumber'] ?? '')
-                    .toString()
-                    .trim()
-                    .toLowerCase();
-            if (rowInv == inv) {
-              await _db!.delete(
-                'local_sales',
-                where: 'id = ?',
-                whereArgs: [rowId],
-              );
-            }
-          }
-        } catch (_) {/* ignore */}
-      }
-    }
     final createdAt =
         (sale['createdAt'] ?? sale['date'] ?? DateTime.now().toIso8601String())
             .toString();
     final payload = {...sale, 'id': id, '_id': id, 'createdAt': createdAt};
-    await _db!.insert(
-      'local_sales',
-      {
+    await _db!.transaction((txn) async {
+      final existing = await txn.query(
+        'local_sales',
+        columns: ['id', 'payload'],
+        where: inv.isEmpty ? 'id = ?' : null,
+        whereArgs: inv.isEmpty ? [id] : null,
+      );
+      for (final row in existing) {
+        final rowId = (row['id'] ?? '').toString();
+        Map? previous;
+        try {
+          final decoded = jsonDecode((row['payload'] ?? '{}').toString());
+          if (decoded is Map) previous = decoded;
+        } catch (_) {
+          /* ignore malformed local payloads */
+        }
+        if (previous == null) continue;
+        final rowInv =
+            (previous['invoiceNumber'] ?? previous['orderNumber'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase();
+        if (rowId != id && (inv.isEmpty || rowInv != inv)) continue;
+        // The cloud payload may omit the device's deal references.
+        if (previous['deals'] is List &&
+            (payload['deals'] is! List || (payload['deals'] as List).isEmpty)) {
+          payload['deals'] = previous['deals'];
+        }
+        if (rowId != id) {
+          await txn.delete('local_sales', where: 'id = ?', whereArgs: [rowId]);
+        }
+      }
+      await txn.insert('local_sales', {
         'id': id,
         'payload': jsonEncode(payload),
         'status': 'synced',
         'created_at': createdAt,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
   }
 
   Future<List<Map<String, dynamic>>> listAllLocalSales() async {
@@ -1120,6 +1153,57 @@ class MasterSqliteDb {
   Future<int> deleteAllLocalSales() async {
     if (!isOpen) return 0;
     return _db!.delete('local_sales');
+  }
+
+  /// Hard-clear catalog tables so a menu can be reseeded cleanly.
+  Future<Map<String, int>> clearCatalog() async {
+    if (!isOpen) {
+      return const {
+        'products': 0,
+        'categories': 0,
+        'subcategories': 0,
+      };
+    }
+    final products = await _db!.delete('products');
+    final categories = await _db!.delete('categories');
+    final subcategories = await _db!.delete('subcategories');
+    debugPrint(
+      '[MasterSqliteDb] clearCatalog products=$products '
+      'categories=$categories subcategories=$subcategories',
+    );
+    return {
+      'products': products,
+      'categories': categories,
+      'subcategories': subcategories,
+    };
+  }
+
+  Future<void> deleteProductsByIds(Iterable<String> ids) async {
+    if (!isOpen) return;
+    final list = ids.where((id) => id.trim().isNotEmpty).toList();
+    for (var i = 0; i < list.length; i += 200) {
+      final chunk = list.skip(i).take(200).toList();
+      final placeholders = List.filled(chunk.length, '?').join(', ');
+      await _db!.delete(
+        'products',
+        where: 'id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+    }
+  }
+
+  Future<void> deleteCategoriesByIds(Iterable<String> ids) async {
+    if (!isOpen) return;
+    final list = ids.where((id) => id.trim().isNotEmpty).toList();
+    for (var i = 0; i < list.length; i += 200) {
+      final chunk = list.skip(i).take(200).toList();
+      final placeholders = List.filled(chunk.length, '?').join(', ');
+      await _db!.delete(
+        'categories',
+        where: 'id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+    }
   }
 
   /// Deletes local_sales created on/after [since] (ISO stored in created_at).
