@@ -236,7 +236,6 @@ class _SalesScreenState extends State<SalesScreen> {
   int _pageSize = 25;
   int _page = 1;
   bool _loading = false;
-  bool _syncingCloud = false;
   List<_SaleRow> _allSales = const [];
   /// Selected sale ids (header checkbox = select all visible invoices).
   final Set<String> _selectedIds = {};
@@ -244,8 +243,8 @@ class _SalesScreenState extends State<SalesScreen> {
   @override
   void initState() {
     super.initState();
-    // Local first so the page never waits on cloud pagination.
-    _loadSales(pullCloudInBackground: true);
+    // Local register only — cloud sales come via Dashboard → Get from Cloud.
+    _loadSales();
   }
 
   @override
@@ -263,37 +262,14 @@ class _SalesScreenState extends State<SalesScreen> {
     });
   }
 
-  Future<void> _loadSales({bool pullCloudInBackground = false}) async {
+  Future<void> _loadSales() async {
     setState(() => _loading = true);
     try {
+      // Local SQLite / queue only — no listSales API on this page.
       final rows = await PosDataService.instance.loadSales(syncRemote: false);
       await _applyRows(rows);
     } finally {
       if (mounted) setState(() => _loading = false);
-    }
-    if (pullCloudInBackground) {
-      // ignore: unawaited_futures
-      _syncCloudSales();
-    }
-  }
-
-  Future<void> _syncCloudSales() async {
-    if (_syncingCloud) return;
-    setState(() => _syncingCloud = true);
-    try {
-      await PosDataService.instance.pullSalesFromCloud().timeout(
-        const Duration(seconds: 25),
-        onTimeout: () {
-          debugPrint('[Sales] cloud pull timed out — keeping local list');
-          return const {'imported': 0, 'total': 0};
-        },
-      );
-      final rows = await PosDataService.instance.loadSales(syncRemote: false);
-      await _applyRows(rows);
-    } catch (err) {
-      debugPrint('[Sales] background cloud sync failed: $err');
-    } finally {
-      if (mounted) setState(() => _syncingCloud = false);
     }
   }
 
@@ -422,24 +398,22 @@ class _SalesScreenState extends State<SalesScreen> {
                   ),
                   SizedBox(height: 2),
                   Text(
-                    'Invoice register with item, cost and profit detail',
+                    'Local invoices — use Dashboard Get from Cloud for remote sales',
                     style: TextStyle(fontSize: 12.5, color: SalesColors.muted),
                   ),
                 ],
               ),
             ),
             OutlinedButton.icon(
-              onPressed: _loading
-                  ? null
-                  : () => _loadSales(pullCloudInBackground: true),
-              icon: _syncingCloud
+              onPressed: _loading ? null : _loadSales,
+              icon: _loading
                   ? const SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.refresh_rounded, size: 17),
-              label: Text(_syncingCloud ? 'Syncing…' : 'Refresh'),
+              label: Text(_loading ? 'Loading…' : 'Refresh'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: SalesColors.brand,
                 side: const BorderSide(color: SalesColors.line),

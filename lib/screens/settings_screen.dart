@@ -346,9 +346,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Load MJ BBQ menu?'),
+        title: const Text('Load MJ BBQ menu (local)?'),
         content: const Text(
-          'Optional. Clears local catalog on this device, then loads MJ Hot & Spicy BBQ categories, products, prices and deals from the PDF. Only use for the MJ restaurant company.',
+          'This device only — nothing is uploaded to cloud.\n\n'
+          'Clears local catalog, then saves MJ Hot & Spicy BBQ:\n'
+          '• Categories (Beef Rolls, Tikka, BBQ…)\n'
+          '• Products as Made to order (Menu Item)\n'
+          '• Deals for New Order sidebar\n\n'
+          'New Order will show items category-wise from local data.',
         ),
         actions: [
           TextButton(
@@ -358,7 +363,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: SetColors.brand),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Load MJ menu'),
+            child: const Text('Load locally'),
           ),
         ],
       ),
@@ -368,7 +373,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       await MjMenuSeed.resetMenuFromPdf();
       if (!mounted) return;
-      _toast('MJ menu loaded on this company');
+      _toast('MJ menu saved locally — categories, menu items & deals');
     } catch (err) {
       if (!mounted) return;
       _toast('MJ menu load failed — $err');
@@ -470,8 +475,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<bool> _confirmCloudSync({
+    required String title,
+    required String body,
+    required String confirmLabel,
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   Future<void> _pushToCloud() async {
     if (_pushing || _getting) return;
+    final confirmed = await _confirmCloudSync(
+      title: 'Push to Cloud?',
+      body:
+          'Upload pending sales, shifts, stock movements and parties.\n\n'
+          'Inventory / MJ menu is not uploaded.',
+      confirmLabel: 'Push',
+    );
+    if (!confirmed || !mounted) return;
     setState(() => _pushing = true);
     try {
       final online = await PosDataService.instance.checkOnline();
@@ -491,7 +529,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _connectionStatus = 'Online';
         _pendingSync = pending;
         _lastPush = 'Just now';
-        _syncLogs.insert(0, 'Pushed pending local records to ERP cloud.');
+        _syncLogs.insert(
+          0,
+          'Pushed sales/shifts/stock/parties (inventory skipped).',
+        );
       });
       _toast(pending == 0
           ? 'Pushed to cloud — nothing pending'
@@ -507,6 +548,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _getFromCloud() async {
     if (_pushing || _getting) return;
+    final confirmed = await _confirmCloudSync(
+      title: 'Get from Cloud?',
+      body:
+          'Download sales, customers and parties.\n\n'
+          'Inventory is not changed — use Load MJ BBQ menu for products.',
+      confirmLabel: 'Get',
+    );
+    if (!confirmed || !mounted) return;
     setState(() {
       _getting = true;
       _syncLogs.insert(0, 'Getting from cloud…');
@@ -517,8 +566,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final ok = result['ok'] == true;
       final msg = (result['message'] ?? '').toString();
       final offline = msg.toLowerCase().contains('offline');
-      final products = result['products'] ?? 0;
-      final categories = result['categories'] ?? 0;
       final customers = result['customers'] ?? 0;
       final suppliers = result['suppliers'] ?? 0;
       final sales = result['sales'] ?? 0;
@@ -530,13 +577,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncLogs.insert(
           0,
           ok
-              ? 'Get complete — $products products, $categories categories, $customers customers, $suppliers suppliers, $sales sales.'
-              : 'Get issue — ${msg.isNotEmpty ? msg : 'little/no cloud data for this company'}',
+              ? 'Get complete — $sales sales, $customers customers, $suppliers suppliers (inventory unchanged).'
+              : 'Get issue — ${msg.isNotEmpty ? msg : 'little/no cloud data'}',
         );
       });
       _toast(
         ok
-            ? 'Local data updated from cloud ($products products)'
+            ? 'Updated from cloud — $sales sales, $customers customers'
             : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
         isError: !ok,
       );
@@ -1108,7 +1155,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.orange,
           tagBg: SetColors.orangeBg,
           subtitle:
-              'New companies stay empty. Clear removes local categories/products/deals/sales. MJ menu loads only if you tap the second button.',
+              'MJ BBQ menu loads on this device only. Push/Get never sync inventory — only sales, shifts, stock & parties go to cloud.',
           children: [
             _btn(
               _clearingCatalog ? 'Clearing…' : 'Clear local catalog',
@@ -1118,7 +1165,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 8),
             _btn(
-              _resettingMenu ? 'Loading…' : 'Load MJ BBQ menu (optional)',
+              _resettingMenu ? 'Loading locally…' : 'Load MJ BBQ menu (local)',
               SetColors.brand,
               _resetMjMenu,
               loading: _resettingMenu,
@@ -1131,7 +1178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
           subtitle:
-              'Push = upload local pending records. Get = download latest products & ERP data.',
+              'Also on Dashboard. Push = sales/shifts/stock/parties. Get = sales & parties. Inventory stays local (MJ menu).',
           children: [
             Wrap(
               spacing: 10,

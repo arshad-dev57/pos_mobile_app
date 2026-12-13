@@ -447,6 +447,10 @@ class MasterSqliteDb {
           map['currentStock'] = nextQty;
           map['availableStock'] = nextQty;
           map['quantity'] = nextQty;
+          map['locationStock'] = nextQty;
+          // Keep companyStock in sync so login sync / decode cannot revive
+          // the pre-sale company-wide qty.
+          map['companyStock'] = nextQty;
           map['updatedAt'] = now;
           updatedJson = jsonEncode(map);
         }
@@ -608,6 +612,9 @@ class MasterSqliteDb {
     const fields = ['mainImage', 'image', 'imageUrl', 'images', 'logo', 'icon'];
     final out = Map<String, dynamic>.from(rec);
     out.remove('_localImageUpdate');
+    // Device-only stock mirrors — never send to cloud master push.
+    out.remove('companyStock');
+    out.remove('locationStock');
     for (final field in fields) {
       if (out.containsKey(field)) {
         out[field] = stripLocalImagesForPush(out[field]);
@@ -649,18 +656,18 @@ class MasterSqliteDb {
       }
     }
 
-    // Normalize stock for UI: companyStock often holds qty when locationStock
-    // overlay is 0 (warehouse API + locationId). Also prefer column if better.
+    // Column `stock_quantity` is the POS source of truth (sales adjust it).
+    // Do NOT prefer stale companyStock in raw_json over the column — that made
+    // inventory look higher again after every login/decode.
     final colStock = double.tryParse('${row['stock_quantity'] ?? ''}');
-    final resolved = parseStockOf(
-      map,
-      fallback: colStock ?? 0,
-    );
-    final best = (colStock != null && colStock > resolved) ? colStock : resolved;
+    final best = colStock ?? parseStockOf(map, fallback: 0);
     map['currentStock'] = best;
     map['availableStock'] = best;
     map['stockQuantity'] = best;
     map['quantity'] = best;
+    map['locationStock'] = best;
+    // Keep companyStock from inflating UI if it was left higher in raw_json.
+    map['companyStock'] = best;
     return map;
   }
 
@@ -805,6 +812,9 @@ class MasterSqliteDb {
         'availableStock': qty,
         'stockQuantity': qty,
         'quantity': qty,
+        'locationStock': qty,
+        // Align aliases so next login does not re-inflate from companyStock.
+        'companyStock': qty,
       }..remove('_localImageUpdate');
       batch.insert('products', {
         'id': id,
@@ -934,22 +944,24 @@ class MasterSqliteDb {
   }
 
   /// Returns all local categories, subcategories, and products that have not
-  /// yet been synced to the cloud (`PENDING` or `FAILED`).
+  /// yet been synced to the cloud (`PENDING`, `FAILED`, or device-only `LOCAL`).
+  /// `LOCAL` (e.g. MJ BBQ menu) is included so Settings → Push to Cloud uploads them.
   Future<Map<String, List<Map<String, dynamic>>>> getPendingMasterData() async {
     if (!isOpen) {
       return const {'categories': [], 'subcategories': [], 'products': []};
     }
+    const pendingWhere = "sync_status IN ('PENDING', 'FAILED', 'LOCAL')";
     final catRows = await _db!.query(
       'categories',
-      where: "sync_status IN ('PENDING', 'FAILED')",
+      where: pendingWhere,
     );
     final subRows = await _db!.query(
       'subcategories',
-      where: "sync_status IN ('PENDING', 'FAILED')",
+      where: pendingWhere,
     );
     final prodRows = await _db!.query(
       'products',
-      where: "sync_status IN ('PENDING', 'FAILED')",
+      where: pendingWhere,
     );
 
     final categories = catRows.map((r) {
@@ -1001,16 +1013,20 @@ class MasterSqliteDb {
   }
 
   /// Marks pending master-data rows as `SYNCED` after a successful cloud push.
-  Future<void> markMasterDataSynced({List<String> failedIds = const []}) async {
+  /// Pass [tables] to limit which tables are updated (e.g. categories only).
+  Future<void> markMasterDataSynced({
+    List<String> failedIds = const [],
+    List<String> tables = const ['categories', 'subcategories', 'products'],
+  }) async {
     if (!isOpen) return;
     final now = DateTime.now().toIso8601String();
     final failedSet = failedIds.toSet();
 
-    for (final table in const ['categories', 'subcategories', 'products']) {
+    for (final table in tables) {
       final rows = await _db!.query(
         table,
         columns: ['id', 'sync_id'],
-        where: "sync_status IN ('PENDING', 'FAILED')",
+        where: "sync_status IN ('PENDING', 'FAILED', 'LOCAL')",
       );
       if (rows.isEmpty) continue;
       final batch = _db!.batch();
@@ -1190,6 +1206,99 @@ class MasterSqliteDb {
         whereArgs: chunk,
       );
     }
+  }
+
+  /// After cloud pull/live seed, drop local `mj-*` rows that already exist as
+  /// cloud UUIDs with the same SKU or name — prevents 89+89 = 178 duplicates.
+  /// Returns map of removedLocalId → keptCloudId for remapping sale queues.
+  Future<Map<String, String>> dedupeMjAgainstCloudCatalog() async {
+    if (!isOpen) return const {};
+    final idMap = <String, String>{};
+
+    final prodRows = await _db!.query(
+      'products',
+      columns: ['id', 'sku', 'name'],
+      where: 'is_deleted = 0',
+    );
+    final bySku = <String, List<Map<String, Object?>>>{};
+    final byName = <String, List<Map<String, Object?>>>{};
+    for (final r in prodRows) {
+      final sku = (r['sku'] ?? '').toString().trim().toUpperCase();
+      final name = (r['name'] ?? '').toString().trim().toLowerCase();
+      if (sku.isNotEmpty) bySku.putIfAbsent(sku, () => []).add(r);
+      if (name.isNotEmpty) byName.putIfAbsent(name, () => []).add(r);
+    }
+
+    bool isMj(String id) =>
+        id.startsWith('mj-prod-') || id.startsWith('mj-cat-');
+
+    String? preferKeep(List<Map<String, Object?>> group) {
+      if (group.length < 2) return null;
+      final cloud = group
+          .map((r) => (r['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty && !isMj(id))
+          .toList();
+      if (cloud.isEmpty) return null;
+      return cloud.first;
+    }
+
+    final removeProd = <String>{};
+    void collectDupes(Map<String, List<Map<String, Object?>>> groups) {
+      for (final group in groups.values) {
+        final keep = preferKeep(group);
+        if (keep == null) continue;
+        for (final r in group) {
+          final id = (r['id'] ?? '').toString();
+          if (id.isEmpty || id == keep || !isMj(id)) continue;
+          removeProd.add(id);
+          idMap[id] = keep;
+        }
+      }
+    }
+
+    collectDupes(bySku);
+    collectDupes(byName);
+    if (removeProd.isNotEmpty) {
+      await deleteProductsByIds(removeProd);
+      debugPrint(
+        '[MasterSqliteDb] deduped ${removeProd.length} local MJ products '
+        'against cloud catalog',
+      );
+    }
+
+    final catRows = await _db!.query(
+      'categories',
+      columns: ['id', 'name', 'parent_id'],
+      where: 'is_deleted = 0',
+    );
+    final catByName = <String, List<Map<String, Object?>>>{};
+    for (final r in catRows) {
+      final parent = (r['parent_id'] ?? '').toString();
+      if (parent.isNotEmpty) continue;
+      final name = (r['name'] ?? '').toString().trim().toLowerCase();
+      if (name.isEmpty) continue;
+      catByName.putIfAbsent(name, () => []).add(r);
+    }
+    final removeCat = <String>{};
+    for (final group in catByName.values) {
+      final keep = preferKeep(group);
+      if (keep == null) continue;
+      for (final r in group) {
+        final id = (r['id'] ?? '').toString();
+        if (id.isEmpty || id == keep || !isMj(id)) continue;
+        removeCat.add(id);
+        idMap[id] = keep;
+      }
+    }
+    if (removeCat.isNotEmpty) {
+      await deleteCategoriesByIds(removeCat);
+      debugPrint(
+        '[MasterSqliteDb] deduped ${removeCat.length} local MJ categories '
+        'against cloud catalog',
+      );
+    }
+
+    return idMap;
   }
 
   Future<void> deleteCategoriesByIds(Iterable<String> ids) async {

@@ -270,6 +270,38 @@ class LocalDb {
     await saveSalesQueue(queue);
   }
 
+  /// After MJ local rows are replaced by cloud UUIDs, rewrite queued sale lines.
+  Future<void> remapSalesQueueProductIds(Map<String, String> idMap) async {
+    if (idMap.isEmpty) return;
+    final queue = await getSalesQueue();
+    if (queue.isEmpty) return;
+    var changed = false;
+    for (final sale in queue) {
+      final items = sale['items'];
+      if (items is! List) continue;
+      for (var i = 0; i < items.length; i++) {
+        final raw = items[i];
+        if (raw is! Map) continue;
+        final item = Map<String, dynamic>.from(raw);
+        final pid = (item['productId'] ?? item['id'] ?? '').toString();
+        final mapped = idMap[pid];
+        if (mapped == null || mapped.isEmpty) continue;
+        item['productId'] = mapped;
+        if (item.containsKey('id') && '${item['id']}' == pid) {
+          item['id'] = mapped;
+        }
+        items[i] = item;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await saveSalesQueue(queue);
+      debugPrint(
+        '[LocalDb] remapped ${idMap.length} product id(s) in sales queue',
+      );
+    }
+  }
+
   bool _isPlaceholderInvoice(String value) {
     final s = value.trim();
     if (s.isEmpty) return true;

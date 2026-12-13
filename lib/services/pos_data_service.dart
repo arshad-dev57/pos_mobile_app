@@ -830,8 +830,8 @@ class PosDataService {
     return _localDb.exportLocalBackup(localSales: localSales);
   }
 
-  /// Settings → Get from Cloud: force-pull catalog, parties, held sales & sales.
-  /// Returns a summary map for UI logging (products/customers/sales/…).
+  /// Get from Cloud: pull sales / parties / held — **not** inventory.
+  /// Products & categories stay local (MJ Load menu only) to avoid conflicts.
   Future<Map<String, dynamic>> pullAllFromCloud() async {
     final token = await _token();
     if (token.isEmpty) {
@@ -842,44 +842,18 @@ class PosDataService {
       return {'ok': false, 'message': 'Offline — cannot fetch from cloud'};
     }
 
-    // Best-effort push so local edits are not lost, but never block the pull
-    // if push fails (e.g. missing products on server).
+    // Best-effort push of sales/shifts/stock queues first (never catalog).
     try {
       await pushAllPendingLocalData(tokenOverride: token);
     } catch (err) {
       debugPrint('[GetCloud] push-before-pull failed: $err');
     }
 
-    String? locId;
-    try {
-      final shift = await _localDb.getActiveShift();
-      final raw = (shift?['locationId'] ??
-              (shift?['terminal'] is Map
-                  ? (shift!['terminal'] as Map)['locationId']
-                  : '') ??
-              '')
-          .toString()
-          .trim();
-      locId = raw.isEmpty ? null : raw;
-    } catch (_) {
-      locId = null;
-    }
+    // Intentionally skip refreshCatalog / loadCategories / products —
+    // inventory is device-local via Settings → Load MJ BBQ menu.
 
-    final catalog = await MasterSyncService.instance.refreshCatalog(
-      token,
-      forceFull: true,
-      locationId: locId,
-    );
-
-    // Extra pulls that refreshCatalog may not cover / may have skipped.
-    List cats = const [];
     List custs = const [];
     List sups = const [];
-    try {
-      cats = await loadCategories(forceRefresh: true);
-    } catch (err) {
-      debugPrint('[GetCloud] categories: $err');
-    }
     try {
       custs = await loadCustomers(forceRefresh: true);
     } catch (err) {
@@ -903,24 +877,21 @@ class PosDataService {
       debugPrint('[GetCloud] sales: $err');
     }
 
-    final counts = catalog.isNotEmpty
-        ? catalog
-        : await _sqlite.getCatalogCounts();
-    final products = counts['products'] ?? 0;
-    final categories = counts['categories'] ?? cats.length;
-    final customers = counts['customers'] ?? custs.length;
+    final localCounts = await _sqlite.getCatalogCounts();
+    final products = localCounts['products'] ?? 0;
+    final categories = localCounts['categories'] ?? 0;
+    final customers = custs.length;
 
-    final ok = products > 0 ||
-        categories > 0 ||
-        customers > 0 ||
+    final ok = customers > 0 ||
         (salesPull['total'] ?? 0) > 0 ||
-        sups.isNotEmpty;
+        sups.isNotEmpty ||
+        products > 0;
 
     return {
       'ok': ok,
       'message': ok
-          ? 'Updated from cloud'
-          : 'Cloud returned little/no data for this company',
+          ? 'Updated from cloud (sales & parties — inventory unchanged)'
+          : 'Cloud returned little/no operational data',
       'products': products,
       'categories': categories,
       'customers': customers,
@@ -977,9 +948,9 @@ class PosDataService {
     };
   }
 
-  /// Pushes all locally queued/pending records (master data, sales, returns,
-  /// stock, customers, suppliers, shifts, accounts) to the cloud.
-  /// Returns `true` if online and all queues pushed cleanly (or nothing pending).
+  /// Pushes queued operational data (sales, returns, stock, parties, shifts,
+  /// accounts). **Does not** push products/categories — inventory is local-only
+  /// (MJ Load menu) so cloud catalog never conflicts.
   Future<bool> pushAllPendingLocalData({String? tokenOverride}) async {
     final token = (tokenOverride ?? await _token()).trim();
     if (token.isEmpty) return false;
@@ -989,13 +960,12 @@ class PosDataService {
 
     var allOk = true;
 
-    // 1. Master data (categories, subcategories, products in SQLite)
-    final masterOk = await MasterSyncService.instance.pushPendingMasterData(token);
-    if (!masterOk) allOk = false;
+    // Catalog / inventory is never pushed from mobile (MJ local menu).
 
-    // 2. Offline sales queue (only drop successfully synced rows — match desktop)
-    final salesQueue = await _localDb.getSalesQueue();
-    if (salesQueue.isNotEmpty) {
+    // 1. Offline sales queue
+    Future<bool> pushSalesQueue() async {
+      final salesQueue = await _localDb.getSalesQueue();
+      if (salesQueue.isEmpty) return true;
       final syncRows = salesQueue.map((sale) {
         if (!sale.containsKey('deals')) return sale;
         final items = (sale['items'] as List)
@@ -1005,45 +975,44 @@ class PosDataService {
         return {...sale, 'items': items}..remove('deals');
       }).toList();
       final res = await _api.syncSales(token, {'sales': syncRows});
-      if (res.success) {
-        final saleResults = res.data is List ? res.data as List : const [];
-        final syncedIds = saleResults
-            .whereType<Map>()
-            .where(
-              (r) =>
-                  r['status'] == 'success' || r['status'] == 'skipped',
-            )
-            .map((r) => '${r['id']}')
-            .where((id) => id.isNotEmpty)
-            .toList();
-        if (syncedIds.isNotEmpty) {
-          final syncedSet = syncedIds.toSet();
-          for (final sale in salesQueue) {
-            final id = (sale['id'] ?? '').toString();
-            if (!syncedSet.contains(id)) continue;
-            try {
-              await _sqlite.addLocalSale({...sale, 'syncStatus': 'synced'});
-              await _sqlite.markLocalSaleSynced(id);
-            } catch (_) {/* ignore */}
-          }
-          await _localDb.removeFromSalesQueue(syncedIds);
+      if (!res.success) return false;
+      final saleResults = res.data is List ? res.data as List : const [];
+      final syncedIds = saleResults
+          .whereType<Map>()
+          .where(
+            (r) => r['status'] == 'success' || r['status'] == 'skipped',
+          )
+          .map((r) => '${r['id']}')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      if (syncedIds.isNotEmpty) {
+        final syncedSet = syncedIds.toSet();
+        for (final sale in salesQueue) {
+          final id = (sale['id'] ?? '').toString();
+          if (!syncedSet.contains(id)) continue;
+          try {
+            await _sqlite.addLocalSale({...sale, 'syncStatus': 'synced'});
+            await _sqlite.markLocalSaleSynced(id);
+          } catch (_) {/* ignore */}
         }
-        final failed = saleResults
-            .whereType<Map>()
-            .where((r) => r['status'] == 'failed')
-            .toList();
-        if (failed.isNotEmpty) {
-          allOk = false;
-          debugPrint(
-            '[Sync] ${failed.length} sale(s) failed: ${failed.map((r) => '${r['id']}: ${r['reason']}').join('; ')}',
-          );
-        } else {
-          debugPrint('[Sync] pushed ${syncedIds.length} offline sales');
-        }
-      } else {
-        allOk = false;
+        await _localDb.removeFromSalesQueue(syncedIds);
       }
+      final failed = saleResults
+          .whereType<Map>()
+          .where((r) => r['status'] == 'failed')
+          .toList();
+      if (failed.isNotEmpty) {
+        debugPrint(
+          '[Sync] ${failed.length} sale(s) failed: ${failed.map((r) => '${r['id']}: ${r['reason']}').join('; ')}',
+        );
+        return false;
+      }
+      debugPrint('[Sync] pushed ${syncedIds.length} offline sales');
+      return true;
     }
+
+    final salesOk = await pushSalesQueue();
+    if (!salesOk) allOk = false;
 
     // 3. Offline returns queue
     final returnsQueue = await _localDb.getReturnsQueue();

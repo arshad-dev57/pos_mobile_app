@@ -6,7 +6,6 @@ import '../core/permissions/pos_page_permissions.dart';
 import '../core/storage/auth_store.dart';
 import '../models/auth_models.dart';
 import '../services/backend_api_service.dart';
-import '../services/master_sync_service.dart';
 import '../services/pos_api_service.dart';
 import '../services/pos_data_service.dart';
 
@@ -61,7 +60,6 @@ class AuthController extends ChangeNotifier {
   final PosApiService _posApi = PosApiService.instance;
   final LocalDb _localDb = LocalDb.instance;
   final MasterSqliteDb _masterSqlite = MasterSqliteDb.instance;
-  final MasterSyncService _masterSync = MasterSyncService.instance;
 
   bool _isLoading = false;
   String? _errorMessage;
@@ -786,44 +784,22 @@ class AuthController extends ChangeNotifier {
     return '';
   }
 
-  /// Login catalog sync — same stock seed as Settings → Get from Cloud.
-  /// Empty / broken stock catalogs are awaited + forceFull so Sell never opens
-  /// on lean products with qty 0. Healthy catalogs refresh in the background.
+  /// Splash / login / session restore: push sales/shifts/stock queues only.
+  /// Never pulls inventory — products load only via Settings → Load MJ menu.
   Future<void> _syncCatalogAfterLogin(
     String token, {
     String? locationId,
   }) async {
     if (token.trim().isEmpty || !_masterSqlite.isOpen) return;
     try {
-      final counts = await _masterSqlite.getCatalogCounts();
-      final productCount = counts['products'] ?? 0;
-      var forceFull = productCount == 0;
-      if (!forceFull && productCount > 0) {
-        final stats = await _masterSqlite.getProductStats();
-        final all = stats['all'] ?? 0;
-        final inStock = stats['in_stock'] ?? 0;
-        // First-login lean pull left products without warehouse stock.
-        if (all > 0 && inStock < (all * 0.05).ceil()) {
-          forceFull = true;
-          debugPrint(
-            '[pos] catalog stock looks empty ($inStock/$all) — forceFull login sync',
-          );
-        }
-      }
-
-      final loc = (locationId ?? '').trim();
-      final future = _masterSync.refreshCatalog(
-        token,
-        forceFull: forceFull,
-        locationId: loc.isEmpty ? null : loc,
+      await PosDataService.instance.pushAllPendingLocalData(
+        tokenOverride: token,
       );
-      if (forceFull) {
-        await future;
-      } else {
-        unawaited(future);
-      }
+      debugPrint(
+        '[pos] splash/login sync — operational queues only (no inventory pull)',
+      );
     } catch (err) {
-      debugPrint('[pos] login catalog sync failed: $err');
+      debugPrint('[pos] login pending push skipped: $err');
     }
   }
 

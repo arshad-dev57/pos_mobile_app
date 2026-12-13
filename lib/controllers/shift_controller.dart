@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import '../core/database/local_db.dart';
 import '../core/database/master_sqlite_db.dart';
 import '../core/storage/auth_store.dart';
-import '../services/master_sync_service.dart';
 import '../services/pos_api_service.dart';
 import 'auth_controller.dart';
 
@@ -297,16 +296,8 @@ class ShiftController extends ChangeNotifier {
           final normalized = _normalizeShift(shiftMap, terminal);
           _activeShift = normalized;
           await _localDb.saveActiveShift(normalized);
-          // Re-seed warehouse stock for this terminal's location.
-          final loc = (normalized['locationId'] ?? terminal.locationId)
-              .toString()
-              .trim();
-          unawaited(
-            MasterSyncService.instance.refreshCatalog(
-              token,
-              locationId: loc.isEmpty ? null : loc,
-            ),
-          );
+          // Inventory stays local (MJ Load) — never pull catalog on open shift.
+          debugPrint('[Shift] open shift — skip cloud inventory pull');
           return true;
         }
 

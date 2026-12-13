@@ -21,6 +21,18 @@ class MjMenuSeed {
   static const _optInPrefix = 'mj_menu_opt_in_v1_';
   static const _undoAutoPrefix = 'mj_undo_auto_seed_v1_';
 
+  /// True when this company loaded MJ menu (local inventory — skip cloud catalog).
+  static Future<bool> isOptedIn([String? companyId]) async {
+    var id = (companyId ?? '').trim();
+    if (id.isEmpty) {
+      final auth = AuthController.instance;
+      id = auth.resolveCompanyId(auth.session?.user, auth.session);
+    }
+    if (id.isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool('$_optInPrefix$id') == true;
+  }
+
   static const _categories = <String>[
     'Beef Rolls',
     'Chicken Rolls',
@@ -300,6 +312,10 @@ class MjMenuSeed {
   static String _norm(String name) =>
       name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
+  static String _slug(String name) => _norm(name)
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+
   static String resolveMenuName(String raw) {
     final n = _norm(raw);
     final aliased = _aliases[n];
@@ -314,7 +330,8 @@ class MjMenuSeed {
     }
   }
 
-  /// Wipe local catalog / deals / sales flags then seed MJ PDF menu.
+  /// Wipe local catalog / deals then seed MJ PDF menu on this device only.
+  /// Categories + MENU_ITEM products + deals — no cloud push.
   static Future<void> factoryResetAndSeed({bool wipeSales = true}) async {
     final auth = AuthController.instance;
     final companyId = auth.activeCompanyId.trim();
@@ -351,11 +368,16 @@ class MjMenuSeed {
 
     await _ensureMenu(companyId, auth.isRestaurantPos);
     await _purgeForeignCatalog();
+    // Deals are always LocalDb-only (deals.json) — never cloud.
+    await prefs.remove('$_dealsPrefsPrefix$companyId');
     await _ensureDeals(companyId);
     await prefs.setBool('$_factoryResetPrefix$companyId', true);
     await prefs.setBool('$_optInPrefix$companyId', true);
     await prefs.setBool('$_undoAutoPrefix$companyId', true);
-    debugPrint('[MjMenuSeed] factory reset + PDF seed complete for $companyId');
+    debugPrint(
+      '[MjMenuSeed] LOCAL PDF seed complete for $companyId '
+      '(categories + menu items + deals)',
+    );
   }
 
   static Set<String> get _allowedProductNames {
@@ -411,7 +433,8 @@ class MjMenuSeed {
     }
   }
 
-  /// No auto-seed on login. Clears accidental MJ seed for companies that never opted in.
+  /// No auto-seed on splash/login. If company never opted into MJ, drop only
+  /// leftover `mj-*` local rows (never wipe sales / full catalog on boot).
   static Future<void> ensureSeeded() async {
     final auth = AuthController.instance;
     final companyId = auth.activeCompanyId.trim();
@@ -421,31 +444,35 @@ class MjMenuSeed {
     final optedIn = prefs.getBool('$_optInPrefix$companyId') == true;
     if (optedIn) return;
 
-    // Detect leftover auto-seed / cloud re-import of the MJ PDF menu.
-    final beef = await PosDataService.instance.loadProducts(
-      query: 'Beef Roll',
-      limit: 20,
-    );
-    final sample = await PosDataService.instance.loadProducts(limit: 50);
-    if (beef.isEmpty && sample.isEmpty) return;
-
-    final hasMjMarker = [...beef, ...sample].any((p) {
-      final name = _norm((p['name'] ?? '').toString());
-      final id = (p['id'] ?? '').toString();
-      return name == 'beef roll' ||
-          name.startsWith('deal ') ||
-          id.startsWith('mj-prod-') ||
-          id.startsWith('mj-cat-');
-    });
-    if (!hasMjMarker) return;
-
-    debugPrint(
-      '[MjMenuSeed] removing accidental MJ catalog from company $companyId',
-    );
+    if (!MasterSqliteDb.instance.isOpen) return;
     try {
-      await clearLocalCatalogOnly(wipeSales: true);
+      final products = await PosDataService.instance.loadProducts(limit: 500);
+      final cats = await PosDataService.instance.loadCategories();
+      final removeProd = <String>[];
+      for (final p in products) {
+        final id = (p['id'] ?? '').toString();
+        if (id.startsWith('mj-prod-')) removeProd.add(id);
+      }
+      final removeCat = <String>[];
+      for (final c in cats) {
+        final id = (c['id'] ?? '').toString();
+        if (id.startsWith('mj-cat-')) removeCat.add(id);
+      }
+      if (removeProd.isEmpty && removeCat.isEmpty) return;
+      debugPrint(
+        '[MjMenuSeed] splash cleanup — drop ${removeProd.length} mj products, '
+        '${removeCat.length} mj categories (no sales wipe)',
+      );
+      if (removeProd.isNotEmpty) {
+        await MasterSqliteDb.instance.deleteProductsByIds(removeProd);
+      }
+      if (removeCat.isNotEmpty) {
+        await MasterSqliteDb.instance.deleteCategoriesByIds(removeCat);
+      }
+      await prefs.remove('$_menuPrefsPrefix$companyId');
+      await prefs.remove('$_dealsPrefsPrefix$companyId');
     } catch (err) {
-      debugPrint('[MjMenuSeed] undo auto-seed failed: $err');
+      debugPrint('[MjMenuSeed] ensureSeeded cleanup skipped: $err');
     }
   }
 
@@ -481,12 +508,9 @@ class MjMenuSeed {
           await MasterSqliteDb.instance.markCategoryDeleted(id);
         }
       }
-      final token = auth.session?.accessToken ?? '';
-      if (token.isNotEmpty) {
-        await MasterSyncService.instance.pushPendingMasterData(token);
-      }
+      // Do not push catalog deletes — inventory stays local-only.
     } catch (err) {
-      debugPrint('[MjMenuSeed] soft-delete/push failed: $err');
+      debugPrint('[MjMenuSeed] soft-delete failed: $err');
     }
 
     try {
@@ -511,6 +535,8 @@ class MjMenuSeed {
     debugPrint('[MjMenuSeed] local catalog cleared for $companyId (no seed)');
   }
 
+  /// Local-only menu write — never PENDING, never cloud push.
+  /// All MJ items are MENU_ITEM (made to order) with categories for New Order.
   static Future<void> _ensureMenu(String companyId, bool isRestaurant) async {
     final prefs = await SharedPreferences.getInstance();
     final key = '$_menuPrefsPrefix$companyId';
@@ -526,22 +552,28 @@ class MjMenuSeed {
       catIds[name] = id;
     }
 
-    final ts = DateTime.now().millisecondsSinceEpoch;
+    // Stable ids (slug / SKU) so re-seed + re-push upserts the same cloud row
+    // instead of creating duplicates.
+    final newCats = <Map<String, dynamic>>[];
     for (var i = 0; i < _categories.length; i++) {
       final name = _categories[i];
       if (catIds.containsKey(name)) continue;
-      final id = 'mj-cat-$ts-$i';
-      final res = await PosDataService.instance.saveCategory({
+      final id = 'mj-cat-${_slug(name)}';
+      catIds[name] = id;
+      newCats.add({
         'id': id,
+        'syncId': id,
         'name': name,
         'sortOrder': i,
         'isActive': true,
+        'isDeleted': false,
+        // LOCAL = device inventory only (never pushed via Push to Cloud).
+        'syncStatus': 'LOCAL',
+        'updatedAt': DateTime.now().toIso8601String(),
       });
-      if (res.success) {
-        catIds[name] = id;
-      } else {
-        debugPrint('[MjMenuSeed] category failed: $name — ${res.message}');
-      }
+    }
+    if (newCats.isNotEmpty) {
+      await MasterSqliteDb.instance.upsertCategories(newCats);
     }
 
     // Index existing products by normalized name (first wins).
@@ -562,34 +594,43 @@ class MjMenuSeed {
     }
 
     var created = 0;
-    var productIndex = byName.length;
-    Future<void> addMissing({
+    // Fixed SKU index from PDF order (MJ-001…) — independent of existing rows.
+    var skuIndex = 0;
+    final newProducts = <Map<String, dynamic>>[];
+
+    void queueProduct({
       required String category,
       required String name,
       required int price,
       String unit = 'Pcs',
-    }) async {
+    }) {
+      skuIndex++;
       if (byName.containsKey(_norm(name))) return;
       final catId = catIds[category] ?? '';
-      final id = 'mj-prod-$ts-$productIndex';
-      final sku = 'MJ-${(productIndex + 1).toString().padLeft(3, '0')}';
-      productIndex++;
+      final sku = 'MJ-${skuIndex.toString().padLeft(3, '0')}';
+      // Stable across clear/reload so cloud push is idempotent on syncId/SKU.
+      final id = 'mj-prod-$sku';
       final priceNum = price.toDouble();
       final fractional = unit.toLowerCase().contains('kg');
-      await PosDataService.instance.saveProduct({
+      // Made to order — always MENU_ITEM, no stock tracking.
+      newProducts.add({
         'id': id,
+        'syncId': id,
         'name': name,
         'sku': sku,
         'barcode': sku,
         'description': '',
         'productType': 'Finished Good',
-        'itemType': isRestaurant ? 'MENU_ITEM' : 'READY_ITEM',
+        'itemType': 'MENU_ITEM',
         'showInPos': true,
-        'trackInventory': !isRestaurant,
-        'trackStock': !isRestaurant,
+        'trackInventory': false,
+        'trackStock': false,
         'costPrice': priceNum,
         'sellingPrice': priceNum,
-        'stockQuantity': isRestaurant ? 0 : 100,
+        'price': priceNum,
+        'stockQuantity': 0,
+        'currentStock': 0,
+        'availableStock': 0,
         'minStock': 0,
         'unit': unit,
         'stockUnit': unit,
@@ -601,6 +642,9 @@ class MjMenuSeed {
         if (catId.isNotEmpty) 'categoryId': catId,
         'categoryName': category,
         'isActive': true,
+        'isDeleted': false,
+        'syncStatus': 'LOCAL',
+        'updatedAt': DateTime.now().toIso8601String(),
       });
       byName[_norm(name)] = id;
       created++;
@@ -611,7 +655,7 @@ class MjMenuSeed {
         final unit = entry.key == 'Fish & Soups' && item.$1.contains('Kg')
             ? 'Kg'
             : 'Pcs';
-        await addMissing(
+        queueProduct(
           category: entry.key,
           name: item.$1,
           price: item.$2,
@@ -620,31 +664,41 @@ class MjMenuSeed {
       }
     }
 
+    if (newProducts.isNotEmpty) {
+      // Batch upsert keeps categoryId for New Order sidebar filtering.
+      const chunk = 80;
+      for (var i = 0; i < newProducts.length; i += chunk) {
+        final slice = newProducts.skip(i).take(chunk).toList();
+        await MasterSqliteDb.instance.upsertProducts(slice);
+      }
+    }
+
+    // Keep JSON caches in sync for offline fallback (still local-only).
+    try {
+      final allCats = await PosDataService.instance.loadCategories();
+      await LocalDb.instance.saveCategoriesCache(allCats);
+      final allProds = <Map<String, dynamic>>[];
+      for (var offset = 0; ; offset += page) {
+        final rows = await PosDataService.instance.loadProducts(
+          limit: page,
+          offset: offset,
+        );
+        allProds.addAll(rows);
+        if (rows.length < page) break;
+      }
+      await LocalDb.instance.saveProductsCache(allProds);
+    } catch (err) {
+      debugPrint('[MjMenuSeed] local cache refresh skipped: $err');
+    }
+
     await prefs.setBool(key, true);
-    // Also mark legacy v1 so older checks don't re-run retail deal products.
     await prefs.setBool('mj_menu_seeded_v1_$companyId', true);
 
     debugPrint(
-      '[MjMenuSeed] menu ready — cats=${catIds.length} newProducts=$created '
-      '(skipMarked=$already)',
+      '[MjMenuSeed] LOCAL menu ready — cats=${catIds.length} '
+      'newProducts=$created (skipMarked=$already) — no cloud push',
     );
-
-    if (created > 0) {
-      try {
-        final token = authToken;
-        if (token.isNotEmpty) {
-          await PosDataService.instance.pushAllPendingLocalData(
-            tokenOverride: token,
-          );
-        }
-      } catch (err) {
-        debugPrint('[MjMenuSeed] push skipped: $err');
-      }
-    }
   }
-
-  static String get authToken =>
-      AuthController.instance.session?.accessToken ?? '';
 
   static Future<Map<String, String>> _productIdByName() async {
     final map = <String, String>{};

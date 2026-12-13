@@ -1122,6 +1122,8 @@ class _HomeContent extends StatefulWidget {
 
 class _HomeContentState extends State<_HomeContent> {
   bool _weekly = true;
+  bool _pushing = false;
+  bool _getting = false;
 
   double _todayRevenue = 0;
   String _revDeltaLabel = '0.0%';
@@ -1160,6 +1162,108 @@ class _HomeContentState extends State<_HomeContent> {
     if (!mounted) return;
     if (MasterSyncService.instance.isSyncing) return;
     _loadDashboard();
+  }
+
+  void _toast(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isError ? _dInk : null,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<bool> _confirmCloudSync({
+    required String title,
+    required String body,
+    required String confirmLabel,
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: _dInk),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _pushToCloud() async {
+    if (_pushing || _getting) return;
+    final confirmed = await _confirmCloudSync(
+      title: 'Push to Cloud?',
+      body:
+          'Upload pending sales, shifts, stock movements and parties to the ERP cloud.\n\n'
+          'Local inventory / MJ menu is not uploaded (stays on this device).',
+      confirmLabel: 'Push',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _pushing = true);
+    try {
+      final online = await PosDataService.instance.checkOnline();
+      if (!online) {
+        _toast('Offline — queued items will sync when online', isError: true);
+        return;
+      }
+      await PosDataService.instance.syncAllPending();
+      final pending = await PosDataService.instance.getPendingSyncCount();
+      if (!mounted) return;
+      _toast(
+        pending == 0
+            ? 'Pushed to cloud — nothing pending'
+            : 'Pushed to cloud — $pending still pending',
+      );
+      await _loadDashboard();
+    } catch (err) {
+      _toast('Push failed: $err', isError: true);
+    } finally {
+      if (mounted) setState(() => _pushing = false);
+    }
+  }
+
+  Future<void> _getFromCloud() async {
+    if (_pushing || _getting) return;
+    final confirmed = await _confirmCloudSync(
+      title: 'Get from Cloud?',
+      body:
+          'Download sales, customers and parties from the ERP cloud.\n\n'
+          'Inventory is not changed — use Settings → Load MJ BBQ menu for products.',
+      confirmLabel: 'Get',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _getting = true);
+    try {
+      final result = await PosDataService.instance.pullAllFromCloud();
+      if (!mounted) return;
+      final ok = result['ok'] == true;
+      final msg = (result['message'] ?? '').toString();
+      final sales = result['sales'] ?? 0;
+      final customers = result['customers'] ?? 0;
+      _toast(
+        ok
+            ? 'Updated from cloud — $sales sales, $customers customers'
+            : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
+        isError: !ok,
+      );
+      await _loadDashboard();
+    } catch (err) {
+      _toast('Get failed: $err', isError: true);
+    } finally {
+      if (mounted) setState(() => _getting = false);
+    }
   }
 
   Future<void> _loadDashboard() async {
@@ -1488,6 +1592,56 @@ class _HomeContentState extends State<_HomeContent> {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: _dInk,
                   backgroundColor: _dPill,
+                  side: const BorderSide(color: _dLine),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 13,
+                  ),
+                  textStyle: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13.5,
+                  ),
+                  shape: const StadiumBorder(),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: (_pushing || _getting) ? null : _pushToCloud,
+                icon: _pushing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.cloud_upload_outlined, size: 18),
+                label: Text(_pushing ? 'Pushing…' : 'Push to Cloud'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _dInk,
+                  backgroundColor: const Color(0xFFD8F3E8),
+                  side: const BorderSide(color: _dLine),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 13,
+                  ),
+                  textStyle: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13.5,
+                  ),
+                  shape: const StadiumBorder(),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: (_pushing || _getting) ? null : _getFromCloud,
+                icon: _getting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.cloud_download_outlined, size: 18),
+                label: Text(_getting ? 'Getting…' : 'Get from Cloud'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _dInk,
+                  backgroundColor: const Color(0xFFDCEBFF),
                   side: const BorderSide(color: _dLine),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 18,
