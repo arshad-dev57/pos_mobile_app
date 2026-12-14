@@ -943,6 +943,17 @@ class MasterSqliteDb {
     await batch.commit(noResult: true);
   }
 
+  Future<void> deleteCustomersByIds(List<String> ids) async {
+    if (!isOpen || ids.isEmpty) return;
+    final batch = _db!.batch();
+    for (final id in ids) {
+      final trimmed = id.trim();
+      if (trimmed.isEmpty) continue;
+      batch.delete('customers', where: 'id = ?', whereArgs: [trimmed]);
+    }
+    await batch.commit(noResult: true);
+  }
+
   /// Returns all local categories, subcategories, and products that have not
   /// yet been synced to the cloud (`PENDING`, `FAILED`, or device-only `LOCAL`).
   /// `LOCAL` (e.g. MJ BBQ menu) is included so Settings → Push to Cloud uploads them.

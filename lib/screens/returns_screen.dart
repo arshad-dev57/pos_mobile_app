@@ -368,6 +368,7 @@ class _ReturnsScreenState extends State<ReturnsScreen> {
     );
 
     PosDataService.instance.processReturn({
+      'id': ret.id,
       'saleId': _sale!.id,
       'invoiceNumber': _sale!.invoice,
       'refundMethod': _refundMethod,
@@ -421,6 +422,8 @@ class _ReturnsScreenState extends State<ReturnsScreen> {
       ),
     );
     if (ok == true && mounted) {
+      await PosDataService.instance.clearLocalReturns();
+      if (!mounted) return;
       setState(() => _history.clear());
       _toast('All local returns deleted');
     }

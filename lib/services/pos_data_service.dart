@@ -133,8 +133,9 @@ class PosDataService {
       if (token.isNotEmpty) {
         final res = await _api.fetchAllCustomers(token);
         if (res.success && res.data != null) {
-          await _sqlite.upsertCustomers(res.data!);
-          await _localDb.saveCustomersCache(res.data!);
+          final merged = await _mergePendingCustomers(res.data!);
+          await _sqlite.upsertCustomers(merged);
+          await _localDb.saveCustomersCache(merged);
         }
       }
     }
@@ -319,7 +320,8 @@ class PosDataService {
       if (token.isNotEmpty) {
         final res = await _api.fetchAllSuppliers(token);
         if (res.success && res.data != null) {
-          await _localDb.saveSuppliersCache(res.data!);
+          final merged = await _mergePendingSuppliers(res.data!);
+          await _localDb.saveSuppliersCache(merged);
         }
       }
     }
@@ -606,18 +608,34 @@ class PosDataService {
         }
       }
     }
+    final id = (payload['id'] ?? '').toString().trim().isNotEmpty
+        ? payload['id'].toString()
+        : 'RET-${DateTime.now().millisecondsSinceEpoch}';
+    final items = payload['returnItems'] ?? payload['items'] ?? const [];
     final localRet = {
       ...payload,
-      'id': 'RET-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
-      'createdAt': DateTime.now().toIso8601String(),
+      'id': id,
+      'type': 'RETURN',
+      'saleId': payload['saleId'] ?? payload['originalSaleId'],
+      'originalSaleId': payload['originalSaleId'] ?? payload['saleId'],
+      'returnItems': items,
+      'items': items,
+      'createdAt': (payload['createdAt'] ?? DateTime.now().toIso8601String())
+          .toString(),
     };
-    await _localDb.addReturnToQueue(localRet);
+    await _rememberReturn(localRet, pending: true);
 
     final token = await _token();
     if (token.isNotEmpty) {
-      final res = await _api.createReturn(token, payload);
-      if (res.success) return res;
-      if (res.status != null && !res.retryable) return res;
+      final res = await _api.syncSales(token, {'returns': [localRet]});
+      if (res.success) {
+        final synced = _returnWasAccepted(res.data, id);
+        if (synced != null) {
+          await _rememberReturn({...localRet, ...synced}, pending: false);
+          return ApiResponse(success: true, data: {...localRet, ...synced});
+        }
+      }
+      if (res.status != null && !res.retryable && !res.success) return res;
     }
     return ApiResponse(
       success: true,
@@ -626,8 +644,21 @@ class PosDataService {
     );
   }
 
-  Future<List<Map<String, dynamic>>> loadReturns() =>
-      _localDb.getReturnsQueue();
+  Future<List<Map<String, dynamic>>> loadReturns() async {
+    final history = await _localDb.getReturnsHistory();
+    final queued = await _localDb.getReturnsQueue();
+    final merged = <Map<String, dynamic>>[];
+    for (final row in [...queued, ...history]) {
+      if (merged.any((e) => _sameReturn(e, row))) continue;
+      merged.add(Map<String, dynamic>.from(row));
+    }
+    return merged;
+  }
+
+  Future<void> clearLocalReturns() async {
+    await _localDb.saveReturnsQueue(const []);
+    await _localDb.saveReturnsHistory(const []);
+  }
 
   // ─── Shift, Tax, Reports, Settings, Sync ───────────────────────────────────
   Future<Map<String, dynamic>?> getTaxContext() async {
@@ -877,6 +908,20 @@ class PosDataService {
       debugPrint('[GetCloud] sales: $err');
     }
 
+    var returnsPulled = 0;
+    try {
+      returnsPulled = await pullReturnsFromCloud();
+    } catch (err) {
+      debugPrint('[GetCloud] returns: $err');
+    }
+
+    var accountsPulled = 0;
+    try {
+      accountsPulled = await pullAccountsFromCloud();
+    } catch (err) {
+      debugPrint('[GetCloud] accounts: $err');
+    }
+
     final localCounts = await _sqlite.getCatalogCounts();
     final products = localCounts['products'] ?? 0;
     final categories = localCounts['categories'] ?? 0;
@@ -884,13 +929,15 @@ class PosDataService {
 
     final ok = customers > 0 ||
         (salesPull['total'] ?? 0) > 0 ||
+        returnsPulled > 0 ||
+        accountsPulled > 0 ||
         sups.isNotEmpty ||
         products > 0;
 
     return {
       'ok': ok,
       'message': ok
-          ? 'Updated from cloud (sales & parties — inventory unchanged)'
+          ? 'Updated from cloud (sales, returns, accounts & parties — inventory unchanged)'
           : 'Cloud returned little/no operational data',
       'products': products,
       'categories': categories,
@@ -898,6 +945,8 @@ class PosDataService {
       'suppliers': sups.length,
       'sales': salesPull['total'] ?? 0,
       'salesImported': salesPull['imported'] ?? 0,
+      'returns': returnsPulled,
+      'accounts': accountsPulled,
       'pending': await getPendingSyncCount(),
     };
   }
@@ -1014,15 +1063,40 @@ class PosDataService {
     final salesOk = await pushSalesQueue();
     if (!salesOk) allOk = false;
 
-    // 3. Offline returns queue
+    // 3. Offline returns — same idempotent sales/sync path as desktop (type RETURN).
     final returnsQueue = await _localDb.getReturnsQueue();
     if (returnsQueue.isNotEmpty) {
+      final normalized = returnsQueue.map(_normalizeReturn).toList();
+      final res = await _api.syncSales(token, {'returns': normalized});
       final remaining = <Map<String, dynamic>>[];
-      for (final ret in returnsQueue) {
-        final res = await _api.createReturn(token, ret);
-        if (!res.success && res.retryable) {
-          remaining.add(ret);
-          allOk = false;
+      if (!res.success) {
+        remaining.addAll(returnsQueue);
+        allOk = false;
+      } else {
+        final results = res.data is List ? res.data as List : const [];
+        final done = <String, Map<String, dynamic>>{};
+        for (final row in results.whereType<Map>()) {
+          final id = (row['id'] ?? '').toString();
+          final status = (row['status'] ?? '').toString();
+          if (id.isEmpty) continue;
+          if (status == 'success' || status == 'skipped') {
+            done[id] = Map<String, dynamic>.from(row);
+          }
+        }
+        for (final ret in returnsQueue) {
+          final id = (ret['id'] ?? '').toString();
+          final hit = done[id];
+          if (hit == null) {
+            remaining.add(ret);
+            allOk = false;
+            continue;
+          }
+          await _rememberReturn({
+            ...ret,
+            if ((hit['returnNumber'] ?? '').toString().isNotEmpty)
+              'returnNumber': hit['returnNumber'],
+            'syncStatus': 'synced',
+          }, pending: false);
         }
       }
       await _localDb.saveReturnsQueue(remaining);
@@ -1052,9 +1126,15 @@ class PosDataService {
             : item;
         final res = await _api.createCustomer(token, payload);
         if (res.success && res.data is Map) {
-          await _sqlite.upsertCustomers([
-            Map<String, dynamic>.from(res.data as Map),
-          ]);
+          final server = Map<String, dynamic>.from(res.data as Map);
+          await _sqlite.upsertCustomers([server]);
+          final localId = (payload['id'] ?? item['id'] ?? '').toString();
+          final serverId = (server['id'] ?? server['_id'] ?? '').toString();
+          if (localId.startsWith('local-cust-') &&
+              serverId.isNotEmpty &&
+              serverId != localId) {
+            await _sqlite.deleteCustomersByIds([localId]);
+          }
         } else if (!res.success && res.retryable) {
           remaining.add(item);
           allOk = false;
@@ -1113,14 +1193,49 @@ class PosDataService {
       await _localDb.saveShiftsQueue(remaining);
     }
 
-    // 8. Offline accounts queue
+    // 8. POS accounts ledger — idempotent by clientId so another device can fetch it.
+    await _enqueueAccountLedger();
     final accountsQueue = await _localDb.getAccountsQueue();
     if (accountsQueue.isNotEmpty) {
-      final res = await _api.syncPosAccounts(token, {'entries': accountsQueue});
-      if (res.success) {
-        await _localDb.saveAccountsQueue(const []);
-      } else {
+      final records = accountsQueue.map(_accountRecord).toList();
+      final res = await _api.syncPosAccounts(token, {'records': records});
+      if (!res.success) {
         allOk = false;
+      } else {
+        final data = res.data;
+        final results = data is Map && data['results'] is List
+            ? data['results'] as List
+            : const [];
+        final done = <String>{};
+        final failed = <String>{};
+        for (final row in results.whereType<Map>()) {
+          final id = (row['clientId'] ?? row['id'] ?? '').toString();
+          if (id.isEmpty) continue;
+          if (row['status'] == 'failed') {
+            failed.add(id);
+          } else {
+            done.add(id);
+          }
+        }
+        final remaining = <Map<String, dynamic>>[];
+        for (final item in accountsQueue) {
+          final id = _accountClientId(item);
+          if (failed.contains(id) || !done.contains(id)) {
+            remaining.add(item);
+            if (failed.contains(id)) allOk = false;
+          }
+        }
+        await _localDb.saveAccountsQueue(remaining);
+        if (done.isNotEmpty) {
+          final ledger = await _localDb.getAccountsLedger();
+          for (final row in ledger) {
+            if (done.contains(_accountClientId(row))) {
+              row['syncStatus'] = 'synced';
+            }
+          }
+          await _localDb.saveAccountsLedger(ledger);
+        }
+        if (failed.isNotEmpty) allOk = false;
       }
     }
 
@@ -1135,6 +1250,260 @@ class PosDataService {
     if (!pushed) {
       debugPrint('[Sync] some pending local items could not be pushed');
     }
+  }
+
+  Future<List<Map<String, dynamic>>> _mergePendingCustomers(
+    List<Map<String, dynamic>> cloud,
+  ) async {
+    final names = <String>{
+      for (final c in cloud)
+        (c['name'] ?? '').toString().trim().toLowerCase(),
+    };
+    final queue = await _localDb.getCustomerQueue();
+    final kept = <Map<String, dynamic>>[];
+    final dropIds = <String>[];
+    final extras = <Map<String, dynamic>>[];
+    for (final item in queue) {
+      final payload = item['payload'] is Map
+          ? Map<String, dynamic>.from(item['payload'] as Map)
+          : Map<String, dynamic>.from(item);
+      final name = (payload['name'] ?? '').toString().trim().toLowerCase();
+      final id = (payload['id'] ?? '').toString();
+      if (name.isNotEmpty && names.contains(name)) {
+        if (id.startsWith('local-cust-')) dropIds.add(id);
+        continue;
+      }
+      kept.add(item);
+      if (id.isNotEmpty &&
+          !cloud.any((c) => (c['id'] ?? c['_id'] ?? '').toString() == id)) {
+        extras.add(payload);
+      }
+    }
+    await _localDb.saveCustomerQueue(kept);
+    if (dropIds.isNotEmpty) {
+      await _sqlite.deleteCustomersByIds(dropIds);
+    }
+    return [...extras, ...cloud];
+  }
+
+  Future<List<Map<String, dynamic>>> _mergePendingSuppliers(
+    List<Map<String, dynamic>> cloud,
+  ) async {
+    final names = <String>{
+      for (final s in cloud)
+        (s['name'] ?? '').toString().trim().toLowerCase(),
+    };
+    final queue = await _localDb.getSupplierQueue();
+    final kept = <Map<String, dynamic>>[];
+    final extras = <Map<String, dynamic>>[];
+    for (final item in queue) {
+      final action = (item['action'] ?? 'create').toString();
+      final payload = item['payload'] is Map
+          ? Map<String, dynamic>.from(item['payload'] as Map)
+          : Map<String, dynamic>.from(item);
+      final name = (payload['name'] ?? '').toString().trim().toLowerCase();
+      final id = (payload['id'] ?? item['id'] ?? '').toString();
+      if (action == 'create' && name.isNotEmpty && names.contains(name)) {
+        continue;
+      }
+      kept.add(item);
+      if (action == 'create' &&
+          id.isNotEmpty &&
+          !cloud.any((s) => (s['id'] ?? s['_id'] ?? '').toString() == id)) {
+        extras.add({...payload, 'id': id});
+      }
+    }
+    await _localDb.saveSupplierQueue(kept);
+    return [...extras, ...cloud];
+  }
+
+  Map<String, dynamic> _normalizeReturn(Map<String, dynamic> ret) {
+    final items = ret['returnItems'] ?? ret['items'] ?? const [];
+    return {
+      ...ret,
+      'type': 'RETURN',
+      'saleId': ret['saleId'] ?? ret['originalSaleId'],
+      'originalSaleId': ret['originalSaleId'] ?? ret['saleId'],
+      'returnItems': items,
+      'items': items,
+    };
+  }
+
+  bool _sameReturn(Map a, Map b) {
+    final an = (a['returnNumber'] ?? '').toString();
+    final bn = (b['returnNumber'] ?? '').toString();
+    if (an.isNotEmpty && an == bn) return true;
+    final ai = (a['id'] ?? '').toString();
+    final bi = (b['id'] ?? '').toString();
+    return ai.isNotEmpty && ai == bi;
+  }
+
+  Map<String, dynamic>? _returnWasAccepted(dynamic data, String id) {
+    final results = data is List ? data : const [];
+    for (final row in results.whereType<Map>()) {
+      if ((row['id'] ?? '').toString() != id) continue;
+      final status = (row['status'] ?? '').toString();
+      if (status == 'success' || status == 'skipped') {
+        return Map<String, dynamic>.from(row);
+      }
+    }
+    return null;
+  }
+
+  Future<void> _rememberReturn(
+    Map<String, dynamic> ret, {
+    required bool pending,
+  }) async {
+    final row = {...ret, 'syncStatus': pending ? 'pending' : 'synced'};
+    final history = await _localDb.getReturnsHistory();
+    final idx = history.indexWhere((e) => _sameReturn(e, row));
+    if (idx >= 0) {
+      history[idx] = {...history[idx], ...row};
+    } else {
+      history.insert(0, row);
+    }
+    await _localDb.saveReturnsHistory(history);
+    if (pending) {
+      await _localDb.addReturnToQueue(row);
+    } else {
+      final queue = await _localDb.getReturnsQueue();
+      queue.removeWhere((e) => _sameReturn(e, row));
+      await _localDb.saveReturnsQueue(queue);
+    }
+  }
+
+  /// Cloud returns for this company. Does not change local inventory.
+  Future<int> pullReturnsFromCloud() async {
+    final token = await _token();
+    if (token.isEmpty) return 0;
+    final remote = <Map<String, dynamic>>[];
+    const pageSize = 200;
+    for (var page = 1; page <= 20; page += 1) {
+      final res = await _api.listReturns(token, query: {
+        'page': '$page',
+        'limit': '$pageSize',
+      });
+      if (!res.success) break;
+      final chunk = _asMapList(res.data, keys: ['data', 'returns', 'items']);
+      if (chunk.isEmpty) break;
+      remote.addAll(chunk);
+      if (chunk.length < pageSize) break;
+    }
+    if (remote.isEmpty) return 0;
+    final history = await _localDb.getReturnsHistory();
+    for (final row in remote) {
+      final idx = history.indexWhere((e) => _sameReturn(e, row));
+      final saved = {...row, 'syncStatus': 'synced'};
+      if (idx >= 0) {
+        history[idx] = {...history[idx], ...saved};
+      } else {
+        history.add(saved);
+      }
+    }
+    await _localDb.saveReturnsHistory(history);
+    final queue = await _localDb.getReturnsQueue();
+    queue.removeWhere((q) => remote.any((r) => _sameReturn(q, r)));
+    await _localDb.saveReturnsQueue(queue);
+    return remote.length;
+  }
+
+  String _accountClientId(Map row) {
+    final existing = (row['clientId'] ?? '').toString().trim();
+    if (existing.isNotEmpty) return existing;
+    final voucher = (row['voucher'] ?? '').toString();
+    final date = (row['date'] ?? '').toString();
+    final debit =
+        (double.tryParse('${row['debit'] ?? 0}') ?? 0).toStringAsFixed(2);
+    final credit =
+        (double.tryParse('${row['credit'] ?? 0}') ?? 0).toStringAsFixed(2);
+    final party = (row['party'] ?? '').toString().trim().toLowerCase();
+    final type = (row['type'] ?? '').toString();
+    return '$voucher|$date|$debit|$credit|$party|$type';
+  }
+
+  bool _isSyncableAccount(Map row) {
+    final type = (row['type'] ?? '').toString().toLowerCase();
+    if (type.isEmpty || type == 'sale' || type == 'sale_link' || type == 'refund') {
+      return false;
+    }
+    final debit = double.tryParse('${row['debit'] ?? 0}') ?? 0;
+    final credit = double.tryParse('${row['credit'] ?? 0}') ?? 0;
+    return debit > 0 || credit > 0;
+  }
+
+  Map<String, dynamic> _accountRecord(Map row) {
+    final clientId = _accountClientId(row);
+    final debit = double.tryParse('${row['debit'] ?? 0}') ?? 0;
+    final credit = double.tryParse('${row['credit'] ?? 0}') ?? 0;
+    return {
+      ...row,
+      'clientId': clientId,
+      'id': clientId,
+      'amount': debit > 0 ? debit : credit,
+      'paymentMethod': row['method'] ?? row['paymentMethod'] ?? row['account'],
+      'description': row['particular'] ?? row['description'] ?? row['notes'],
+      'partyName': row['party'] ?? row['partyName'],
+    };
+  }
+
+  /// Persist the on-device ledger and queue anything not yet on the cloud.
+  Future<void> saveAccountLedger(List<Map<String, dynamic>> rows) async {
+    final stored = <Map<String, dynamic>>[];
+    for (final row in rows) {
+      final copy = Map<String, dynamic>.from(row);
+      copy['clientId'] = _accountClientId(copy);
+      stored.add(copy);
+    }
+    await _localDb.saveAccountsLedger(stored);
+    await _enqueueAccountLedger(stored);
+  }
+
+  Future<void> _enqueueAccountLedger([List<Map<String, dynamic>>? rows]) async {
+    final ledger = rows ?? await _localDb.getAccountsLedger();
+    final queue = await _localDb.getAccountsQueue();
+    final queued = queue.map(_accountClientId).toSet();
+    var changed = false;
+    for (final row in ledger) {
+      if (!_isSyncableAccount(row)) continue;
+      if ((row['syncStatus'] ?? '').toString() == 'synced') continue;
+      final id = _accountClientId(row);
+      if (id.isEmpty || queued.contains(id)) continue;
+      queue.add({..._accountRecord(row), 'syncStatus': 'pending'});
+      queued.add(id);
+      changed = true;
+    }
+    if (changed) await _localDb.saveAccountsQueue(queue);
+  }
+
+  /// Other devices' POS accounts. Pending local rows are kept.
+  Future<int> pullAccountsFromCloud() async {
+    final token = await _token();
+    if (token.isEmpty) return 0;
+    final res = await _api.getSyncedPosAccounts(token);
+    if (!res.success) return 0;
+    final remote = _asMapList(res.data, keys: ['data', 'records', 'entries']);
+    final local = await _localDb.getAccountsLedger();
+    final byId = <String, Map<String, dynamic>>{};
+    for (final row in local) {
+      final id = _accountClientId(row);
+      byId[id] = {...row, 'clientId': id};
+    }
+    for (final row in remote) {
+      final id = (row['clientId'] ?? row['id'] ?? '').toString().trim();
+      if (id.isEmpty) continue;
+      final existing = byId[id];
+      if (existing != null && existing['syncStatus'] == 'pending') continue;
+      byId[id] = {...row, 'clientId': id, 'syncStatus': 'synced'};
+    }
+    await _localDb.saveAccountsLedger(byId.values.toList());
+    final queue = await _localDb.getAccountsQueue();
+    queue.removeWhere((q) {
+      final id = _accountClientId(q);
+      final row = byId[id];
+      return row != null && row['syncStatus'] == 'synced';
+    });
+    await _localDb.saveAccountsQueue(queue);
+    return remote.length;
   }
 
   List<Map<String, dynamic>> _asMapList(

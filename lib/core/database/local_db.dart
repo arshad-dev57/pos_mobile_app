@@ -402,12 +402,21 @@ class LocalDb {
       writeJson('queue_returns.json', rows);
   Future<void> addReturnToQueue(Map<String, dynamic> ret) async {
     final queue = await getReturnsQueue();
+    final id = (ret['id'] ?? '').toString();
+    if (id.isNotEmpty) {
+      queue.removeWhere((e) => (e['id'] ?? '').toString() == id);
+    }
     queue.add({
       ...ret,
       'queuedAt': DateTime.now().toIso8601String(),
     });
     await saveReturnsQueue(queue);
   }
+
+  Future<List<Map<String, dynamic>>> getReturnsHistory() =>
+      _readMapList('returns_history.json');
+  Future<void> saveReturnsHistory(List<Map<String, dynamic>> rows) =>
+      writeJson('returns_history.json', rows);
 
   Future<List<Map<String, dynamic>>> getHeldQueue() =>
       _readMapList('queue_held.json');
@@ -472,6 +481,7 @@ class LocalDb {
       _readMapList('queue_stock.json'),
       getSupplierQueue(),
       getCustomerQueue(),
+      getAccountsQueue(),
     ]);
     return lists.fold<int>(0, (sum, l) => sum + l.length);
   }
@@ -505,6 +515,7 @@ class LocalDb {
         'suppliers': await getSuppliersCache(),
         'salesQueue': await getSalesQueue(),
         'returnsQueue': await getReturnsQueue(),
+        'returnsHistory': await getReturnsHistory(),
         'heldQueue': await getHeldQueue(),
         'stockMovements': await getStockMovements(),
         'stockQueue': await getStockQueue(),
@@ -666,6 +677,10 @@ class LocalDb {
       if (payload.containsKey('accountsQueue')) {
         await saveAccountsQueue(asMaps(payload['accountsQueue']));
         restored.add('accountsQueue');
+      }
+      if (payload.containsKey('returnsHistory')) {
+        await saveReturnsHistory(asMaps(payload['returnsHistory']));
+        restored.add('returnsHistory');
       }
 
       return {

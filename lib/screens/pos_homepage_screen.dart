@@ -1206,8 +1206,8 @@ class _HomeContentState extends State<_HomeContent> {
     final confirmed = await _confirmCloudSync(
       title: 'Push to Cloud?',
       body:
-          'Upload pending sales, shifts, stock movements and parties to the ERP cloud.\n\n'
-          'Local inventory / MJ menu is not uploaded (stays on this device).',
+          'Upload pending sales, returns, accounts, shifts and parties to the ERP cloud.\n\n'
+          'Inventory and categories stay on this device.',
       confirmLabel: 'Push',
     );
     if (!confirmed || !mounted) return;
@@ -1239,8 +1239,8 @@ class _HomeContentState extends State<_HomeContent> {
     final confirmed = await _confirmCloudSync(
       title: 'Get from Cloud?',
       body:
-          'Download sales, customers and parties from the ERP cloud.\n\n'
-          'Inventory is not changed — use Settings → Load MJ BBQ menu for products.',
+          'Download sales, returns, accounts, customers and suppliers from the ERP cloud.\n\n'
+          'Inventory and categories are not changed.',
       confirmLabel: 'Get',
     );
     if (!confirmed || !mounted) return;
@@ -1252,9 +1252,11 @@ class _HomeContentState extends State<_HomeContent> {
       final msg = (result['message'] ?? '').toString();
       final sales = result['sales'] ?? 0;
       final customers = result['customers'] ?? 0;
+      final returns = result['returns'] ?? 0;
+      final accounts = result['accounts'] ?? 0;
       _toast(
         ok
-            ? 'Updated from cloud — $sales sales, $customers customers'
+            ? 'Updated from cloud — $sales sales, $returns returns, $accounts accounts, $customers customers'
             : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
         isError: !ok,
       );

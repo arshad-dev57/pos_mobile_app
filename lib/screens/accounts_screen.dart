@@ -3,7 +3,6 @@ import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/screens/notifications_screen.dart';
-import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/report_export_service.dart';
 import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
@@ -73,6 +72,7 @@ class AccEntry {
   final double debit;
   final double credit;
   final String party;
+  final String clientId;
 
   const AccEntry({
     required this.date,
@@ -85,6 +85,7 @@ class AccEntry {
     this.debit = 0,
     this.credit = 0,
     this.party = '',
+    this.clientId = '',
   });
 
   double get amount => debit > 0 ? debit : credit;
@@ -231,18 +232,9 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   Future<void> _loadAccounts() async {
     setState(() => _loading = true);
     try {
-      final token = AuthController.instance.session?.accessToken ?? '';
-      if (token.isNotEmpty) {
-        final res = await PosApiService.instance.getSyncedPosAccounts(token);
-        if (res.success && res.data is List && mounted) {
-          final rows = (res.data as List).whereType<Map>().toList();
-          if (rows.isNotEmpty) {
-            await LocalDb.instance.saveAccountsLedger(
-              rows.map((e) => Map<String, dynamic>.from(e)).toList(),
-            );
-          }
-        }
-      }
+      try {
+        await PosDataService.instance.pullAccountsFromCloud();
+      } catch (_) {/* offline — keep the local ledger */}
       final cached = await LocalDb.instance.getAccountsLedger();
       final custs = await PosDataService.instance.loadCustomers();
       final supps = await PosDataService.instance.loadSuppliers();
@@ -296,6 +288,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
               debit: double.tryParse('${e['debit'] ?? 0}') ?? 0,
               credit: double.tryParse('${e['credit'] ?? 0}') ?? 0,
               party: (e['party'] ?? '').toString(),
+              clientId: (e['clientId'] ?? '').toString(),
             );
           }));
 
@@ -389,7 +382,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   Future<void> _persistEntries() async {
-    await LocalDb.instance.saveAccountsLedger([
+    await PosDataService.instance.saveAccountLedger([
       for (final e in _entries)
         {
           'date': e.date.toIso8601String(),
@@ -402,6 +395,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           'debit': e.debit,
           'credit': e.credit,
           'party': e.party,
+          if (e.clientId.isNotEmpty) 'clientId': e.clientId,
         },
     ]);
   }

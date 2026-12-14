@@ -302,6 +302,12 @@ class PosApiService {
   ) =>
       _api.authRequest(token, 'POST', '/api/pos/returns', body: payload);
 
+  Future<ApiResponse<dynamic>> listReturns(
+    String token, {
+    Map<String, dynamic> query = const {},
+  }) =>
+      _api.authRequest(token, 'GET', '/api/pos/returns${_qs(query)}');
+
   // ─── Customers & Suppliers ─────────────────────────────────────────────────
   Future<ApiResponse<List<Map<String, dynamic>>>> fetchAllCustomers(
     String token,

@@ -505,8 +505,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await _confirmCloudSync(
       title: 'Push to Cloud?',
       body:
-          'Upload pending sales, shifts, stock movements and parties.\n\n'
-          'Inventory / MJ menu is not uploaded.',
+          'Upload pending sales, returns, accounts, shifts, stock movements and parties.\n\n'
+          'Inventory and categories are not uploaded.',
       confirmLabel: 'Push',
     );
     if (!confirmed || !mounted) return;
@@ -531,7 +531,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _lastPush = 'Just now';
         _syncLogs.insert(
           0,
-          'Pushed sales/shifts/stock/parties (inventory skipped).',
+          'Pushed sales, returns, accounts, shifts and parties (inventory skipped).',
         );
       });
       _toast(pending == 0
@@ -551,8 +551,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await _confirmCloudSync(
       title: 'Get from Cloud?',
       body:
-          'Download sales, customers and parties.\n\n'
-          'Inventory is not changed — use Load MJ BBQ menu for products.',
+          'Download sales, returns, accounts, customers and suppliers.\n\n'
+          'Inventory and categories stay on this device.',
       confirmLabel: 'Get',
     );
     if (!confirmed || !mounted) return;
@@ -569,6 +569,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final customers = result['customers'] ?? 0;
       final suppliers = result['suppliers'] ?? 0;
       final sales = result['sales'] ?? 0;
+      final returns = result['returns'] ?? 0;
+      final accounts = result['accounts'] ?? 0;
       final pending = result['pending'];
       setState(() {
         _connectionStatus = offline ? 'Offline' : 'Online';
@@ -577,13 +579,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncLogs.insert(
           0,
           ok
-              ? 'Get complete — $sales sales, $customers customers, $suppliers suppliers (inventory unchanged).'
+              ? 'Get complete — $sales sales, $returns returns, $accounts accounts, $customers customers, $suppliers suppliers (inventory unchanged).'
               : 'Get issue — ${msg.isNotEmpty ? msg : 'little/no cloud data'}',
         );
       });
       _toast(
         ok
-            ? 'Updated from cloud — $sales sales, $customers customers'
+            ? 'Updated from cloud — $sales sales, $returns returns, $accounts accounts'
             : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
         isError: !ok,
       );
@@ -1155,7 +1157,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.orange,
           tagBg: SetColors.orangeBg,
           subtitle:
-              'MJ BBQ menu loads on this device only. Push/Get never sync inventory — only sales, shifts, stock & parties go to cloud.',
+              'MJ BBQ menu stays on this device. Push/Get never upload inventory or categories.',
           children: [
             _btn(
               _clearingCatalog ? 'Clearing…' : 'Clear local catalog',
@@ -1178,7 +1180,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
           subtitle:
-              'Also on Dashboard. Push = sales/shifts/stock/parties. Get = sales & parties. Inventory stays local (MJ menu).',
+              'Also on Dashboard. Push = sales, returns, accounts, shifts and parties. Get = the same from cloud. Inventory stays local.',
           children: [
             Wrap(
               spacing: 10,
