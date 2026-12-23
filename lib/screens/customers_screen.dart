@@ -1,4 +1,6 @@
+import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:bisonstechs_pos_mobile/widgets/optical_customer_form.dart';
 import 'package:flutter/material.dart';
 
 // ── Colors aligned with desktop sell + Flutter POS shell ──────────────
@@ -161,14 +163,17 @@ class PosCustomer {
   String companyName;
   String taxId;
   String notes;
+  String customerNumber;
   double creditLimit;
   String creditPolicy; // WARN | BLOCK | ALLOW
   double points;
   double storeCredit;
   double accountBalance;
+  double receivableAmount;
   double totalSpent;
   int visits;
   DateTime? lastVisit;
+  Map<String, dynamic>? opticalProfile;
   List<CustLedger> activity;
   List<CustPurchase> purchases;
   List<CustReturnRow> returns;
@@ -181,14 +186,17 @@ class PosCustomer {
     this.companyName = '',
     this.taxId = '',
     this.notes = '',
+    this.customerNumber = '',
     this.creditLimit = 0,
     this.creditPolicy = 'WARN',
     this.points = 0,
     this.storeCredit = 0,
     this.accountBalance = 0,
+    this.receivableAmount = 0,
     this.totalSpent = 0,
     this.visits = 0,
     this.lastVisit,
+    this.opticalProfile,
     List<CustLedger>? activity,
     List<CustPurchase>? purchases,
     List<CustReturnRow>? returns,
@@ -236,17 +244,25 @@ class _CustomersScreenState extends State<CustomersScreen> {
               name: (c['name'] ?? 'Customer').toString(),
               phone: (c['phone'] ?? '').toString(),
               email: (c['email'] ?? '').toString(),
-              companyName: (c['companyName'] ?? '').toString(),
+              companyName: (c['companyName'] ?? c['company'] ?? '').toString(),
               taxId: (c['taxId'] ?? '').toString(),
               notes: (c['notes'] ?? '').toString(),
+              customerNumber: (c['customerNumber'] ?? '').toString(),
               creditLimit: double.tryParse('${c['creditLimit'] ?? 0}') ?? 0,
               creditPolicy: (c['creditPolicy'] ?? 'WARN').toString(),
               points: double.tryParse('${c['points'] ?? 0}') ?? 0,
               storeCredit: double.tryParse('${c['storeCredit'] ?? 0}') ?? 0,
               accountBalance:
                   double.tryParse('${c['accountBalance'] ?? 0}') ?? 0,
+              receivableAmount: double.tryParse(
+                    '${c['receivableAmount'] ?? c['openingReceivable'] ?? 0}',
+                  ) ??
+                  0,
               totalSpent: double.tryParse('${c['totalSpent'] ?? 0}') ?? 0,
               visits: int.tryParse('${c['visits'] ?? 0}') ?? 0,
+              opticalProfile: c['opticalProfile'] is Map
+                  ? Map<String, dynamic>.from(c['opticalProfile'] as Map)
+                  : null,
             )));
     });
   }
@@ -802,6 +818,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                     const SizedBox(height: 2),
                     Text(
                       [
+                        c.customerNumber,
                         c.phone,
                         c.email,
                         c.companyName,
@@ -832,6 +849,15 @@ class _CustomersScreenState extends State<CustomersScreen> {
               ),
             ],
           ),
+          if (AuthController.instance.isOpticalPos) ...[
+            const SizedBox(height: 10),
+            Text(
+              OpticalCustomerFormState.summary(c.opticalProfile).isEmpty
+                  ? 'No optical profile yet'
+                  : OpticalCustomerFormState.summary(c.opticalProfile),
+              style: const TextStyle(fontSize: 12.5, color: CustColors.muted),
+            ),
+          ],
           const SizedBox(height: 14),
           // Balances
           Row(
@@ -1264,6 +1290,22 @@ class _CustomersScreenState extends State<CustomersScreen> {
   Future<void> _openCustomerForm(PosCustomer? existing) async {
     final c = existing;
     final isNew = c == null;
+    final isOptical = AuthController.instance.isOpticalPos;
+    var previewNumber = c?.customerNumber ?? '';
+    if (isNew) {
+      previewNumber = await PosDataService.instance.nextCustomerNumber();
+    }
+    if (!mounted) return;
+
+    final idCtrl = TextEditingController(
+      text: previewNumber.isEmpty ? 'Auto-generated' : previewNumber,
+    );
+    final receivableSeed = c == null
+        ? 0.0
+        : (c.accountBalance > 0.009 ? c.accountBalance : c.receivableAmount);
+    final receivableCtrl = TextEditingController(
+      text: receivableSeed.toStringAsFixed(2),
+    );
     final nameCtrl = TextEditingController(text: c?.name ?? '');
     final phoneCtrl = TextEditingController(text: c?.phone ?? '');
     final emailCtrl = TextEditingController(text: c?.email ?? '');
@@ -1275,6 +1317,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
           : '',
     );
     final notesCtrl = TextEditingController(text: c?.notes ?? '');
+    final opticalKey = GlobalKey<OpticalCustomerFormState>();
     var policy = c?.creditPolicy ?? 'WARN';
     String? error;
 
@@ -1289,6 +1332,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
               bottom: MediaQuery.of(ctx).viewInsets.bottom,
             ),
             child: Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.92,
+              ),
               decoration: const BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
@@ -1318,6 +1364,27 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       ),
                     ),
                     const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _labelField(
+                            'Client ID',
+                            idCtrl,
+                            readOnly: true,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _labelField(
+                            'Receivable amount',
+                            receivableCtrl,
+                            keyboard: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     _labelField('Full name *', nameCtrl),
                     Row(
                       children: [
@@ -1337,10 +1404,25 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
-                          child: _labelField(
-                            'Credit limit (on account)',
-                            limitCtrl,
-                            keyboard: TextInputType.number,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _labelField(
+                                'Credit limit (on account)',
+                                limitCtrl,
+                                keyboard: TextInputType.number,
+                              ),
+                              const Padding(
+                                padding: EdgeInsets.only(bottom: 8),
+                                child: Text(
+                                  '0 = no limit',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: CustColors.muted,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -1384,8 +1466,14 @@ class _CustomersScreenState extends State<CustomersScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    _labelField('Notes', notesCtrl, lines: 2),
+                    if (isOptical) ...[
+                      const SizedBox(height: 12),
+                      _labelField('Notes', notesCtrl, lines: 2),
+                      OpticalCustomerForm(
+                        key: opticalKey,
+                        initial: c?.opticalProfile,
+                      ),
+                    ],
                     if (error != null) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -1425,6 +1513,33 @@ class _CustomersScreenState extends State<CustomersScreen> {
                               }
                               final limit =
                                   double.tryParse(limitCtrl.text.trim()) ?? 0;
+                              final receivable =
+                                  double.tryParse(receivableCtrl.text.trim()) ??
+                                      0;
+                              if (receivable < 0) {
+                                setSheet(
+                                  () => error =
+                                      'Receivable amount cannot be negative.',
+                                );
+                                return;
+                              }
+                              final opticalProfile = isOptical
+                                  ? opticalKey.currentState?.toProfile()
+                                  : null;
+                              final payload = <String, dynamic>{
+                                'name': name,
+                                'phone': phoneCtrl.text.trim(),
+                                'email': emailCtrl.text.trim(),
+                                'companyName': companyCtrl.text.trim(),
+                                'company': companyCtrl.text.trim(),
+                                'taxId': taxCtrl.text.trim(),
+                                'notes': isOptical ? notesCtrl.text.trim() : '',
+                                'creditLimit': limit,
+                                'creditPolicy': policy,
+                                'receivableAmount': receivable,
+                                'customerNumber': previewNumber,
+                                'opticalProfile': ?opticalProfile,
+                              };
                               if (isNew) {
                                 final id =
                                     'c${DateTime.now().millisecondsSinceEpoch}';
@@ -1438,23 +1553,22 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                       email: emailCtrl.text.trim(),
                                       companyName: companyCtrl.text.trim(),
                                       taxId: taxCtrl.text.trim(),
-                                      notes: notesCtrl.text.trim(),
+                                      notes: isOptical
+                                          ? notesCtrl.text.trim()
+                                          : '',
+                                      customerNumber: previewNumber,
                                       creditLimit: limit,
                                       creditPolicy: policy,
+                                      accountBalance: receivable,
+                                      receivableAmount: receivable,
+                                      opticalProfile: opticalProfile,
                                     ),
                                   );
                                   _selected = _customers.first;
                                 });
                                 PosDataService.instance.createCustomer({
                                   'id': id,
-                                  'name': name,
-                                  'phone': phoneCtrl.text.trim(),
-                                  'email': emailCtrl.text.trim(),
-                                  'companyName': companyCtrl.text.trim(),
-                                  'taxId': taxCtrl.text.trim(),
-                                  'notes': notesCtrl.text.trim(),
-                                  'creditLimit': limit,
-                                  'creditPolicy': policy,
+                                  ...payload,
                                 });
                               } else {
                                 final target = c;
@@ -1464,10 +1578,24 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                   target.email = emailCtrl.text.trim();
                                   target.companyName = companyCtrl.text.trim();
                                   target.taxId = taxCtrl.text.trim();
-                                  target.notes = notesCtrl.text.trim();
+                                  target.notes = isOptical
+                                      ? notesCtrl.text.trim()
+                                      : target.notes;
                                   target.creditLimit = limit;
                                   target.creditPolicy = policy;
+                                  target.accountBalance = receivable;
+                                  target.receivableAmount = receivable;
+                                  if (opticalProfile != null) {
+                                    target.opticalProfile = opticalProfile;
+                                  }
                                 });
+                                PosDataService.instance.updateCustomer(
+                                  target.id,
+                                  {
+                                    'id': target.id,
+                                    ...payload,
+                                  },
+                                );
                                 _detailRev.value++;
                               }
                               Navigator.pop(ctx);
@@ -2008,6 +2136,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     TextEditingController ctrl, {
     TextInputType? keyboard,
     int lines = 1,
+    bool readOnly = false,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -2028,7 +2157,10 @@ class _CustomersScreenState extends State<CustomersScreen> {
             controller: ctrl,
             keyboardType: keyboard,
             maxLines: lines,
-            decoration: _boxDeco(),
+            readOnly: readOnly,
+            decoration: _boxDeco().copyWith(
+              fillColor: readOnly ? const Color(0xFFF3F4F6) : CustColors.bg,
+            ),
           ),
         ],
       ),

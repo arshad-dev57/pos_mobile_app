@@ -221,8 +221,52 @@ class PosApiService {
     return ApiResponse(success: true, data: all);
   }
 
-  Future<ApiResponse<dynamic>> fetchAllCategories(String token) =>
-      _api.authRequest(token, 'GET', '/api/warehouse/categories?tree=true');
+  /// Full company category catalog. Flat list includes every parent and child
+  /// with `parentId`; the tree payload is merged so nested children are kept.
+  Future<ApiResponse<dynamic>> fetchAllCategories(String token) async {
+    final flat = await _api.authRequest(
+      token,
+      'GET',
+      '/api/warehouse/categories',
+    );
+    final tree = await _api.authRequest(
+      token,
+      'GET',
+      '/api/warehouse/categories?tree=true',
+    );
+    final merged = <String, Map<String, dynamic>>{};
+    void absorb(dynamic raw) {
+      for (final row in _extractList(raw)) {
+        final id = (row['id'] ?? row['_id'] ?? '').toString().trim();
+        if (id.isEmpty) continue;
+        final existing = merged[id];
+        if (existing == null) {
+          merged[id] = row;
+          continue;
+        }
+        // Keep nested children if either payload has them.
+        final kids = row['children'] ?? row['subCategories'];
+        if (kids is List &&
+            kids.isNotEmpty &&
+            existing['children'] is! List &&
+            existing['subCategories'] is! List) {
+          merged[id] = {...existing, ...row};
+        }
+      }
+    }
+
+    if (flat.success) absorb(flat.data);
+    if (tree.success) absorb(tree.data);
+    if (flat.success || tree.success) {
+      return ApiResponse(
+        success: true,
+        status: flat.success ? flat.status : tree.status,
+        message: flat.success ? flat.message : tree.message,
+        data: merged.values.toList(),
+      );
+    }
+    return flat;
+  }
 
   Future<ApiResponse<dynamic>> stockIn(
     String token,
@@ -363,6 +407,21 @@ class PosApiService {
         '/api/warehouse/customers',
         body: payload,
       );
+
+  Future<ApiResponse<dynamic>> updateCustomer(
+    String token,
+    String customerId,
+    Map<String, dynamic> payload,
+  ) =>
+      _api.authRequest(
+        token,
+        'PUT',
+        '/api/warehouse/customers/${Uri.encodeComponent(customerId)}',
+        body: payload,
+      );
+
+  Future<ApiResponse<dynamic>> getNextCustomerNumber(String token) =>
+      _api.authRequest(token, 'GET', '/api/warehouse/customers/next-number');
 
   Future<ApiResponse<dynamic>> getCustomerCreditInfo(
     String token,

@@ -315,9 +315,15 @@ class _SellScreenState extends State<SellScreen>
       sku: (p['sku'] ?? '').toString(),
       barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
       qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
-      categoryId: (p['categoryId'] ?? p['subcategoryId'] ?? '').toString(),
+      categoryId: () {
+        for (final key in ['subcategoryId', 'subCategoryId', 'categoryId']) {
+          final v = (p[key] ?? '').toString().trim();
+          if (v.isNotEmpty && v.toLowerCase() != 'null') return v;
+        }
+        return '';
+      }(),
       price: double.tryParse('${p['sellingPrice'] ?? p['price'] ?? 0}') ?? 0,
-      stock: stock ?? MasterSqliteDb.parseStockOf(p),
+      stock: sellableStockQty(p, stock ?? MasterSqliteDb.parseStockOf(p)),
       trackStock: isMenu
           ? false
           : (p['trackStock'] != false && p['trackInventory'] != false),
@@ -566,8 +572,7 @@ class _SellScreenState extends State<SellScreen>
           return;
         }
         if (product.trackStock &&
-            (_totalCartQty(product.id) + item.quantity) *
-                    salesConversionFactor(raw) >
+            (_totalCartQty(product.id) + item.quantity) >
                 product.stock + 1e-9) {
           _toast('Insufficient stock for ${product.name}');
           return;
@@ -1097,9 +1102,7 @@ class _SellScreenState extends State<SellScreen>
               raw,
               stock: inDeal ? (raw['stockQuantity'] as num).toDouble() : null,
             );
-            final available = inDeal
-                ? product.stock / salesConversionFactor(raw)
-                : product.stock;
+            final available = product.stock;
             if (product.trackStock &&
                 _totalCartQty(line.productId) > available + 1e-9) {
               _toast(
@@ -1643,7 +1646,7 @@ class _SellScreenState extends State<SellScreen>
       sku: line.sku ?? '',
       categoryId: (raw['categoryId'] ?? '').toString(),
       price: line.unitPrice,
-      stock: MasterSqliteDb.parseStockOf(raw),
+      stock: sellableStockQty(raw, MasterSqliteDb.parseStockOf(raw)),
       trackStock: raw['trackInventory'] != false &&
           raw['trackStock'] != false &&
           (raw['itemType'] ?? '').toString().toUpperCase() != 'MENU_ITEM',
@@ -1781,7 +1784,7 @@ class _SellScreenState extends State<SellScreen>
                     hintText: uom.allowFractional
                         ? 'e.g. 0.5, 1.5, 2'
                         : (p.trackStock
-                            ? 'Max ${p.stock.toStringAsFixed(0)} available'
+                            ? 'Max ${_formatSellQty(p.stock, p.salesUnit)} available'
                             : null),
                   ),
                 ),
@@ -2526,7 +2529,7 @@ class _SellScreenState extends State<SellScreen>
                   Text(
                     out
                         ? 'Out of stock'
-                        : 'Stock: ${p.stock.toStringAsFixed(0)}',
+                        : 'Stock: ${_formatSellQty(p.stock, p.salesUnit)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

@@ -4,7 +4,7 @@ import 'package:bisonstechs_pos_mobile/controllers/shift_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/permissions/pos_page_permissions.dart';
 import 'package:bisonstechs_pos_mobile/screens/accounts_screen.dart';
-import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/sign_out_flow.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_admin_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_homepage_screen.dart';
 import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
@@ -98,12 +98,7 @@ class _OpenShiftPageState extends State<OpenShiftPage> {
   }
 
   Future<void> _signOut() async {
-    await AuthController.instance.logout();
-    if (!mounted) return;
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const SignInPage()),
-      (_) => false,
-    );
+    await confirmAndSignOut(context);
   }
 
   @override

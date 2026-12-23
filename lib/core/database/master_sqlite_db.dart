@@ -54,13 +54,15 @@ class MasterSqliteDb {
 
     _db = await openDatabase(
       dbPath,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE IF NOT EXISTS categories (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             parent_id TEXT,
+            code TEXT,
+            description TEXT,
             image TEXT,
             is_active INTEGER NOT NULL DEFAULT 1,
             is_deleted INTEGER NOT NULL DEFAULT 0,
@@ -75,6 +77,8 @@ class MasterSqliteDb {
             id TEXT PRIMARY KEY,
             category_id TEXT NOT NULL,
             name TEXT NOT NULL,
+            code TEXT,
+            description TEXT,
             image TEXT,
             is_active INTEGER NOT NULL DEFAULT 1,
             is_deleted INTEGER NOT NULL DEFAULT 0,
@@ -165,6 +169,20 @@ class MasterSqliteDb {
               created_at TEXT
             )
           ''');
+        }
+        if (oldVersion < 5) {
+          for (final stmt in const [
+            'ALTER TABLE categories ADD COLUMN code TEXT',
+            'ALTER TABLE categories ADD COLUMN description TEXT',
+            'ALTER TABLE subcategories ADD COLUMN code TEXT',
+            'ALTER TABLE subcategories ADD COLUMN description TEXT',
+          ]) {
+            try {
+              await db.execute(stmt);
+            } catch (_) {
+              // column may already exist
+            }
+          }
         }
       },
     );
@@ -387,6 +405,10 @@ class MasterSqliteDb {
       result.add({
         ...r,
         'parentId': r['parent_id'],
+        'code': (r['code'] ?? '').toString(),
+        'description': (r['description'] ?? '').toString(),
+        'image': (r['image'] ?? '').toString(),
+        'imageUrl': (r['image'] ?? '').toString(),
         'isActive': (r['is_active'] ?? 1) == 1,
       });
     }
@@ -394,6 +416,11 @@ class MasterSqliteDb {
       result.add({
         ...s,
         'parentId': s['category_id'],
+        'categoryId': s['category_id'],
+        'code': (s['code'] ?? '').toString(),
+        'description': (s['description'] ?? '').toString(),
+        'image': (s['image'] ?? '').toString(),
+        'imageUrl': (s['image'] ?? '').toString(),
         'isActive': (s['is_active'] ?? 1) == 1,
       });
     }
@@ -515,6 +542,8 @@ class MasterSqliteDb {
         'id': id,
         'category_id': catId,
         'name': (s['name'] ?? '').toString(),
+        'code': (s['code'] ?? '').toString(),
+        'description': (s['description'] ?? '').toString(),
         'image': image,
         'is_active': s['isActive'] == false ? 0 : 1,
         'is_deleted': s['isDeleted'] == true ? 1 : 0,
@@ -656,6 +685,16 @@ class MasterSqliteDb {
       }
     }
 
+    final colCat = (row['category_id'] ?? '').toString().trim();
+    final colSub = (row['subcategory_id'] ?? '').toString().trim();
+    if (colCat.isNotEmpty) {
+      map['categoryId'] = colCat;
+    }
+    if (colSub.isNotEmpty) {
+      map['subcategoryId'] = colSub;
+      map['subCategoryId'] = colSub;
+    }
+
     // Column `stock_quantity` is the POS source of truth (sales adjust it).
     // Do NOT prefer stale companyStock in raw_json over the column — that made
     // inventory look higher again after every login/decode.
@@ -690,6 +729,8 @@ class MasterSqliteDb {
         'id': id,
         'name': (c['name'] ?? '').toString(),
         'parent_id': c['parentId']?.toString(),
+        'code': (c['code'] ?? '').toString(),
+        'description': (c['description'] ?? '').toString(),
         'image': image,
         'is_active': c['isActive'] == false ? 0 : 1,
         'is_deleted': c['isDeleted'] == true ? 1 : 0,

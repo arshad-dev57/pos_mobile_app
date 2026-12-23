@@ -1,7 +1,7 @@
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/models/auth_models.dart';
-import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/sign_out_flow.dart';
 import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/backend_api_service.dart';
 import 'package:flutter/material.dart';
@@ -118,8 +118,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ? _activeCompany!.businessType
             : (compRaw['businessType'] ?? '—'))
         .toString();
-    final posMode =
-        auth.resolvePosMode() == 'restaurant' ? 'Restaurant' : 'Retail';
+    final posMode = auth.posModeLabel;
     final currency = (compRaw['currency'] ?? 'PKR').toString();
     final companyId = auth.activeCompanyId;
 
@@ -358,7 +357,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                       ? 'Active'
                                       : (c.posMode == 'restaurant'
                                           ? 'Restaurant'
-                                          : 'Retail'),
+                                          : c.posMode == 'optical'
+                                              ? 'Optical'
+                                              : 'Retail'),
                                   c.id == companyId ? _pGreen : _pYellow,
                                 ),
                               ],
@@ -371,16 +372,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   SizedBox(
                     height: 48,
                     child: ElevatedButton.icon(
-                      onPressed: () async {
-                        await AuthController.instance.logout();
-                        if (!context.mounted) return;
-                        Navigator.of(context).pushAndRemoveUntil(
-                          MaterialPageRoute(
-                            builder: (_) => const SignInPage(),
-                          ),
-                          (_) => false,
-                        );
-                      },
+                      onPressed: () => confirmAndSignOut(context),
                       icon: const Icon(Icons.logout_rounded, size: 19),
                       label: const Text('Sign Out'),
                       style: ElevatedButton.styleFrom(

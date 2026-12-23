@@ -118,6 +118,12 @@ class AppTranslations {
     // ── Auth / login ─────────────────────────────────────────────────
     'Sign in': 'سائن ان',
     'Sign out': 'سائن آؤٹ',
+    'Sign out?': 'سائن آؤٹ؟',
+    'You have unsynced records on this device. Push to Cloud is optional, then you will be signed out.':
+        'اس ڈیوائس پر غیر سنک ریکارڈ موجود ہیں۔ کلاؤڈ پر بھیجنا اختیاری ہے، اس کے بعد سائن آؤٹ ہو جائے گا۔',
+    'Push to Cloud is optional. After that you will be signed out.':
+        'کلاؤڈ پر بھیجنا اختیاری ہے۔ اس کے بعد سائن آؤٹ ہو جائے گا۔',
+    'Pushing to cloud…': 'کلاؤڈ پر بھیجا جا رہا ہے…',
     'Log in': 'لاگ ان',
     'Logout': 'لاگ آؤٹ',
     'Remember me': 'مجھے یاد رکھیں',

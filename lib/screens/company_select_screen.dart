@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../controllers/auth_controller.dart';
 import '../models/auth_models.dart';
-import 'login_screen.dart';
+import 'sign_out_flow.dart';
 import 'open_shif_screen.dart';
 import 'pos_homepage_screen.dart';
 
@@ -59,12 +59,7 @@ class _CompanySelectPageState extends State<CompanySelectPage> {
   }
 
   Future<void> _signOut() async {
-    await _auth.logout();
-    if (!mounted) return;
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const SignInPage()),
-      (_) => false,
-    );
+    await confirmAndSignOut(context);
   }
 
   @override

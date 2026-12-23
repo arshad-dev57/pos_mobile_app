@@ -2,8 +2,18 @@
 class AppConfig {
   AppConfig._();
 
-  static const String defaultApiUrl =
-      'https://accountbackend-production-eaf5.up.railway.app';
+  /// Local backend (nodemon on this machine).
+ // static const String localApiUrl = 'http://localhost:5000';
+
+  /// Live Railway backend — uncomment this and comment [localApiUrl] to switch.
+   static const String liveApiUrl =
+       'https://accountbackend-production-eaf5.up.railway.app';
+
+  // Live:
+  // static const String defaultApiUrl = liveApiUrl;
+
+  // Local:
+  static const String defaultApiUrl = liveApiUrl;
 
 
   static const String _envApiUrl = String.fromEnvironment(

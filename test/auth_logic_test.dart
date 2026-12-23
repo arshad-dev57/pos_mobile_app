@@ -15,10 +15,10 @@ String _makeJwt(int expSeconds) {
 
 void main() {
   group('AppConfig', () {
-    test('defaults to Railway API URL', () {
+    test('defaults to local API URL', () {
       expect(
         AppConfig.resolveApiUrl(),
-        'https://accountbackend-production-eaf5.up.railway.app',
+        'http://localhost:5000',
       );
     });
 
@@ -102,6 +102,35 @@ void main() {
       final filteredTerms = auth.filterTerminalsForUser(cashier, terms);
       expect(filteredTerms.length, 1);
       expect(filteredTerms.first['id'], 't2');
+    });
+
+    test('keeps optical, restaurant, and retail POS modes from company', () {
+      expect(
+        CompanyOption.fromJson({'id': 'c1', 'name': 'Optic', 'posMode': 'optical'})
+            .posMode,
+        'optical',
+      );
+      expect(
+        CompanyOption.fromJson({
+          'id': 'c2',
+          'name': 'Cafe',
+          'posMode': 'restaurant',
+        }).posMode,
+        'restaurant',
+      );
+      expect(
+        CompanyOption.fromJson({'id': 'c3', 'name': 'Shop', 'posMode': 'retail'})
+            .posMode,
+        'retail',
+      );
+      expect(
+        auth.resolvePosMode({
+          'company': {'posMode': 'optical'},
+        }),
+        'optical',
+      );
+      expect(auth.resolvePosMode({'posMode': 'restaurant'}), 'restaurant');
+      expect(auth.resolvePosMode({'posMode': 'warehouse'}), 'retail');
     });
   });
 

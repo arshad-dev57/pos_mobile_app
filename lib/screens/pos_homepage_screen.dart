@@ -9,7 +9,6 @@ import 'package:bisonstechs_pos_mobile/screens/categories_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/deals_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
-import 'package:bisonstechs_pos_mobile/screens/login_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/products_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/reports_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/returns_screen.dart';
@@ -23,6 +22,7 @@ import 'package:bisonstechs_pos_mobile/screens/pos_admin_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/profile_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/restaurant_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/settings_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/sign_out_flow.dart';
 import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/mj_menu_seed.dart';
@@ -498,16 +498,7 @@ class _Sidebar extends StatelessWidget {
                         ),
                       ),
                       IconButton(
-                        onPressed: () async {
-                          await AuthController.instance.logout();
-                          if (!context.mounted) return;
-                          Navigator.of(context).pushAndRemoveUntil(
-                            MaterialPageRoute(
-                              builder: (_) => const SignInPage(),
-                            ),
-                            (_) => false,
-                          );
-                        },
+                        onPressed: () => confirmAndSignOut(context),
                         icon: const Icon(
                           Icons.logout_rounded,
                           color: Color(0xFF8E8E93),
@@ -1220,11 +1211,13 @@ class _HomeContentState extends State<_HomeContent> {
       }
       await PosDataService.instance.syncAllPending();
       final pending = await PosDataService.instance.getPendingSyncCount();
+      final detail = PosDataService.instance.lastPushDetail.trim();
       if (!mounted) return;
       _toast(
         pending == 0
             ? 'Pushed to cloud — nothing pending'
-            : 'Pushed to cloud — $pending still pending',
+            : 'Pushed to cloud — $pending still pending${detail.isEmpty ? '' : ': $detail'}',
+        isError: pending != 0,
       );
       await _loadDashboard();
     } catch (err) {
@@ -1239,8 +1232,7 @@ class _HomeContentState extends State<_HomeContent> {
     final confirmed = await _confirmCloudSync(
       title: 'Get from Cloud?',
       body:
-          'Download sales, returns, accounts, customers and suppliers from the ERP cloud.\n\n'
-          'Inventory and categories are not changed.',
+          'Download sales, returns, accounts, customers, suppliers, categories and products with stock and units from the ERP cloud.',
       confirmLabel: 'Get',
     );
     if (!confirmed || !mounted) return;
@@ -1254,9 +1246,11 @@ class _HomeContentState extends State<_HomeContent> {
       final customers = result['customers'] ?? 0;
       final returns = result['returns'] ?? 0;
       final accounts = result['accounts'] ?? 0;
+      final categories = result['categories'] ?? 0;
+      final products = result['products'] ?? 0;
       _toast(
         ok
-            ? 'Updated from cloud — $sales sales, $returns returns, $accounts accounts, $customers customers'
+            ? 'Updated from cloud — $products products, $categories categories, $sales sales, $returns returns, $accounts accounts, $customers customers'
             : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
         isError: !ok,
       );

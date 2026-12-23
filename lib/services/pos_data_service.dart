@@ -21,6 +21,10 @@ class PosDataService {
   final PosApiService _api = PosApiService.instance;
   final LocalDb _localDb = LocalDb.instance;
   final MasterSqliteDb _sqlite = MasterSqliteDb.instance;
+  String _lastPushDetail = '';
+
+  /// Why the last push left sales pending, if it did.
+  String get lastPushDetail => _lastPushDetail;
 
   Future<String> _token() async {
     final s = _auth.session ?? await _authStore.getValidSession();
@@ -108,19 +112,125 @@ class PosDataService {
     if (forceRefresh) {
       final token = await _token();
       if (token.isNotEmpty) {
-        final res = await _api.fetchAllCategories(token);
-        if (res.success) {
-          final list = _asMapList(res.data, keys: ['categories', 'data']);
-          if (list.isNotEmpty) {
-            await _sqlite.upsertCategories(list);
-            await _localDb.saveCategoriesCache(list);
-          }
-        }
+        await _pullCategoriesFromCloud(token);
       }
     }
     final local = await _sqlite.getCategories();
     if (local.isNotEmpty) return local;
     return _localDb.getCategoriesCache();
+  }
+
+  /// Pull every cloud category + subcategory and store them locally.
+  /// Unsynced local rows (PENDING / FAILED / LOCAL) are left untouched.
+  Future<int> _pullCategoriesFromCloud(String token) async {
+    final res = await _api.fetchAllCategories(token);
+    if (!res.success) {
+      debugPrint('[GetCloud] categories fetch failed: ${res.message}');
+      return 0;
+    }
+    final raw = _asMapList(res.data, keys: ['categories', 'data', 'items']);
+    final split = _splitCategoryCatalog(raw);
+    if (split.categories.isEmpty && split.subcategories.isEmpty) {
+      debugPrint('[GetCloud] categories fetch returned 0 rows');
+      return 0;
+    }
+
+    final pending = await _sqlite.getPendingMasterData();
+    final lockedIds = <String>{
+      for (final row in [
+        ...(pending['categories'] ?? const []),
+        ...(pending['subcategories'] ?? const []),
+      ])
+        (row['id'] ?? '').toString().trim(),
+    }..removeWhere((id) => id.isEmpty);
+
+    final cats = split.categories
+        .where((c) => !lockedIds.contains((c['id'] ?? '').toString()))
+        .toList();
+    final subs = split.subcategories
+        .where((s) => !lockedIds.contains((s['id'] ?? '').toString()))
+        .toList();
+
+    if (cats.isNotEmpty) await _sqlite.upsertCategories(cats);
+    if (subs.isNotEmpty) await _sqlite.upsertSubcategories(subs);
+
+    final stored = await _sqlite.getCategories();
+    if (stored.isNotEmpty) {
+      await _localDb.saveCategoriesCache(stored);
+    }
+    debugPrint(
+      '[GetCloud] categories pulled cats=${split.categories.length} '
+      'subs=${split.subcategories.length} stored=${stored.length}',
+    );
+    return stored.length;
+  }
+
+  ({List<Map<String, dynamic>> categories, List<Map<String, dynamic>> subcategories})
+      _splitCategoryCatalog(List<Map<String, dynamic>> rows) {
+    final categories = <Map<String, dynamic>>[];
+    final subcategories = <Map<String, dynamic>>[];
+    final seen = <String>{};
+
+    void walk(List<dynamic> nodes, String inheritedParent) {
+      for (final node in nodes) {
+        if (node is! Map) continue;
+        final map = Map<String, dynamic>.from(node);
+        final id = (map['id'] ?? map['_id'] ?? '').toString().trim();
+        if (id.isEmpty) continue;
+        if (!seen.contains(id)) {
+          seen.add(id);
+
+          final rawParent =
+              (map['parentId'] ?? map['parent_id'] ?? map['categoryId'] ?? '')
+                  .toString()
+                  .trim();
+          final parentId =
+              (rawParent.isNotEmpty && rawParent.toLowerCase() != 'null')
+                  ? rawParent
+                  : inheritedParent;
+          final image = (map['mainImage'] ??
+                  map['image'] ??
+                  map['imageUrl'] ??
+                  '')
+              .toString();
+          final record = {
+            ...map,
+            'id': id,
+            'name': (map['name'] ?? '').toString(),
+            'code': (map['code'] ?? '').toString(),
+            'description': (map['description'] ?? '').toString(),
+            'image': image,
+            'imageUrl': image,
+            'isActive': map['isActive'] != false,
+            'isDeleted': map['isDeleted'] == true,
+            'updatedAt': map['updatedAt'],
+            'syncId': (map['syncId'] ?? id).toString(),
+            'syncStatus': 'SYNCED',
+          };
+          record.remove('children');
+          record.remove('subCategories');
+          record.remove('_count');
+
+          if (parentId.isEmpty) {
+            categories.add(record);
+          } else {
+            subcategories.add({
+              ...record,
+              'parentId': parentId,
+              'categoryId': parentId,
+            });
+          }
+        }
+
+        final kids = map['children'] ?? map['subCategories'];
+        if (kids is List && kids.isNotEmpty) {
+          walk(kids, id);
+        }
+      }
+    }
+
+    walk(rows, '');
+    return (categories: categories, subcategories: subcategories);
   }
 
   // ─── Customers & Suppliers ─────────────────────────────────────────────────
@@ -144,6 +254,23 @@ class PosDataService {
     return _localDb.getCustomersCache();
   }
 
+  Map<String, dynamic> _customerCloudPayload(Map<String, dynamic> payload) {
+    final company = (payload['company'] ?? payload['companyName'] ?? '').toString();
+    return {
+      ...payload,
+      if (company.isNotEmpty) 'company': company,
+      if (payload['companyName'] != null) 'companyName': payload['companyName'],
+    };
+  }
+
+  Future<String> nextCustomerNumber() async {
+    final token = await _token();
+    if (token.isEmpty) return '';
+    final res = await _api.getNextCustomerNumber(token);
+    if (!res.success || res.data is! Map) return '';
+    return (res.data['customerNumber'] ?? '').toString();
+  }
+
   Future<ApiResponse<dynamic>> createCustomer(Map<String, dynamic> payload) async {
     final id = (payload['id'] ?? 'local-cust-${DateTime.now().millisecondsSinceEpoch}').toString();
     final record = {...payload, 'id': id};
@@ -159,7 +286,41 @@ class PosDataService {
 
     final token = await _token();
     if (token.isNotEmpty) {
-      final res = await _api.createCustomer(token, payload);
+      final res = await _api.createCustomer(token, _customerCloudPayload(payload));
+      if (res.success && res.data is Map) {
+        final serverMap = Map<String, dynamic>.from(res.data as Map);
+        await _sqlite.upsertCustomers([serverMap]);
+        return res;
+      }
+      if (res.status != null && !res.retryable) return res;
+    }
+    await _localDb.addCustomerActionToQueue({'action': 'upsert', 'payload': record});
+    return ApiResponse(success: true, data: record, message: 'Customer saved locally');
+  }
+
+  Future<ApiResponse<dynamic>> updateCustomer(
+    String customerId,
+    Map<String, dynamic> payload,
+  ) async {
+    final id = customerId.trim();
+    if (id.isEmpty) {
+      return const ApiResponse(success: false, message: 'Customer id is required');
+    }
+    final record = {...payload, 'id': id};
+    await _sqlite.upsertCustomers([record]);
+    final cached = await _localDb.getCustomersCache();
+    final idx = cached.indexWhere((c) => c['id'].toString() == id);
+    if (idx >= 0) {
+      cached[idx] = {...cached[idx], ...record};
+    } else {
+      cached.insert(0, record);
+    }
+    await _localDb.saveCustomersCache(cached);
+
+    final token = await _token();
+    final localOnly = id.startsWith('local-cust-') || RegExp(r'^c\d+$').hasMatch(id);
+    if (token.isNotEmpty && !localOnly) {
+      final res = await _api.updateCustomer(token, id, _customerCloudPayload(payload));
       if (res.success && res.data is Map) {
         final serverMap = Map<String, dynamic>.from(res.data as Map);
         await _sqlite.upsertCustomers([serverMap]);
@@ -245,25 +406,29 @@ class PosDataService {
   Future<ApiResponse<dynamic>> submitStockIn(Map<String, dynamic> payload) async {
     final productId = (payload['productId'] ?? '').toString();
     final qty = double.tryParse('${payload['quantity'] ?? 0}') ?? 0;
+    final localPayload = {
+      ...payload,
+      'reference': (payload['reference'] ?? '').toString(),
+      'idempotencyKey': (payload['idempotencyKey'] ??
+              'stockin-$productId-${DateTime.now().millisecondsSinceEpoch}')
+          .toString(),
+    };
+
     if (productId.isNotEmpty && qty > 0) {
       await _sqlite.adjustProductStock(productId, qty);
     }
     final movements = await _localDb.getStockMovements();
     movements.insert(0, {
-      ...payload,
+      ...localPayload,
       'id': 'stk-${DateTime.now().millisecondsSinceEpoch}',
       'createdAt': DateTime.now().toIso8601String(),
     });
     await _localDb.saveStockMovements(movements);
-
-    final token = await _token();
-    if (token.isNotEmpty) {
-      final res = await _api.stockIn(token, payload);
-      if (res.success) return res;
-      if (res.status != null && !res.retryable) return res;
-    }
-    await _localDb.addStockActionToQueue(payload);
-    return const ApiResponse(success: true, message: 'Stock updated locally (queued for sync)');
+    await _localDb.addStockActionToQueue(localPayload);
+    return const ApiResponse(
+      success: true,
+      message: 'Stock updated locally (queued for sync)',
+    );
   }
 
   Future<List<Map<String, dynamic>>> loadStockMovements() =>
@@ -861,8 +1026,7 @@ class PosDataService {
     return _localDb.exportLocalBackup(localSales: localSales);
   }
 
-  /// Get from Cloud: pull sales / parties / held — **not** inventory.
-  /// Products & categories stay local (MJ Load menu only) to avoid conflicts.
+  /// Get from Cloud: pull sales / parties / held / categories / products.
   Future<Map<String, dynamic>> pullAllFromCloud() async {
     final token = await _token();
     if (token.isEmpty) {
@@ -880,8 +1044,13 @@ class PosDataService {
       debugPrint('[GetCloud] push-before-pull failed: $err');
     }
 
-    // Intentionally skip refreshCatalog / loadCategories / products —
-    // inventory is device-local via Settings → Load MJ BBQ menu.
+    var categories = 0;
+    try {
+      final cats = await loadCategories(forceRefresh: true);
+      categories = cats.length;
+    } catch (err) {
+      debugPrint('[GetCloud] categories: $err');
+    }
 
     List custs = const [];
     List sups = const [];
@@ -894,6 +1063,16 @@ class PosDataService {
       sups = await loadSuppliers(forceRefresh: true);
     } catch (err) {
       debugPrint('[GetCloud] suppliers: $err');
+    }
+
+    var products = 0;
+    try {
+      // After categories + suppliers so each item keeps cloud assignment.
+      await loadProducts(forceRefresh: true, limit: 1);
+      products = (await _sqlite.getCatalogCounts())['products'] ?? 0;
+      debugPrint('[GetCloud] products pulled=$products');
+    } catch (err) {
+      debugPrint('[GetCloud] products: $err');
     }
     try {
       await loadHeldSales(forceRefresh: true);
@@ -922,9 +1101,12 @@ class PosDataService {
       debugPrint('[GetCloud] accounts: $err');
     }
 
-    final localCounts = await _sqlite.getCatalogCounts();
-    final products = localCounts['products'] ?? 0;
-    final categories = localCounts['categories'] ?? 0;
+    if (products == 0) {
+      products = (await _sqlite.getCatalogCounts())['products'] ?? 0;
+    }
+    if (categories == 0) {
+      categories = (await _sqlite.getCategories()).length;
+    }
     final customers = custs.length;
 
     final ok = customers > 0 ||
@@ -932,12 +1114,13 @@ class PosDataService {
         returnsPulled > 0 ||
         accountsPulled > 0 ||
         sups.isNotEmpty ||
-        products > 0;
+        products > 0 ||
+        categories > 0;
 
     return {
       'ok': ok,
       'message': ok
-          ? 'Updated from cloud (sales, returns, accounts & parties — inventory unchanged)'
+          ? 'Updated from cloud (sales, returns, accounts, parties, categories & products)'
           : 'Cloud returned little/no operational data',
       'products': products,
       'categories': categories,
@@ -1008,56 +1191,106 @@ class PosDataService {
     if (!online) return false;
 
     var allOk = true;
+    _lastPushDetail = '';
 
     // Catalog / inventory is never pushed from mobile (MJ local menu).
 
     // 1. Offline sales queue
     Future<bool> pushSalesQueue() async {
-      final salesQueue = await _localDb.getSalesQueue();
-      if (salesQueue.isEmpty) return true;
-      final syncRows = salesQueue.map((sale) {
-        if (!sale.containsKey('deals')) return sale;
-        final items = (sale['items'] as List)
-            .whereType<Map>()
-            .map((item) => Map<String, dynamic>.from(item)..remove('deal'))
-            .toList();
-        return {...sale, 'items': items}..remove('deals');
-      }).toList();
-      final res = await _api.syncSales(token, {'sales': syncRows});
-      if (!res.success) return false;
-      final saleResults = res.data is List ? res.data as List : const [];
-      final syncedIds = saleResults
-          .whereType<Map>()
-          .where(
-            (r) => r['status'] == 'success' || r['status'] == 'skipped',
-          )
-          .map((r) => '${r['id']}')
-          .where((id) => id.isNotEmpty)
-          .toList();
-      if (syncedIds.isNotEmpty) {
-        final syncedSet = syncedIds.toSet();
-        for (final sale in salesQueue) {
-          final id = (sale['id'] ?? '').toString();
-          if (!syncedSet.contains(id)) continue;
-          try {
-            await _sqlite.addLocalSale({...sale, 'syncStatus': 'synced'});
-            await _sqlite.markLocalSaleSynced(id);
-          } catch (_) {/* ignore */}
+      var pending = await _localDb.getSalesQueue();
+      if (pending.isEmpty) return true;
+      String? lastReason;
+      var ensuredTerminal = false;
+
+      for (var pass = 0; pass < 8 && pending.isNotEmpty; pass++) {
+        final syncRows = pending.map(_salePayloadForCloud).toList();
+        final res = await _api.syncSales(token, {'sales': syncRows});
+        if (!res.success) {
+          lastReason = res.message;
+          debugPrint('[Sync] sales push failed: $lastReason');
+          _lastPushDetail = lastReason;
+          return false;
         }
-        await _localDb.removeFromSalesQueue(syncedIds);
-      }
-      final failed = saleResults
-          .whereType<Map>()
-          .where((r) => r['status'] == 'failed')
-          .toList();
-      if (failed.isNotEmpty) {
-        debugPrint(
-          '[Sync] ${failed.length} sale(s) failed: ${failed.map((r) => '${r['id']}: ${r['reason']}').join('; ')}',
+        final saleResults = res.data is List ? res.data as List : const [];
+        final syncedIds = saleResults
+            .whereType<Map>()
+            .where(
+              (r) => r['status'] == 'success' || r['status'] == 'skipped',
+            )
+            .map((r) => '${r['id']}')
+            .where((id) => id.isNotEmpty)
+            .toList();
+        if (syncedIds.isNotEmpty) {
+          final syncedSet = syncedIds.toSet();
+          for (final sale in pending) {
+            final id = (sale['id'] ?? '').toString();
+            if (!syncedSet.contains(id)) continue;
+            try {
+              await _sqlite.addLocalSale({...sale, 'syncStatus': 'synced'});
+              await _sqlite.markLocalSaleSynced(id);
+            } catch (_) {/* ignore */}
+          }
+          await _localDb.removeFromSalesQueue(syncedIds);
+          pending = pending
+              .where((s) => !syncedSet.contains((s['id'] ?? '').toString()))
+              .toList();
+        }
+        final failed = saleResults
+            .whereType<Map>()
+            .where((r) => r['status'] == 'failed')
+            .map((r) => Map<String, dynamic>.from(r))
+            .toList();
+        if (failed.isEmpty) {
+          _lastPushDetail = '';
+          debugPrint('[Sync] pushed ${syncedIds.length} offline sales');
+          return true;
+        }
+        lastReason = failed
+            .map((r) => '${r['reason'] ?? r['message'] ?? 'failed'}')
+            .where((s) => s.isNotEmpty)
+            .join('; ');
+        debugPrint('[Sync] ${failed.length} sale(s) failed: $lastReason');
+
+        final needsTerminal = failed.any(
+          (r) => '${r['reason'] ?? ''}'.toLowerCase().contains('terminal'),
         );
-        return false;
+        if (needsTerminal && !ensuredTerminal) {
+          ensuredTerminal = true;
+          final created = await _api.createTerminal(token, {
+            'name': 'Mobile POS',
+            'code': 'MOB-${DateTime.now().millisecondsSinceEpoch % 1000000}',
+          });
+          if (created.success) continue;
+        }
+
+        var rewrote = false;
+        final next = <Map<String, dynamic>>[];
+        for (final sale in pending) {
+          final id = (sale['id'] ?? '').toString();
+          final fail = failed.cast<Map>().where(
+            (r) => '${r['id']}' == id,
+          );
+          if (fail.isEmpty) {
+            next.add(sale);
+            continue;
+          }
+          final reason = '${fail.first['reason'] ?? ''}';
+          if (reason.toLowerCase().contains('product not found')) {
+            final name = reason.contains(':')
+                ? reason.split(':').skip(1).join(':').trim()
+                : '';
+            next.add(_saleWithoutMissingProduct(sale, productName: name));
+            rewrote = true;
+          } else {
+            next.add(sale);
+          }
+        }
+        pending = next;
+        if (!rewrote) break;
       }
-      debugPrint('[Sync] pushed ${syncedIds.length} offline sales');
-      return true;
+
+      _lastPushDetail = lastReason ?? 'Sale could not be uploaded';
+      return pending.isEmpty;
     }
 
     final salesOk = await pushSalesQueue();
@@ -1107,10 +1340,15 @@ class PosDataService {
     if (stockQueue.isNotEmpty) {
       final remaining = <Map<String, dynamic>>[];
       for (final item in stockQueue) {
-        final res = await _api.stockIn(token, item);
-        if (!res.success && res.retryable) {
+        final queued = {
+          ...item,
+          'reference': (item['reference'] ?? '').toString(),
+        };
+        final res = await _api.stockIn(token, queued);
+        if (!res.success) {
           remaining.add(item);
           allOk = false;
+          _lastPushDetail = res.message;
         }
       }
       await _localDb.saveStockQueue(remaining);
@@ -1315,6 +1553,55 @@ class PosDataService {
     }
     await _localDb.saveSupplierQueue(kept);
     return [...extras, ...cloud];
+  }
+
+  Map<String, dynamic> _salePayloadForCloud(Map<String, dynamic> sale) {
+    final copy = Map<String, dynamic>.from(sale);
+    final customerId = (copy['customerId'] ?? '').toString();
+    if (customerId.startsWith('local-')) copy['customerId'] = null;
+    if (copy['items'] is List) {
+      copy['items'] = (copy['items'] as List)
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item)..remove('deal'))
+          .toList();
+    }
+    copy.remove('deals');
+    return copy;
+  }
+
+  /// Local menu products are not in the cloud catalog. Drop only the missing
+  /// product link so the sale itself still uploads (name, qty, price stay).
+  Map<String, dynamic> _saleWithoutMissingProduct(
+    Map<String, dynamic> sale, {
+    required String productName,
+  }) {
+    final target = productName.trim().toLowerCase();
+    var clearedNamed = false;
+    List<Map<String, dynamic>> strip(bool any) {
+      final items = (sale['items'] as List? ?? const []).whereType<Map>();
+      return [
+        for (final item in items)
+          () {
+            final row = Map<String, dynamic>.from(item);
+            final name =
+                (row['productName'] ?? row['name'] ?? '').toString().trim().toLowerCase();
+            final id = (row['productId'] ?? '').toString();
+            final match = any || target.isEmpty || name == target;
+            if (!match || id.isEmpty) return row;
+            clearedNamed = true;
+            return {
+              ...row,
+              'isCustom': true,
+              'productId': null,
+              'productUnitId': null,
+            };
+          }(),
+      ];
+    }
+
+    final named = strip(false);
+    final items = clearedNamed ? named : strip(true);
+    return {...sale, 'items': items};
   }
 
   Map<String, dynamic> _normalizeReturn(Map<String, dynamic> ret) {

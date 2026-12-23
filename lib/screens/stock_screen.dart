@@ -126,7 +126,7 @@ class StockScreen extends StatefulWidget {
 class _StockScreenState extends State<StockScreen> {
   StockProduct? _selectedProduct;
   String _format = 'bulk'; // bulk | box
-  String _reason = 'opening_stock';
+  String _reason = 'physical_adjustment_in';
   String _supplier = '';
   String _supplierId = '';
   List<Map<String, String>> _suppliers = [];
@@ -567,7 +567,7 @@ class _StockScreenState extends State<StockScreen> {
               for (final e in _stockReasons.entries)
                 DropdownMenuItem(value: e.key, child: Text(e.value)),
             ],
-            (v) => setState(() => _reason = v ?? 'opening_stock'),
+            (v) => setState(() => _reason = v ?? 'physical_adjustment_in'),
           ),
           _dropdown(
             _reason == 'supplier_credit' ? 'Supplier *' : 'Supplier',
@@ -641,7 +641,7 @@ class _StockScreenState extends State<StockScreen> {
     final reasonLabel = _stockReasons[_reason] ?? 'Stock In';
     final stockAfter = prod.currentStock + qty;
 
-    await PosDataService.instance.submitStockIn({
+    final res = await PosDataService.instance.submitStockIn({
       'productId': prod.id,
       'productName': prod.name,
       'sku': prod.sku,
@@ -667,6 +667,13 @@ class _StockScreenState extends State<StockScreen> {
       if (expiryText.isNotEmpty) 'expiryDate': expiryText,
     });
     if (!mounted) return;
+    if (!res.success) {
+      _toast(
+        res.message.isNotEmpty ? res.message : 'Stock in failed',
+        isError: true,
+      );
+      return;
+    }
 
     setState(() {
       prod.currentStock = stockAfter;
@@ -695,7 +702,7 @@ class _StockScreenState extends State<StockScreen> {
       _batchCtrl.clear();
       _expiryCtrl.clear();
     });
-    _toast('Stock added to ${prod.name}');
+    _toast('Stock saved locally. Push to Cloud to sync.');
   }
 
   Future<void> _openProductPicker() async {
@@ -795,6 +802,10 @@ class _StockScreenState extends State<StockScreen> {
                             setState(() {
                               _selectedProduct = p;
                               _costCtrl.text = _fmtNum(p.lastCost);
+                              if (p.currentStock > 0 &&
+                                  _reason == 'opening_stock') {
+                                _reason = 'physical_adjustment_in';
+                              }
                             });
                             Navigator.pop(ctx);
                           },

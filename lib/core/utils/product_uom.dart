@@ -21,3 +21,10 @@ double salesConversionFactor(Map<String, dynamic> product) {
   );
   return factor != null && factor.isFinite && factor > 0 ? factor : 1;
 }
+
+/// Convert stock-unit qty into sellable sales-UOM qty.
+double sellableStockQty(Map<String, dynamic> product, double stockQty) {
+  if (!stockQty.isFinite) return 0;
+  final factor = salesConversionFactor(product);
+  return factor > 0 ? stockQty / factor : stockQty;
+}

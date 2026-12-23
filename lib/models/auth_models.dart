@@ -105,7 +105,7 @@ class CompanyOption {
       logo: (json['logo'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
       businessType: (json['businessType'] ?? '').toString(),
-      posMode: rawMode == 'restaurant' ? 'restaurant' : 'retail',
+      posMode: rawMode == 'restaurant' || rawMode == 'optical' ? rawMode : 'retail',
       isPrimary: json['isPrimary'] == true,
       raw: Map<String, dynamic>.from(json),
     );

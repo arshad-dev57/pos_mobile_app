@@ -524,6 +524,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       await PosDataService.instance.syncAllPending();
       final pending = await PosDataService.instance.getPendingSyncCount();
+      final detail = PosDataService.instance.lastPushDetail.trim();
       if (!mounted) return;
       setState(() {
         _connectionStatus = 'Online';
@@ -531,12 +532,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _lastPush = 'Just now';
         _syncLogs.insert(
           0,
-          'Pushed sales, returns, accounts, shifts and parties (inventory skipped).',
+          pending == 0
+              ? 'Pushed sales, returns, accounts, shifts and parties (inventory skipped).'
+              : 'Push incomplete — $pending still pending${detail.isEmpty ? '' : ': $detail'}',
         );
       });
-      _toast(pending == 0
-          ? 'Pushed to cloud — nothing pending'
-          : 'Pushed to cloud — $pending still pending');
+      _toast(
+        pending == 0
+            ? 'Pushed to cloud — nothing pending'
+            : 'Pushed to cloud — $pending still pending${detail.isEmpty ? '' : ': $detail'}',
+        isError: pending != 0,
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _syncLogs.insert(0, 'Push failed: $err'));
@@ -551,8 +557,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await _confirmCloudSync(
       title: 'Get from Cloud?',
       body:
-          'Download sales, returns, accounts, customers and suppliers.\n\n'
-          'Inventory and categories stay on this device.',
+          'Download sales, returns, accounts, customers, suppliers, categories and products with stock and units.',
       confirmLabel: 'Get',
     );
     if (!confirmed || !mounted) return;
@@ -571,6 +576,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final sales = result['sales'] ?? 0;
       final returns = result['returns'] ?? 0;
       final accounts = result['accounts'] ?? 0;
+      final categories = result['categories'] ?? 0;
+      final products = result['products'] ?? 0;
       final pending = result['pending'];
       setState(() {
         _connectionStatus = offline ? 'Offline' : 'Online';
@@ -579,13 +586,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncLogs.insert(
           0,
           ok
-              ? 'Get complete — $sales sales, $returns returns, $accounts accounts, $customers customers, $suppliers suppliers (inventory unchanged).'
+              ? 'Get complete — $sales sales, $returns returns, $accounts accounts, $customers customers, $suppliers suppliers, $categories categories, $products products.'
               : 'Get issue — ${msg.isNotEmpty ? msg : 'little/no cloud data'}',
         );
       });
       _toast(
         ok
-            ? 'Updated from cloud — $sales sales, $returns returns, $accounts accounts'
+            ? 'Updated from cloud — $products products, $categories categories, $sales sales'
             : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
         isError: !ok,
       );
@@ -1180,7 +1187,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
           subtitle:
-              'Also on Dashboard. Push = sales, returns, accounts, shifts and parties. Get = the same from cloud. Inventory stays local.',
+              'Also on Dashboard. Push = sales, returns, accounts, shifts and parties. Get = the same from cloud, plus categories and products with stock and units.',
           children: [
             Wrap(
               spacing: 10,

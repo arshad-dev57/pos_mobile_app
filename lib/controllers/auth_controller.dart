@@ -127,7 +127,7 @@ class AuthController extends ChangeNotifier {
         user['isLocationAdmin'] == true;
   }
 
-  /// Resolves the active company POS mode (`'retail'` or `'restaurant'`),
+  /// Resolves the active company POS mode (`'retail'`, `'restaurant'`, or `'optical'`),
   /// mirroring `resolvePosMode(user)` in `accounting-desktop/src/main.cjs`.
   String resolvePosMode([Map<String, dynamic>? user]) {
     final u = user ?? _session?.user;
@@ -137,10 +137,24 @@ class AuthController extends ChangeNotifier {
         .toString()
         .toLowerCase()
         .trim();
-    return raw == 'restaurant' ? 'restaurant' : 'retail';
+    if (raw == 'restaurant' || raw == 'optical') return raw;
+    return 'retail';
   }
 
   bool get isRestaurantPos => resolvePosMode() == 'restaurant';
+
+  bool get isOpticalPos => resolvePosMode() == 'optical';
+
+  String get posModeLabel {
+    switch (resolvePosMode()) {
+      case 'optical':
+        return 'Optical';
+      case 'restaurant':
+        return 'Restaurant';
+      default:
+        return 'Retail';
+    }
+  }
 
   bool isKitchenUser([Map<String, dynamic>? user]) {
     final u = user ?? _session?.user;
@@ -464,13 +478,14 @@ class AuthController extends ChangeNotifier {
           ? Map<String, dynamic>.from(user['businessDetails'] as Map)
           : const <String, dynamic>{};
       companies = [
-        CompanyOption(
-          id: fallbackCompanyId,
-          name: (companyMap['name'] ?? user['organizationName'] ?? 'Company')
+        CompanyOption.fromJson({
+          'id': fallbackCompanyId,
+          'name': (companyMap['name'] ?? user['organizationName'] ?? 'Company')
               .toString(),
-          logo: (companyMap['logo'] ?? bizMap['logo'] ?? '').toString(),
-          isPrimary: true,
-        ),
+          'logo': (companyMap['logo'] ?? bizMap['logo'] ?? '').toString(),
+          'posMode': companyMap['posMode'] ?? user['posMode'] ?? 'retail',
+          'isPrimary': true,
+        }),
       ];
       if (erpActiveCompanyId.isEmpty) erpActiveCompanyId = fallbackCompanyId;
     }
@@ -625,10 +640,12 @@ class AuthController extends ChangeNotifier {
       ...boundUser,
       'companyId': companyId,
       'activeCompanyId': companyId,
+      'posMode': company.posMode,
       'company': {
         ...enrichedCompany,
         ...company.toJson(),
         'id': companyId,
+        'posMode': company.posMode,
       },
     };
 
@@ -1002,17 +1019,6 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    final token = (_session?.accessToken ?? '').trim();
-    if (token.isNotEmpty) {
-      try {
-        await PosDataService.instance
-            .pushAllPendingLocalData(tokenOverride: token)
-            .timeout(const Duration(seconds: 20));
-      } catch (err) {
-        debugPrint('[auth] pre-logout push failed/timed out: $err');
-      }
-    }
-
     await _authStore.clearSession();
     _pendingLogin = null;
     _session = null;
