@@ -13,6 +13,7 @@ import 'package:bisonstechs_pos_mobile/services/mj_menu_seed.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/receipt_service.dart';
+import 'package:bisonstechs_pos_mobile/services/sale_print_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/barcode_scanner_page.dart';
 import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
@@ -1294,10 +1295,39 @@ class _SellScreenState extends State<SellScreen>
             await Future<void>.delayed(const Duration(milliseconds: 350));
             if (!ctx.mounted) return;
             try {
-              await ReceiptService.instance.printThermalReceipt(
-                sale: sale,
-                template: template,
-              );
+              final mode = await SalePrintService.instance.salePrintMode();
+              if (mode == 'report') {
+                await SalePrintService.instance.printA4Reports([
+                  {
+                    'invoiceNumber': sale.invoiceNumber,
+                    'customerName': sale.customerName,
+                    'cashierName': sale.cashierName,
+                    'paymentMethod': sale.paymentMethod,
+                    'createdAt': sale.createdAt.toIso8601String(),
+                    'subtotal': sale.subtotal,
+                    'discount': sale.discount,
+                    'tax': sale.tax,
+                    'total': sale.total,
+                    'amountPaid': sale.amountPaid,
+                    'change': sale.change,
+                    'items': [
+                      for (final item in sale.items)
+                        {
+                          'productName': item.name,
+                          'sku': item.sku,
+                          'quantity': item.qty,
+                          'unitPrice': item.unitPrice,
+                          'lineTotal': item.total,
+                        }
+                    ],
+                  }
+                ]);
+              } else {
+                await ReceiptService.instance.printThermalReceipt(
+                  sale: sale,
+                  template: template,
+                );
+              }
             } catch (err) {
               debugPrint('[Receipt] auto-print failed: $err');
             }
@@ -1339,11 +1369,43 @@ class _SellScreenState extends State<SellScreen>
                           ),
                         ),
                         TextButton.icon(
-                          onPressed: () => ReceiptService.instance
-                              .printThermalReceipt(
+                          onPressed: () async {
+                            final mode =
+                                await SalePrintService.instance.salePrintMode();
+                            if (mode == 'report') {
+                              await SalePrintService.instance.printA4Reports([
+                                {
+                                  'invoiceNumber': sale.invoiceNumber,
+                                  'customerName': sale.customerName,
+                                  'cashierName': sale.cashierName,
+                                  'paymentMethod': sale.paymentMethod,
+                                  'createdAt':
+                                      sale.createdAt.toIso8601String(),
+                                  'subtotal': sale.subtotal,
+                                  'discount': sale.discount,
+                                  'tax': sale.tax,
+                                  'total': sale.total,
+                                  'amountPaid': sale.amountPaid,
+                                  'change': sale.change,
+                                  'items': [
+                                    for (final item in sale.items)
+                                      {
+                                        'productName': item.name,
+                                        'sku': item.sku,
+                                        'quantity': item.qty,
+                                        'unitPrice': item.unitPrice,
+                                        'lineTotal': item.total,
+                                      }
+                                  ],
+                                }
+                              ]);
+                            } else {
+                              await ReceiptService.instance.printThermalReceipt(
                                 sale: sale,
                                 template: template,
-                              ),
+                              );
+                            }
+                          },
                           icon: const Icon(Icons.print_rounded, size: 18),
                           label: const Text('Print'),
                         ),

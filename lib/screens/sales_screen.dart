@@ -5,6 +5,9 @@ import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:bisonstechs_pos_mobile/services/sale_print_service.dart';
+import 'package:bisonstechs_pos_mobile/services/whatsapp_share_service.dart';
+import 'package:bisonstechs_pos_mobile/widgets/whatsapp_share_sheet.dart';
 
 class SalesColors {
   static const brand = Color(0xFF111111);
@@ -239,12 +242,19 @@ class _SalesScreenState extends State<SalesScreen> {
   List<_SaleRow> _allSales = const [];
   /// Selected sale ids (header checkbox = select all visible invoices).
   final Set<String> _selectedIds = {};
+  bool _whatsAppOn = false;
 
   @override
   void initState() {
     super.initState();
     // Local register only — cloud sales come via Dashboard → Get from Cloud.
     _loadSales();
+    _loadWhatsAppFlag();
+  }
+
+  Future<void> _loadWhatsAppFlag() async {
+    final on = await WhatsAppShareService.instance.isEnabled();
+    if (mounted) setState(() => _whatsAppOn = on);
   }
 
   @override
@@ -268,9 +278,44 @@ class _SalesScreenState extends State<SalesScreen> {
       // Local SQLite / queue only — no listSales API on this page.
       final rows = await PosDataService.instance.loadSales(syncRemote: false);
       await _applyRows(rows);
+      await _loadWhatsAppFlag();
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  List<_SaleRow> get _selectedSales =>
+      _allSales.where((s) => _selectedIds.contains(s.id)).toList();
+
+  Future<void> _printSelected() async {
+    final rows = _selectedSales;
+    if (rows.isEmpty) {
+      _toast('Select sales first');
+      return;
+    }
+    await SalePrintService.instance.printSales(rows.map((s) => s.raw).toList());
+  }
+
+  Future<void> _whatsAppSelected({_SaleRow? single}) async {
+    final rows = single != null ? [single] : _selectedSales;
+    if (rows.isEmpty) {
+      _toast('Select sales first');
+      return;
+    }
+    final maps = rows.map((s) => s.raw).toList();
+    final phone = (rows.first.raw['customerPhone'] ??
+            (rows.first.raw['customer'] is Map
+                ? (rows.first.raw['customer'] as Map)['phone']
+                : '') ??
+            '')
+        .toString();
+    await showWhatsAppShareSheet(
+      context: context,
+      title: rows.length == 1 ? 'Send sale on WhatsApp' : 'Send sales on WhatsApp',
+      phone: phone,
+      message: WhatsAppShareService.instance.saleMessage(maps),
+      note: 'WhatsApp chat will open with the selected sale details.',
+    );
   }
 
   List<_SaleRow> get _filtered {
@@ -382,28 +427,45 @@ class _SalesScreenState extends State<SalesScreen> {
       padding: EdgeInsets.all(_wide ? 20 : 14),
       children: [
         // Header
-        Row(
+        const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Sales register',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: SalesColors.ink,
-                    ),
-                  ),
-                  SizedBox(height: 2),
-                  Text(
-                    'Local invoices — use Dashboard Get from Cloud for remote sales',
-                    style: TextStyle(fontSize: 12.5, color: SalesColors.muted),
-                  ),
-                ],
+            Text(
+              'Sales register',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: SalesColors.ink,
               ),
             ),
+            SizedBox(height: 2),
+            Text(
+              'Local invoices — use Dashboard Get from Cloud for remote sales',
+              style: TextStyle(fontSize: 12.5, color: SalesColors.muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('sales-print'),
+              onPressed: _printSelected,
+              icon: const Icon(Icons.print_rounded, size: 17),
+              label: const Text('Print'),
+            ),
+            if (_whatsAppOn)
+              FilledButton.icon(
+                key: const Key('sales-whatsapp'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF128C7E),
+                ),
+                onPressed: () => _whatsAppSelected(),
+                icon: const Icon(Icons.chat_rounded, size: 17),
+                label: const Text('WhatsApp'),
+              ),
             OutlinedButton.icon(
               onPressed: _loading ? null : _loadSales,
               icon: _loading
@@ -552,6 +614,12 @@ class _SalesScreenState extends State<SalesScreen> {
                         }
                       },
                     ),
+                  ),
+                  FilterChip(
+                    label: Text('Select all (${_selectedIds.length})'),
+                    selected: visible.isNotEmpty &&
+                        visible.every((s) => _selectedIds.contains(s.id)),
+                    onSelected: (v) => _toggleSelectAllVisible(visible, v),
                   ),
                 ],
               ),
@@ -953,6 +1021,10 @@ class _SalesScreenState extends State<SalesScreen> {
           children: [
             Row(
               children: [
+                Checkbox(
+                  value: _selectedIds.contains(s.id),
+                  onChanged: (v) => _toggleSaleSelected(s.id, v),
+                ),
                 Expanded(
                   child: Text(
                     s.invoiceNumber,
@@ -1147,6 +1219,31 @@ class _SalesScreenState extends State<SalesScreen> {
                     ),
                   ),
               const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => SalePrintService.instance.printSale(s.raw),
+                      icon: const Icon(Icons.print_rounded, size: 17),
+                      label: const Text('Print'),
+                    ),
+                  ),
+                  if (_whatsAppOn) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF128C7E),
+                        ),
+                        onPressed: () => _whatsAppSelected(single: s),
+                        icon: const Icon(Icons.chat_rounded, size: 17),
+                        label: const Text('WhatsApp'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(

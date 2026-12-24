@@ -695,6 +695,11 @@ class MasterSqliteDb {
       map['subCategoryId'] = colSub;
     }
 
+    final hasSelling = map['sellingPrice'] != null || map['price'] != null;
+    if (!hasSelling && row['selling_price'] != null) {
+      map['sellingPrice'] = row['selling_price'];
+    }
+
     // Column `stock_quantity` is the POS source of truth (sales adjust it).
     // Do NOT prefer stale companyStock in raw_json over the column — that made
     // inventory look higher again after every login/decode.

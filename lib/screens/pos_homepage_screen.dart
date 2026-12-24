@@ -9,6 +9,7 @@ import 'package:bisonstechs_pos_mobile/screens/categories_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/deals_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/price_list_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/products_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/reports_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/returns_screen.dart';
@@ -71,6 +72,7 @@ const _navItems = [
   NavItem(Icons.settings_rounded, 'Settings'),
   NavItem(Icons.restaurant_rounded, 'Restaurant'),
   NavItem(Icons.local_offer_rounded, 'Deals'),
+  NavItem(Icons.sell_rounded, 'Prices'),
 ];
 
 class Txn {
@@ -287,6 +289,7 @@ class _PosHomePageState extends State<PosHomePage> {
                       11 => const ReportsScreen(embedded: true),
                       14 => const SettingsScreen(embedded: true),
                       16 => const DealsScreen(embedded: true),
+                      17 => const PriceListScreen(embedded: true),
                       _ => _ComingSoon(item: _navItems[_index]),
                     },
                   ),

@@ -70,6 +70,8 @@ class AppTranslations {
     'New Sale': 'نئی فروخت',
     'New Order': 'نیا آرڈر',
     'Sales': 'سیلز',
+    'Prices': 'قیمتیں',
+    'Price list': 'قیمت کی فہرست',
     'Returns': 'واپسی',
     'Held': 'ہولڈ',
     'Customers': 'گاہک',

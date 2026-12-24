@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/services/mj_menu_seed.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
+import 'package:bisonstechs_pos_mobile/services/sale_print_service.dart';
+import 'package:bisonstechs_pos_mobile/services/whatsapp_share_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
@@ -50,10 +52,22 @@ const _sections = [
     Icons.tag_rounded,
   ),
   _SettingsSectionMeta(
+    'reports',
+    'Reports',
+    'Sales invoice · 4 formats',
+    Icons.picture_as_pdf_rounded,
+  ),
+  _SettingsSectionMeta(
     'sync',
     'Cloud sync',
     'Push / Get · Wipe sales',
     Icons.cloud_sync_rounded,
+  ),
+  _SettingsSectionMeta(
+    'whatsapp',
+    'WhatsApp',
+    'Price list · Sales share',
+    Icons.chat_rounded,
   ),
   _SettingsSectionMeta(
     'backup',
@@ -78,6 +92,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Printing & slips
   /// After checkout: `receipt` opens full bill, `token` prints queue slip.
   String _postSalePrintFlow = 'receipt';
+  String _salePrintMode = 'receipt';
+  String _salesLayout = 'sales_tax';
+  bool _enableWhatsApp = false;
 
   // Token flow
   bool _tokenPrintCustomer = true;
@@ -124,6 +141,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _connectionStatus = online ? 'Online' : 'Offline';
       _pendingSync = pending;
       _postSalePrintFlow = printFlow;
+      _salePrintMode = pos['salePrintMode'] == 'report' ? 'report' : 'receipt';
+      final rawLayout = (pos['salesPrintLayout'] ?? 'sales_tax').toString();
+      _salesLayout = SalePrintService.layouts.any((l) => l.$1 == rawLayout)
+          ? rawLayout
+          : 'sales_tax';
+      _enableWhatsApp = pos['enableWhatsApp'] == true;
 
       if (receipt != null) {
         if (receipt['footerText'] != null) {
@@ -214,6 +237,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _tokenShowCashier = tokenCfg['showCashier'] == true;
       }
     });
+  }
+
+  Future<void> _saveSalePrintMode(String mode) async {
+    final next = mode == 'report' ? 'report' : 'receipt';
+    setState(() => _salePrintMode = next);
+    await PosDataService.instance.savePosSettings({'salePrintMode': next});
+    _toast(next == 'report'
+        ? 'Sales will print as A4 report'
+        : 'Sales will print as receipt');
+  }
+
+  Future<void> _saveSalesLayout(String layout) async {
+    setState(() => _salesLayout = layout);
+    await PosDataService.instance.savePosSettings({'salesPrintLayout': layout});
+    _toast('Report format saved');
+  }
+
+  Future<void> _saveWhatsApp(bool enabled) async {
+    setState(() => _enableWhatsApp = enabled);
+    await WhatsAppShareService.instance.setEnabled(enabled);
+    _toast(enabled ? 'WhatsApp ON' : 'WhatsApp OFF');
   }
 
   Future<void> _savePostSalePrintFlow(String flow) async {
@@ -926,7 +970,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return switch (_section) {
       'printing' => _printingSection(),
       'numbers' => _numbersSection(),
+      'reports' => _reportsSection(),
       'sync' => _syncSection(),
+      'whatsapp' => _whatsappSection(),
       'backup' => _backupSection(),
       _ => _printingSection(),
     };
@@ -974,6 +1020,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
         ),
+        _settingsCard(
+          title: 'Sale print type',
+          tag: 'This device',
+          tagColor: SetColors.blue,
+          tagBg: SetColors.blueBg,
+          badgeText: _salePrintMode == 'report' ? 'A4 REPORT' : 'RECEIPT',
+          badgeOn: true,
+          subtitle: 'Receipt = thermal bill. Report = A4 invoice from Settings → Reports.',
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: _flowChoiceChip(
+                    key: const Key('sale-print-receipt'),
+                    label: 'Receipt',
+                    selected: _salePrintMode != 'report',
+                    onTap: () => _saveSalePrintMode('receipt'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _flowChoiceChip(
+                    key: const Key('sale-print-report'),
+                    label: 'Report',
+                    selected: _salePrintMode == 'report',
+                    onTap: () => _saveSalePrintMode('report'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
         if (tokenFlow)
           _settingsCard(
             title: 'Token number',
@@ -1015,11 +1093,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _flowChoiceChip({
+    Key? key,
     required String label,
     required bool selected,
     required VoidCallback onTap,
   }) {
     return Material(
+      key: key,
       color: selected ? SetColors.brand : SetColors.pillBg,
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
@@ -1044,6 +1124,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _reportsSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHead(
+          'Reports',
+          'Choose the A4 sales invoice format used when print type is Report.',
+        ),
+        _settingsCard(
+          title: 'Sales report format',
+          tag: 'This device',
+          tagColor: SetColors.blue,
+          tagBg: SetColors.blueBg,
+          subtitle: 'Same 4 formats as desktop POS.',
+          children: [
+            for (final layout in SalePrintService.layouts)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: InkWell(
+                  onTap: () => _saveSalesLayout(layout.$1),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: _salesLayout == layout.$1
+                          ? SetColors.brand.withValues(alpha: 0.08)
+                          : SetColors.pillBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: _salesLayout == layout.$1
+                            ? SetColors.brand
+                            : SetColors.line,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(layout.$2,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 2),
+                        Text(layout.$3,
+                            style: const TextStyle(
+                                fontSize: 12, color: SetColors.muted)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            _btn('Preview sample', SetColors.teal, () async {
+              await SalePrintService.instance.printA4Reports([
+                {
+                  'invoiceNumber': 'INV-PREVIEW',
+                  'customerName': 'Walk-in Customer',
+                  'cashierName': 'Cashier',
+                  'paymentMethod': 'Cash',
+                  'createdAt': DateTime.now().toIso8601String(),
+                  'subtotal': 1000,
+                  'total': 1000,
+                  'items': [
+                    {
+                      'productName': 'Sample item',
+                      'sku': 'SKU-1',
+                      'quantity': 1,
+                      'unitPrice': 1000,
+                      'lineTotal': 1000,
+                    }
+                  ],
+                }
+              ]);
+            }),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _whatsappSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHead(
+          'WhatsApp',
+          'When enabled, Price list and Sales can send directly on WhatsApp.',
+        ),
+        _settingsCard(
+          title: 'WhatsApp sharing',
+          tag: 'This device',
+          tagColor: SetColors.green,
+          tagBg: SetColors.greenBg,
+          badgeText: _enableWhatsApp ? 'ON' : 'OFF',
+          badgeOn: _enableWhatsApp,
+          subtitle: 'Price list · Sales share',
+          children: [
+            SwitchListTile(
+              key: const Key('settings-enable-whatsapp'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Enable WhatsApp',
+                  style: TextStyle(fontWeight: FontWeight.w700)),
+              value: _enableWhatsApp,
+              onChanged: _saveWhatsApp,
+            ),
+          ],
+        ),
+      ],
     );
   }
 

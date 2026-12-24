@@ -34,6 +34,7 @@ class PosPagePermissions {
   static const settings = 'pos-settings';
   static const restaurant = 'pos-restaurant';
   static const deals = 'pos-deals';
+  static const priceList = 'pos-price-list';
 
   /// All allottable POS pages (order used in Add User UI).
   static const catalog = <PosPagePerm>[
@@ -132,6 +133,12 @@ class PosPagePermissions {
       navIndex: 16,
       cashierDefault: true,
     ),
+    PosPagePerm(
+      page: priceList,
+      label: 'Prices',
+      navIndex: 17,
+      cashierDefault: true,
+    ),
   ];
 
   static PosPagePerm? byNavIndex(int index) {
@@ -185,6 +192,10 @@ class PosPagePermissions {
         out.add(sell);
         out.add(sales);
         out.add(dashboard);
+        out.add(priceList);
+      }
+      if (page == sales) {
+        out.add(priceList);
       }
       if (page == 'pos-management') {
         out.add(admin);

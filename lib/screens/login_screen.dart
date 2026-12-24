@@ -297,6 +297,7 @@ class _SignInPageState extends State<SignInPage> {
 
                   _label(context.t('Email*'), labelSize),
                   TextField(
+                    key: const Key('signin-email'),
                     controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next,
@@ -314,6 +315,7 @@ class _SignInPageState extends State<SignInPage> {
 
                   _label(context.t('Password*'), labelSize),
                   TextField(
+                    key: const Key('signin-password'),
                     controller: _passCtrl,
                     obscureText: _obscure,
                     textInputAction: TextInputAction.done,
@@ -433,6 +435,7 @@ class _SignInPageState extends State<SignInPage> {
                             width: double.infinity,
                             height: buttonHeight,
                             child: ElevatedButton(
+                              key: const Key('signin-submit'),
                               onPressed: loading ? null : _handleSignIn,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: primary,
