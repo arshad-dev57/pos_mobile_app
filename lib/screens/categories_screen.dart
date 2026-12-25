@@ -60,7 +60,8 @@ final _categories = <PosCategoryNode>[];
 
 class CategoriesScreen extends StatefulWidget {
   final bool embedded;
-  const CategoriesScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const CategoriesScreen({super.key, this.embedded = true, this.onBack});
 
   @override
   State<CategoriesScreen> createState() => _CategoriesScreenState();
@@ -69,8 +70,11 @@ class CategoriesScreen extends StatefulWidget {
 class _CategoriesScreenState extends State<CategoriesScreen> {
   final _searchCtrl = TextEditingController();
   String _tab = 'cats'; // cats | subs
+  bool _searching = false;
 
-  bool get _wide => MediaQuery.sizeOf(context).width >= 800;
+  static const _ink = Color(0xff393c50),
+      _hint = Color(0xff797f95),
+      _blue = Color(0xff146bb5);
 
   @override
   void initState() {
@@ -83,8 +87,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     if (!mounted || rows.isEmpty) return;
 
     // Build tree whether rows are nested (API tree) or flat (SQLite with parentId)
-    final hasNested =
-        rows.any((c) => c['subCategories'] is List || c['children'] is List);
+    final hasNested = rows.any(
+      (c) => c['subCategories'] is List || c['children'] is List,
+    );
     final nodes = <PosCategoryNode>[];
 
     if (hasNested) {
@@ -99,16 +104,18 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
             imageUrl: (c['image'] ?? c['imageUrl'] ?? '').toString(),
             subCategories: subs is List
                 ? subs
-                    .whereType<Map>()
-                    .map((s) => PosSubCategory(
+                      .whereType<Map>()
+                      .map(
+                        (s) => PosSubCategory(
                           id: (s['id'] ?? s['_id'] ?? '').toString(),
                           name: (s['name'] ?? '').toString(),
                           code: (s['code'] ?? '').toString(),
                           description: (s['description'] ?? '').toString(),
-                          imageUrl:
-                              (s['image'] ?? s['imageUrl'] ?? '').toString(),
-                        ))
-                    .toList()
+                          imageUrl: (s['image'] ?? s['imageUrl'] ?? '')
+                              .toString(),
+                        ),
+                      )
+                      .toList()
                 : [],
           ),
         );
@@ -176,130 +183,198 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final body = _wide ? _tabletBody() : _mobileBody();
-    if (widget.embedded) {
-      return ColoredBox(color: CatColors.bg, child: body);
+  int get _subCount {
+    var n = 0;
+    for (final c in _categories) {
+      n += c.subCategories.length;
     }
-    return Scaffold(
-      backgroundColor: CatColors.bg,
-      appBar: AppBar(
-        backgroundColor: CatColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('Categories'),
-      ),
-      body: body,
-    );
+    return n;
   }
-  Widget _tabletBody() {
-    return Column(
-      children: [
-        _toolbar(),
-        Expanded(child: _list()),
-      ],
-    );
-  }
-  Widget _mobileBody() {
-    return Column(
-      children: [
-        _toolbar(),
-        Expanded(child: _list()),
-      ],
-    );
-  }
-  Widget _toolbar() {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+
+  Widget _panel(Widget child) => Card(
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+
+  Future<void> _chooseView() async {
+    FocusScope.of(context).unfocus();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const Expanded(
-                child: Text(
-                  'Categories',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: CatColors.ink,
-                  ),
+              const Text(
+                'View',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _ink,
                 ),
               ),
-              SizedBox(
-                height: 38,
-                child: ElevatedButton.icon(
-                  onPressed: () => _openCategoryForm(_tab, null),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: Text(
-                    _tab == 'cats' ? 'Add Category' : 'Add Subcategory',
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: CatColors.brand,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    textStyle: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                    ),
-                    shape: const StadiumBorder(),
-                  ),
+              const SizedBox(height: 8),
+              ListTile(
+                selected: _tab == 'cats',
+                selectedColor: _blue,
+                leading: Icon(
+                  _tab == 'cats'
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
                 ),
+                title: const Text('Categories'),
+                trailing: Text('${_categories.length}'),
+                onTap: () => Navigator.pop(ctx, 'cats'),
+              ),
+              ListTile(
+                selected: _tab == 'subs',
+                selectedColor: _blue,
+                leading: Icon(
+                  _tab == 'subs'
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                ),
+                title: const Text('Subcategories'),
+                trailing: Text('$_subCount'),
+                onTap: () => Navigator.pop(ctx, 'subs'),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: CatColors.pillBg,
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Row(
-              children: [
-                Expanded(child: _tabBtn('Categories', 'cats')),
-                Expanded(child: _tabBtn('Subcategories', 'subs')),
-              ],
-            ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null || choice == _tab) return;
+    setState(() => _tab = choice);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget total(String label, int value) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
+        Text(
+          '$value',
+          style: const TextStyle(
+            color: _ink,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
           ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _searchCtrl,
-            decoration: _fieldDeco(
-              hint: _tab == 'cats'
-                  ? 'Search category name, code, description...'
-                  : 'Search subcategory name, code, parent...',
-              icon: Icons.search_rounded,
-            ),
-            onChanged: (_) => setState(() {}),
+        ),
+      ],
+    );
+    return Scaffold(
+      backgroundColor: const Color(0xffe5f3ff),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        titleSpacing: 0,
+        centerTitle: false,
+        leading: BackButton(onPressed: widget.onBack),
+        title: _searching
+            ? TextField(
+                controller: _searchCtrl,
+                onChanged: (_) => setState(() {}),
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: _tab == 'cats'
+                      ? 'Name, code or description'
+                      : 'Name, code or parent',
+                  hintStyle: const TextStyle(fontSize: 14),
+                  border: InputBorder.none,
+                ),
+              )
+            : const Text(
+                'Categories',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+        actions: [
+          IconButton(
+            tooltip: _searching ? 'Close search' : 'Search',
+            icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
+            onPressed: () {
+              if (_searching) {
+                _searchCtrl.clear();
+              }
+              setState(() => _searching = !_searching);
+            },
           ),
         ],
       ),
-    );
-  }
-
-  Widget _tabBtn(String label, String value) {
-    final active = _tab == value;
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: () => setState(() => _tab = value),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        decoration: BoxDecoration(
-          color: active ? CatColors.brand : Colors.transparent,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            color: active ? Colors.white : CatColors.muted,
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : FloatingActionButton.extended(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xffed1539),
+              onPressed: () => _openCategoryForm(_tab, null),
+              icon: const Icon(Icons.add),
+              label: Text(
+                _tab == 'cats' ? 'Add Category' : 'Add Subcategory',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
           ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 12, 9, 10),
+              child: _panel(
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 7,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      total('Total Categories', _categories.length),
+                      total('Subcategories', _subCount),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          backgroundColor: const Color(0xffedf6ff),
+                          foregroundColor: _blue,
+                          minimumSize: const Size(0, 32),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: _chooseView,
+                        icon: const Icon(Icons.tune, size: 16),
+                        label: Text(
+                          _tab == 'cats' ? 'Categories' : 'Subcategories',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Expanded(child: _list()),
+          ],
         ),
       ),
     );
@@ -313,11 +388,16 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         return '${c.name} ${c.code} ${c.description}'.toLowerCase().contains(q);
       }).toList();
       if (rows.isEmpty) return _empty();
-      return ListView.separated(
-        padding: const EdgeInsets.all(14),
-        itemCount: rows.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (_, i) => _categoryTile(rows[i]),
+      return RefreshIndicator(
+        onRefresh: _loadCategories,
+        child: ListView.separated(
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
+          itemCount: rows.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 11),
+          itemBuilder: (_, i) => _categoryTile(rows[i]),
+        ),
       );
     }
 
@@ -333,11 +413,16 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
       }
     }
     if (rows.isEmpty) return _empty();
-    return ListView.separated(
-      padding: const EdgeInsets.all(14),
-      itemCount: rows.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (_, i) => _subcategoryTile(rows[i].$1, rows[i].$2),
+    return RefreshIndicator(
+      onRefresh: _loadCategories,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
+        itemCount: rows.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 11),
+        itemBuilder: (_, i) => _subcategoryTile(rows[i].$1, rows[i].$2),
+      ),
     );
   }
 
@@ -363,245 +448,222 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   }
 
   Widget _categoryTile(PosCategoryNode c) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () => setState(() => _tab = 'subs'),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: CatColors.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: CatColors.line),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _categoryThumb(c.name, c.imageUrl),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
+    const detail = TextStyle(fontSize: 12, color: _hint);
+    return _panel(
+      InkWell(
+        onTap: () => setState(() => _tab = 'subs'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(11, 10, 0, 0),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 11),
+                child: Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: 44,
+                      child: _categoryThumb(c.imageUrl),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            c.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${c.subCategories.length} subcategories',
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (c.code.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.sizeOf(context).width * .27,
+                        ),
                         child: Text(
-                          c.name,
+                          c.code,
+                          style: detail,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: CatColors.ink,
-                          ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      _countBadge('${c.subCategories.length} subcategories'),
-                    ],
-                  ),
-                  if (c.code.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      c.code,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: CatColors.muted,
-                      ),
-                    ),
                   ],
-                  if (c.description.isNotEmpty) ...[
-                    const SizedBox(height: 5),
-                    Text(
-                      c.description,
-                      maxLines: 2,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      c.description.isEmpty
+                          ? 'Tap to view subcategories'
+                          : c.description,
+                      style: detail,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: CatColors.muted,
-                      ),
                     ),
-                  ],
+                  ),
+                  IconButton(
+                    tooltip: 'Edit Category',
+                    icon: const Icon(
+                      Icons.edit_outlined,
+                      size: 20,
+                      color: _hint,
+                    ),
+                    onPressed: () => _openCategoryForm('cats', c),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete Category',
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 21,
+                      color: _hint,
+                    ),
+                    onPressed: () => _deleteCategory(c),
+                  ),
                 ],
               ),
-            ),
-            const SizedBox(width: 8),
-            Row(
-              children: [
-                _iconBtn(
-                  Icons.edit_outlined,
-                  () => _openCategoryForm('cats', c),
-                  CatColors.ink,
-                ),
-                _iconBtn(
-                  Icons.delete_outline_rounded,
-                  () => _deleteCategory(c),
-                  CatColors.red,
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _subcategoryTile(PosCategoryNode parent, PosSubCategory s) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () => _openCategoryForm('subs', s, parent: parent),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: CatColors.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: CatColors.line),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _categoryThumb(s.name, s.imageUrl),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          s.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: CatColors.ink,
+    const detail = TextStyle(fontSize: 12, color: _hint);
+    return _panel(
+      InkWell(
+        onTap: () => _openCategoryForm('subs', s, parent: parent),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(11, 10, 0, 0),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 11),
+                child: Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: 44,
+                      child: _categoryThumb(s.imageUrl),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Row(
-                    children: [
-                      if (s.code.isNotEmpty)
-                        Text(
-                          s.code,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: CatColors.muted,
+                          const SizedBox(height: 3),
+                          Text(
+                            parent.name,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
-                        ),
-                      if (s.code.isNotEmpty)
-                        const Text(
-                          ' · ',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: CatColors.muted,
-                          ),
-                        ),
-                      Text(
-                        'Parent: ${parent.name}',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: CatColors.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (s.description.isNotEmpty) ...[
-                    const SizedBox(height: 5),
-                    Text(
-                      s.description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: CatColors.muted,
+                        ],
                       ),
                     ),
+                    if (s.code.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.sizeOf(context).width * .27,
+                        ),
+                        child: Text(
+                          s.code,
+                          style: detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                   ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.description.isEmpty
+                          ? 'Parent: ${parent.name}'
+                          : s.description,
+                      style: detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Edit Subcategory',
+                    icon: const Icon(
+                      Icons.edit_outlined,
+                      size: 20,
+                      color: _hint,
+                    ),
+                    onPressed: () =>
+                        _openCategoryForm('subs', s, parent: parent),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete Subcategory',
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 21,
+                      color: _hint,
+                    ),
+                    onPressed: () => _deleteSubcategory(parent, s),
+                  ),
                 ],
               ),
-            ),
-            const SizedBox(width: 8),
-            Row(
-              children: [
-                _iconBtn(
-                  Icons.edit_outlined,
-                  () => _openCategoryForm('subs', s, parent: parent),
-                  CatColors.ink,
-                ),
-                _iconBtn(
-                  Icons.delete_outline_rounded,
-                  () => _deleteSubcategory(parent, s),
-                  CatColors.red,
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _categoryThumb(String name, String url) {
+  Widget _categoryThumb(String url) {
     if (url.isNotEmpty) {
-      return SizedBox(
-        width: 46,
-        height: 46,
-        child: PosImageView(
-          source: url,
-          borderRadius: BorderRadius.circular(10),
-          fallback: _folderThumb(name),
-        ),
+      return PosImageView(
+        source: url,
+        borderRadius: BorderRadius.circular(8),
+        fallback: _folderThumb(),
       );
     }
-    return _folderThumb(name);
+    return _folderThumb();
   }
 
-  Widget _folderThumb(String name) {
-    final idx = name.isEmpty ? 0 : name.codeUnitAt(0) % CatColors.pastelPalette.length;
-    return Container(
-      width: 44,
-      height: 44,
-      alignment: Alignment.center,
+  Widget _folderThumb() {
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: CatColors.pastelPalette[idx],
-        shape: BoxShape.circle,
+        color: const Color(0xffedf6ff),
+        borderRadius: BorderRadius.circular(8),
       ),
-      child: const Icon(Icons.folder_outlined, color: CatColors.ink, size: 22),
-    );
-  }
-
-  Widget _countBadge(String text) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: CatColors.pillBg,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
-          color: CatColors.ink,
-        ),
-      ),
-    );
-  }
-
-  Widget _iconBtn(IconData icon, VoidCallback onTap, Color color) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        width: 34,
-        height: 34,
-        child: Icon(icon, size: 18, color: color),
-      ),
+      child: const Icon(Icons.folder_outlined, color: _blue, size: 21),
     );
   }
 
@@ -646,22 +708,65 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                         width: 40,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: CatColors.line,
+                          color: const Color(0xffdce6f2),
                           borderRadius: BorderRadius.circular(4),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    Text(
-                      kind == 'cats'
-                          ? (isEdit ? 'Edit Category' : 'Add Category')
-                          : (isEdit ? 'Edit Subcategory' : 'Add Subcategory'),
-                      style: const TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
                     const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: const Color(0xffedf6ff),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xffdce6f2)),
+                          ),
+                          child: const Icon(
+                            Icons.category_outlined,
+                            size: 19,
+                            color: Color(0xff146bb5),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                kind == 'cats'
+                                    ? (isEdit
+                                          ? 'Edit Category'
+                                          : 'Add Category')
+                                    : (isEdit
+                                          ? 'Edit Subcategory'
+                                          : 'Add Subcategory'),
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xff393c50),
+                                ),
+                              ),
+                              Text(
+                                kind == 'cats'
+                                    ? 'Organize items under a category'
+                                    : 'Group items under a parent category',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: Color(0xff797f95),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Divider(height: 1, color: Color(0xffdce6f2)),
+                    ),
                     _field('Name *', nameCtrl),
                     _field('Code', codeCtrl),
                     if (kind == 'subs') ...[
@@ -701,9 +806,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: CatColors.bg,
+                        color: const Color(0xfff7faff),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: CatColors.line),
+                        border: Border.all(color: const Color(0xffdce6f2)),
                       ),
                       child: Row(
                         children: [
@@ -713,7 +818,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                             child: PosImageView(
                               source: imageCtrl.text.trim(),
                               borderRadius: BorderRadius.circular(10),
-                              fallback: _folderThumb(nameCtrl.text.trim()),
+                              fallback: _folderThumb(),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -726,10 +831,11 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                   onPressed: () async {
                                     final path =
                                         await PosImageHelper.pickImageWithSheet(
-                                      ctx,
-                                      hasExisting:
-                                          imageCtrl.text.trim().isNotEmpty,
-                                    );
+                                          ctx,
+                                          hasExisting: imageCtrl.text
+                                              .trim()
+                                              .isNotEmpty,
+                                        );
                                     if (path != null) {
                                       setSheet(() => imageCtrl.text = path);
                                     }
@@ -743,6 +849,16 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                         ? 'Camera / Gallery'
                                         : 'Change Photo',
                                   ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xff146bb5),
+                                    backgroundColor: Colors.white,
+                                    side: const BorderSide(
+                                      color: Color(0xffdce6f2),
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
                                 ),
                                 if (imageCtrl.text.trim().isNotEmpty)
                                   TextButton(
@@ -750,7 +866,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                                         setSheet(() => imageCtrl.text = ''),
                                     child: const Text(
                                       'Remove',
-                                      style: TextStyle(color: CatColors.red),
+                                      style: TextStyle(
+                                        color: Color(0xffed1539),
+                                      ),
                                     ),
                                   ),
                               ],
@@ -761,12 +879,29 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                     ),
                     const SizedBox(height: 12),
                     if (error != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        error!,
-                        style: const TextStyle(
-                          color: CatColors.red,
-                          fontSize: 12.5,
+                      const SizedBox(height: 6),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xffffebee),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(
+                              0xffed1539,
+                            ).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Text(
+                          error!,
+                          style: const TextStyle(
+                            color: Color(0xffed1539),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -777,12 +912,17 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                           child: OutlinedButton(
                             onPressed: () => Navigator.pop(ctx),
                             style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xff393c50),
                               minimumSize: const Size.fromHeight(48),
+                              side: const BorderSide(color: Color(0xffdce6f2)),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
                             ),
-                            child: const Text('Cancel'),
+                            child: const Text(
+                              'Cancel',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -875,8 +1015,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                               );
                             },
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: CatColors.brand,
+                              backgroundColor: const Color(0xff146bb5),
                               foregroundColor: Colors.white,
+                              elevation: 0,
                               minimumSize: const Size.fromHeight(48),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
@@ -987,48 +1128,25 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
       ),
     );
   }
+
   InputDecoration _boxDeco() {
     return InputDecoration(
       filled: true,
-      fillColor: CatColors.bg,
+      fillColor: const Color(0xfff7faff),
       isDense: true,
+      hintStyle: const TextStyle(color: Color(0xff797f95), fontSize: 13.5),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CatColors.line),
+        borderSide: const BorderSide(color: Color(0xffdce6f2)),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CatColors.line),
+        borderSide: const BorderSide(color: Color(0xffdce6f2)),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CatColors.brand),
-      ),
-    );
-  }
-
-  InputDecoration _fieldDeco({required String hint, IconData? icon}) {
-    return InputDecoration(
-      hintText: hint,
-      hintStyle: const TextStyle(fontSize: 13, color: CatColors.muted),
-      prefixIcon: icon == null
-          ? null
-          : Icon(icon, size: 20, color: CatColors.muted),
-      filled: true,
-      fillColor: CatColors.bg,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CatColors.line),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CatColors.line),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CatColors.brand),
+        borderSide: const BorderSide(color: Color(0xff146bb5), width: 1.5),
       ),
     );
   }

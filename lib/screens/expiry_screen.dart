@@ -251,7 +251,7 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Products that are expired or nearing expiry (next 30 days).',
+                      'Items that are expired or nearing expiry (next 30 days).',
                       style: TextStyle(
                         fontSize: 13,
                         color: ExpiryColors.muted,

@@ -1,3 +1,4 @@
+import 'package:bisonstechs_pos_mobile/services/print_preference_service.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../core/database/local_db.dart';
@@ -809,6 +810,11 @@ class AuthController extends ChangeNotifier {
   }) async {
     if (token.trim().isEmpty || !_masterSqlite.isOpen) return;
     try {
+      await PrintPreferenceService.instance.sync(token);
+    } catch (err) {
+      debugPrint('[pos] Using cached sale print format: $err');
+    }
+    try {
       await PosDataService.instance.pushAllPendingLocalData(
         tokenOverride: token,
       );
@@ -1016,6 +1022,18 @@ class AuthController extends ChangeNotifier {
       debugPrint('[shift] server hydrate failed: $err');
       return null;
     }
+  }
+
+  Future<void> applyLocalUser(Map<String, dynamic> patch) async {
+    final session = _session;
+    if (session == null) return;
+    final user = <String, dynamic>{
+      ...?session.user,
+      ...patch,
+    };
+    _session = session.copyWith(user: user);
+    await _authStore.writeSession(_session!);
+    notifyListeners();
   }
 
   Future<void> logout() async {

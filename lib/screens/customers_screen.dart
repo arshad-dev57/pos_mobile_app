@@ -212,7 +212,8 @@ final _customers = <PosCustomer>[];
 // ── Customers Screen ──────────────────────────────────────────────────
 class CustomersScreen extends StatefulWidget {
   final bool embedded;
-  const CustomersScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const CustomersScreen({super.key, this.embedded = true, this.onBack});
 
   @override
   State<CustomersScreen> createState() => _CustomersScreenState();
@@ -224,6 +225,17 @@ class _CustomersScreenState extends State<CustomersScreen> {
   String _search = '';
   String _filter = 'all'; // all | owes | credit | points
   PosCustomer? _selected;
+  bool _searching = false;
+
+  static const _ink = Color(0xff393c50),
+      _hint = Color(0xff797f95),
+      _blue = Color(0xff146bb5);
+  static const _filters = {
+    'all': 'All',
+    'owes': 'Owes',
+    'credit': 'Credit',
+    'points': 'Points',
+  };
 
   bool get _wide => MediaQuery.sizeOf(context).width >= 800;
 
@@ -239,7 +251,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
     setState(() {
       _customers
         ..clear()
-        ..addAll(rows.map((c) => PosCustomer(
+        ..addAll(
+          rows.map(
+            (c) => PosCustomer(
               id: (c['id'] ?? c['_id'] ?? '').toString(),
               name: (c['name'] ?? 'Customer').toString(),
               phone: (c['phone'] ?? '').toString(),
@@ -254,7 +268,8 @@ class _CustomersScreenState extends State<CustomersScreen> {
               storeCredit: double.tryParse('${c['storeCredit'] ?? 0}') ?? 0,
               accountBalance:
                   double.tryParse('${c['accountBalance'] ?? 0}') ?? 0,
-              receivableAmount: double.tryParse(
+              receivableAmount:
+                  double.tryParse(
                     '${c['receivableAmount'] ?? c['openingReceivable'] ?? 0}',
                   ) ??
                   0,
@@ -263,7 +278,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
               opticalProfile: c['opticalProfile'] is Map
                   ? Map<String, dynamic>.from(c['opticalProfile'] as Map)
                   : null,
-            )));
+            ),
+          ),
+        );
     });
   }
 
@@ -287,14 +304,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
     }).toList();
   }
 
-  int _pointsOutstanding() =>
-      _customers.fold(0, (s, c) => s + c.points.round());
-
-  double _creditOutstanding() => _customers.fold(
-    0.0,
-    (s, c) => s + (c.storeCredit > 0 ? c.storeCredit : 0),
-  );
-
   double _receivables() => _customers.fold(
     0.0,
     (s, c) => s + (c.accountBalance > 0 ? c.accountBalance : 0),
@@ -312,21 +321,199 @@ class _CustomersScreenState extends State<CustomersScreen> {
     );
   }
 
+  int get _owingCount =>
+      _customers.where((c) => c.accountBalance > 0.009).length;
+
+  int _filterCount(String key) {
+    if (key == 'owes') return _owingCount;
+    if (key == 'credit') {
+      return _customers.where((c) => c.storeCredit > 0.009).length;
+    }
+    if (key == 'points') return _customers.where((c) => c.points > 0).length;
+    return _customers.length;
+  }
+
+  Widget _panel(Widget child) => Card(
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+
+  Future<void> _chooseFilter() async {
+    FocusScope.of(context).unfocus();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Customer filter',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final e in _filters.entries)
+                ListTile(
+                  selected: e.key == _filter,
+                  selectedColor: _blue,
+                  leading: Icon(
+                    e.key == _filter
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(e.value),
+                  trailing: Text('${_filterCount(e.key)}'),
+                  onTap: () => Navigator.pop(ctx, e.key),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null || choice == _filter) return;
+    setState(() => _filter = choice);
+  }
+
   // ── Build ───────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    final body = _wide ? _tabletBody() : _mobileBody();
-    if (widget.embedded) {
-      return ColoredBox(color: CustColors.bg, child: body);
-    }
+    Widget total(String label, String value) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
+        Text(
+          value,
+          style: const TextStyle(
+            color: _ink,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ],
+    );
     return Scaffold(
-      backgroundColor: CustColors.bg,
+      backgroundColor: const Color(0xffe5f3ff),
       appBar: AppBar(
-        backgroundColor: CustColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('Customers'),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        titleSpacing: 0,
+        centerTitle: false,
+        leading: BackButton(onPressed: widget.onBack),
+        title: _searching
+            ? TextField(
+                controller: _searchCtrl,
+                autofocus: true,
+                onChanged: (v) =>
+                    setState(() => _search = v.trim().toLowerCase()),
+                decoration: const InputDecoration(
+                  hintText: 'Name, phone, email or company',
+                  hintStyle: TextStyle(fontSize: 14),
+                  border: InputBorder.none,
+                ),
+              )
+            : const Text(
+                'Customers',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+        actions: [
+          IconButton(
+            tooltip: _searching ? 'Close search' : 'Search',
+            icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
+            onPressed: () {
+              if (_searching) {
+                _searchCtrl.clear();
+                _search = '';
+              }
+              setState(() => _searching = !_searching);
+            },
+          ),
+          IconButton(
+            tooltip: 'Loyalty program',
+            onPressed: _openLoyaltySettings,
+            icon: const Icon(Icons.card_giftcard_rounded, color: _blue),
+          ),
+        ],
       ),
-      body: body,
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : FloatingActionButton.extended(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xffed1539),
+              onPressed: () => _openCustomerForm(null),
+              icon: const Icon(Icons.add),
+              label: const Text(
+                'Add Customer',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 12, 9, 10),
+              child: _panel(
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 7,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      total('Total Customers', '${_customers.length}'),
+                      total('Receivables', _pkr(_receivables())),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          backgroundColor: const Color(0xffedf6ff),
+                          foregroundColor: _blue,
+                          minimumSize: const Size(0, 32),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: _chooseFilter,
+                        icon: const Icon(Icons.tune, size: 16),
+                        label: Text(
+                          _filter == 'all' ? 'Filter' : _filters[_filter]!,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Expanded(child: _wide ? _tabletBody() : _customerList()),
+          ],
+        ),
+      ),
     );
   }
 
@@ -334,207 +521,13 @@ class _CustomersScreenState extends State<CustomersScreen> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          flex: 11,
-          child: Column(
-            children: [
-              _toolbar(),
-              Expanded(child: _customerList()),
-            ],
-          ),
-        ),
-        Container(width: 1, color: CustColors.line),
+        Expanded(flex: 11, child: _customerList()),
+        Container(width: 1, color: const Color(0x33FFFFFF)),
         SizedBox(
           width: MediaQuery.sizeOf(context).width >= 1100 ? 420 : 370,
-          child: _detailPane(),
+          child: ColoredBox(color: Colors.white, child: _detailPane()),
         ),
       ],
-    );
-  }
-
-  Widget _mobileBody() {
-    return Column(
-      children: [
-        _toolbar(),
-        Expanded(child: _customerList()),
-      ],
-    );
-  }
-
-  // ── Toolbar (KPIs + search + filters) ───────────────────────────────
-  Widget _toolbar() {
-    final owing = _customers.where((c) => c.accountBalance > 0.009).length;
-    final loyalty = LoyaltyProgram.enabled
-        ? 'liability ${_pkr(LoyaltyProgram.pointsValue(_pointsOutstanding()))}'
-        : 'program off';
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Customers',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: CustColors.ink,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Loyalty program',
-                onPressed: _openLoyaltySettings,
-                icon: const Icon(
-                  Icons.card_giftcard_rounded,
-                  color: CustColors.brand,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 4),
-              SizedBox(
-                height: 38,
-                child: ElevatedButton.icon(
-                  onPressed: () => _openCustomerForm(null),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('New customer'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: CustColors.brand,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    textStyle: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                    ),
-                    shape: const StadiumBorder(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          _kpiRow(owing, loyalty),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchCtrl,
-                  decoration: _fieldDeco(
-                    hint: 'Search name, phone, email, company...',
-                    icon: Icons.search_rounded,
-                  ),
-                  onChanged: (v) =>
-                      setState(() => _search = v.trim().toLowerCase()),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              _filterChip('All', 'all'),
-              _filterChip('Owes', 'owes'),
-              _filterChip('Credit', 'credit'),
-              _filterChip('Points', 'points'),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _kpiRow(int owing, String loyaltySub) {
-    final kpis = [
-      ('Customers', '${_customers.length}', ''),
-      ('Points outstanding', '${_pointsOutstanding()}', loyaltySub),
-      ('Store credit', _pkr(_creditOutstanding()), 'owed to customers'),
-      ('Receivables', _pkr(_receivables()), '$owing customer(s) owe'),
-    ];
-    return LayoutBuilder(
-      builder: (context, c) {
-        final cols = c.maxWidth >= 700 ? 4 : 2;
-        const gap = 10.0;
-        final w = (c.maxWidth - gap * (cols - 1)) / cols;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: [
-            for (final k in kpis)
-              SizedBox(
-                width: w,
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: CustColors.bg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: CustColors.line),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        k.$1,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: CustColors.muted,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          k.$2,
-                          style: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: CustColors.ink,
-                          ),
-                        ),
-                      ),
-                      if (k.$3.isNotEmpty)
-                        Text(
-                          k.$3,
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            color: CustColors.muted,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _filterChip(String label, String value) {
-    final active = _filter == value;
-    return ChoiceChip(
-      label: Text(label),
-      selected: active,
-      onSelected: (_) => setState(() => _filter = value),
-      selectedColor: CustColors.brand,
-      backgroundColor: CustColors.pillBg,
-      side: const BorderSide(color: CustColors.line),
-      shape: const StadiumBorder(),
-      showCheckmark: false,
-      labelStyle: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w700,
-        color: active ? Colors.white : CustColors.ink,
-      ),
-      visualDensity: VisualDensity.compact,
     );
   }
 
@@ -552,7 +545,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
               const SizedBox(height: 10),
               Text(
                 _customers.isEmpty
-                    ? 'No customers yet. "New customer" se add karein.'
+                    ? 'No customers yet. Add Customer se add karein.'
                     : 'No customers match this filter.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: CustColors.muted),
@@ -562,152 +555,185 @@ class _CustomersScreenState extends State<CustomersScreen> {
         ),
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.all(14),
-      itemCount: rows.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (_, i) {
-        final c = rows[i];
-        return _customerTile(c);
-      },
+    return RefreshIndicator(
+      onRefresh: _loadCustomers,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
+        itemCount: rows.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 11),
+        itemBuilder: (_, i) => _customerTile(rows[i]),
+      ),
     );
   }
 
   Widget _customerTile(PosCustomer c) {
     final owed = c.accountBalance;
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () {
-        setState(() => _selected = c);
-        if (!_wide) _openDetailSheet(c);
-      },
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: CustColors.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: _selected?.id == c.id && _wide
-                ? CustColors.brand
-                : CustColors.line,
-            width: _selected?.id == c.id && _wide ? 2 : 1,
+    const detail = TextStyle(fontSize: 12, color: _hint);
+    final selected = _selected?.id == c.id && _wide;
+    return _panel(
+      InkWell(
+        onTap: () {
+          setState(() => _selected = c);
+          if (!_wide) _openDetailSheet(c);
+        },
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: selected
+                ? Border.all(color: _blue, width: 1.5)
+                : Border.all(color: Colors.transparent),
+            borderRadius: BorderRadius.circular(9),
           ),
-        ),
-        child: Row(
-          children: [
-            _avatar(c.name, size: 42),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    c.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: CustColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    c.phone.isNotEmpty
-                        ? c.phone
-                        : (c.email.isNotEmpty
-                              ? c.email
-                              : (c.companyName.isNotEmpty
-                                    ? c.companyName
-                                    : '—')),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: CustColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      if (c.points > 0)
-                        _miniBadge(
-                          '${c.points.round()} pts',
-                          CustColors.purple,
-                        ),
-                      if (c.storeCredit > 0)
-                        _miniBadge(_pkr(c.storeCredit), CustColors.green),
-                      if (owed > 0.009)
-                        _miniBadge('owes ${_pkr(owed)}', CustColors.red),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+            child: Column(
               children: [
-                Text(
-                  _pkr(c.totalSpent),
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w800,
-                    color: CustColors.brand,
-                  ),
+                Row(
+                  children: [
+                    _avatar(c.name, size: 44),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            c.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            _pkr(c.totalSpent),
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.sizeOf(context).width * .34,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (owed > 0.009)
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: const Color(0xffffe6eb),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 4,
+                                ),
+                                child: Text(
+                                  'OWES',
+                                  style: TextStyle(
+                                    color: Color(0xffbf3650),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else if (c.storeCredit > 0.009)
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: const Color(0xffd2f3ea),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 4,
+                                ),
+                                child: Text(
+                                  'CREDIT',
+                                  style: TextStyle(
+                                    color: Color(0xff008c69),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              c.phone.isNotEmpty
+                                  ? c.phone
+                                  : (c.email.isNotEmpty
+                                        ? c.email
+                                        : (c.companyName.isNotEmpty
+                                              ? c.companyName
+                                              : '—')),
+                              style: detail,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  '${c.visits} visits',
-                  style: const TextStyle(fontSize: 11, color: CustColors.muted),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  c.lastVisit == null ? '—' : _dateOnly(c.lastVisit!),
-                  style: const TextStyle(fontSize: 11, color: CustColors.muted),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        [
+                          '${c.visits} visits',
+                          if (c.points > 0) '${c.points.round()} pts',
+                          if (owed > 0.009) 'Owes ${_pkr(owed)}',
+                          if (c.lastVisit != null) _dateOnly(c.lastVisit!),
+                        ].join(' · '),
+                        style: detail,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: _hint,
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _miniBadge(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: color,
+          ),
         ),
       ),
     );
   }
 
   Widget _avatar(String name, {double size = 42}) {
-    final idx = name.isEmpty ? 0 : name.codeUnitAt(0) % CustColors.pastelPalette.length;
     return Container(
       width: size,
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: CustColors.pastelPalette[idx],
-        shape: BoxShape.circle,
+        color: const Color(0xffedf6ff),
+        borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
         _initials(name),
         style: TextStyle(
-          color: CustColors.ink,
+          color: _blue,
           fontWeight: FontWeight.w800,
           fontSize: size * 0.34,
         ),
@@ -1350,20 +1376,57 @@ class _CustomersScreenState extends State<CustomersScreen> {
                         width: 40,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: CustColors.line,
+                          color: const Color(0xffdce6f2),
                           borderRadius: BorderRadius.circular(4),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    Text(
-                      isNew ? 'New customer' : 'Edit ${c.name}',
-                      style: const TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
                     const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: const Color(0xffedf6ff),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xffdce6f2)),
+                          ),
+                          child: const Icon(
+                            Icons.person_outline_rounded,
+                            size: 19,
+                            color: Color(0xff146bb5),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isNew ? 'New Customer' : 'Edit ${c.name}',
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xff393c50),
+                                ),
+                              ),
+                              const Text(
+                                'Contact details, credit limit, and account info',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: Color(0xff797f95),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Divider(height: 1, color: Color(0xffdce6f2)),
+                    ),
                     Row(
                       children: [
                         Expanded(
@@ -1476,11 +1539,28 @@ class _CustomersScreenState extends State<CustomersScreen> {
                     ],
                     if (error != null) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        error!,
-                        style: const TextStyle(
-                          color: CustColors.red,
-                          fontSize: 12.5,
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xffffebee),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(
+                              0xffed1539,
+                            ).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Text(
+                          error!,
+                          style: const TextStyle(
+                            color: Color(0xffed1539),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -1491,12 +1571,17 @@ class _CustomersScreenState extends State<CustomersScreen> {
                           child: OutlinedButton(
                             onPressed: () => Navigator.pop(ctx),
                             style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xff393c50),
                               minimumSize: const Size.fromHeight(48),
+                              side: const BorderSide(color: Color(0xffdce6f2)),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
                             ),
-                            child: const Text('Cancel'),
+                            child: const Text(
+                              'Cancel',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -1515,7 +1600,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                   double.tryParse(limitCtrl.text.trim()) ?? 0;
                               final receivable =
                                   double.tryParse(receivableCtrl.text.trim()) ??
-                                      0;
+                                  0;
                               if (receivable < 0) {
                                 setSheet(
                                   () => error =
@@ -1591,10 +1676,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                 });
                                 PosDataService.instance.updateCustomer(
                                   target.id,
-                                  {
-                                    'id': target.id,
-                                    ...payload,
-                                  },
+                                  {'id': target.id, ...payload},
                                 );
                                 _detailRev.value++;
                               }
@@ -1604,8 +1686,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
                               );
                             },
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: CustColors.brand,
+                              backgroundColor: const Color(0xff146bb5),
                               foregroundColor: Colors.white,
+                              elevation: 0,
                               minimumSize: const Size.fromHeight(48),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
@@ -2002,18 +2085,21 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       ),
                     ),
                     const SizedBox(height: 14),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text(
-                        'Loyalty program is active',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
+                    Material(
+                      type: MaterialType.transparency,
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Loyalty program is active',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
+                        value: enabled,
+                        activeThumbColor: CustColors.brand,
+                        onChanged: (v) => setSheet(() => enabled = v),
                       ),
-                      value: enabled,
-                      activeThumbColor: CustColors.brand,
-                      onChanged: (v) => setSheet(() => enabled = v),
                     ),
                     Row(
                       children: [
@@ -2159,7 +2245,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
             maxLines: lines,
             readOnly: readOnly,
             decoration: _boxDeco().copyWith(
-              fillColor: readOnly ? const Color(0xFFF3F4F6) : CustColors.bg,
+              fillColor: readOnly
+                  ? const Color(0xffedf6ff)
+                  : const Color(0xfff7faff),
             ),
           ),
         ],
@@ -2170,45 +2258,21 @@ class _CustomersScreenState extends State<CustomersScreen> {
   InputDecoration _boxDeco() {
     return InputDecoration(
       filled: true,
-      fillColor: CustColors.bg,
+      fillColor: const Color(0xfff7faff),
       isDense: true,
+      hintStyle: const TextStyle(color: Color(0xff797f95), fontSize: 13.5),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CustColors.line),
+        borderSide: const BorderSide(color: Color(0xffdce6f2)),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CustColors.line),
+        borderSide: const BorderSide(color: Color(0xffdce6f2)),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CustColors.brand),
-      ),
-    );
-  }
-
-  InputDecoration _fieldDeco({required String hint, IconData? icon}) {
-    return InputDecoration(
-      hintText: hint,
-      hintStyle: const TextStyle(fontSize: 13, color: CustColors.muted),
-      prefixIcon: icon == null
-          ? null
-          : Icon(icon, size: 20, color: CustColors.muted),
-      filled: true,
-      fillColor: CustColors.bg,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CustColors.line),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CustColors.line),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: CustColors.brand),
+        borderSide: const BorderSide(color: Color(0xff146bb5), width: 1.5),
       ),
     );
   }

@@ -1,3 +1,6 @@
+import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
+import 'package:bisonstechs_pos_mobile/services/print_preference_service.dart';
+import 'package:bisonstechs_pos_mobile/core/utils/pos_stock_policy.dart';
 import 'dart:io';
 
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
@@ -46,6 +49,12 @@ const _sections = [
     Icons.print_rounded,
   ),
   _SettingsSectionMeta(
+    'stock',
+    'Stock',
+    'Negative stock sales',
+    Icons.inventory_2_outlined,
+  ),
+  _SettingsSectionMeta(
     'numbers',
     'Invoice numbers',
     'Receipt serial sequence',
@@ -54,7 +63,7 @@ const _sections = [
   _SettingsSectionMeta(
     'reports',
     'Reports',
-    'Sales invoice · 4 formats',
+    'Sales invoice · 5 formats',
     Icons.picture_as_pdf_rounded,
   ),
   _SettingsSectionMeta(
@@ -93,8 +102,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// After checkout: `receipt` opens full bill, `token` prints queue slip.
   String _postSalePrintFlow = 'receipt';
   String _salePrintMode = 'receipt';
+  bool _savingPrintMode = false;
+  bool _printModeLoaded = false;
+  String? _syncedPrintMode;
   String _salesLayout = 'sales_tax';
   bool _enableWhatsApp = false;
+  bool? _allowNegativeStock;
+  bool _savingStock = false;
 
   // Token flow
   bool _tokenPrintCustomer = true;
@@ -129,8 +143,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadSettings() async {
-    final receipt = await PosDataService.instance.getReceiptSettings();
     final pos = await PosDataService.instance.getPosSettings();
+    if (!mounted) return;
+    setState(() {
+      _allowNegativeStock = PosStockPolicy.fromSettings(pos).allowNegative;
+      _salePrintMode = pos['salePrintMode'] == 'report' ? 'report' : 'receipt';
+      _syncedPrintMode = pos['syncedPrintMode']?.toString();
+      _printModeLoaded = true;
+    });
+    final receipt = await PosDataService.instance.getReceiptSettings();
     final tokenCfg =
         await PosDataService.instance.getRestaurantTokenSettings();
     final pending = await PosDataService.instance.getPendingSyncCount();
@@ -141,7 +162,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _connectionStatus = online ? 'Online' : 'Offline';
       _pendingSync = pending;
       _postSalePrintFlow = printFlow;
-      _salePrintMode = pos['salePrintMode'] == 'report' ? 'report' : 'receipt';
       final rawLayout = (pos['salesPrintLayout'] ?? 'sales_tax').toString();
       _salesLayout = SalePrintService.layouts.any((l) => l.$1 == rawLayout)
           ? rawLayout
@@ -240,12 +260,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveSalePrintMode(String mode) async {
-    final next = mode == 'report' ? 'report' : 'receipt';
-    setState(() => _salePrintMode = next);
-    await PosDataService.instance.savePosSettings({'salePrintMode': next});
-    _toast(next == 'report'
-        ? 'Sales will print as A4 report'
-        : 'Sales will print as receipt');
+    if (!_printModeLoaded || _savingPrintMode ||
+        (_syncedPrintMode == mode && _salePrintMode == mode)) {
+      return;
+    }
+    setState(() => _savingPrintMode = true);
+    try {
+      final token = AuthController.instance.session?.accessToken ?? '';
+      await PrintPreferenceService.instance.sync(token, mode: mode);
+      if (!mounted) return;
+      setState(() {
+        _salePrintMode = mode;
+        _syncedPrintMode = mode;
+      });
+      _toast(mode == 'report'
+          ? 'A4 invoice saved for this company'
+          : 'Thermal receipt saved for this company');
+    } catch (err) {
+      if (mounted) {
+        _toast(err is StateError ? err.message : 'Could not save print settings.',
+            isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _savingPrintMode = false);
+    }
   }
 
   Future<void> _saveSalesLayout(String layout) async {
@@ -274,7 +312,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
     _toast(next == 'token'
         ? 'New sale will print token'
-        : 'New sale will open receipt');
+        : 'New sale will open the bill');
   }
 
   Map<String, dynamic> _tokenSettingsPayload() => {
@@ -395,7 +433,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'This device only — nothing is uploaded to cloud.\n\n'
           'Clears local catalog, then saves MJ Hot & Spicy BBQ:\n'
           '• Categories (Beef Rolls, Tikka, BBQ…)\n'
-          '• Products as Made to order (Menu Item)\n'
+          '• Items as Made to order (Menu Item)\n'
           '• Deals for New Order sidebar\n\n'
           'New Order will show items category-wise from local data.',
         ),
@@ -969,6 +1007,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _sectionContent() {
     return switch (_section) {
       'printing' => _printingSection(),
+      'stock' => _stockSection(),
       'numbers' => _numbersSection(),
       'reports' => _reportsSection(),
       'sync' => _syncSection(),
@@ -988,22 +1027,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       children: [
         _sectionHead(
           'Printing & slips',
-          'Choose Receipt or Token after checkout. Token uses the number below.',
+          'Choose a bill or a numbered token after checkout.',
         ),
         _settingsCard(
           title: 'After-sale print',
           tag: 'This device',
           tagColor: SetColors.orange,
           tagBg: SetColors.orangeBg,
-          badgeText: tokenFlow ? 'TOKEN' : 'RECEIPT',
+          badgeText: tokenFlow ? 'TOKEN' : 'BILL',
           badgeOn: true,
-          subtitle: 'Receipt = full bill. Token = short slip with items.',
+          subtitle: 'Print a full bill or a short token with items.',
           children: [
             Row(
               children: [
                 Expanded(
                   child: _flowChoiceChip(
-                    label: 'Receipt',
+                    label: 'Bill',
                     selected: !tokenFlow,
                     onTap: () => _savePostSalePrintFlow('receipt'),
                   ),
@@ -1021,14 +1060,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
         _settingsCard(
-          title: 'Sale print type',
-          tag: 'This device',
+          title: 'Sale print format',
+          tag: 'Company',
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
-          badgeText: _salePrintMode == 'report' ? 'A4 REPORT' : 'RECEIPT',
+          badgeText: _salePrintMode == 'report' ? 'A4 INVOICE' : 'RECEIPT',
           badgeOn: true,
-          subtitle: 'Receipt = thermal bill. Report = A4 invoice from Settings → Reports.',
+          subtitle: tokenFlow
+              ? 'Token is selected above. Choose Bill to use this format after checkout.'
+              : 'Choose a thermal receipt or an A4 invoice. The format syncs at sign-in.',
           children: [
+            if (_savingPrintMode || !_printModeLoaded)
+              const LinearProgressIndicator(),
             Row(
               children: [
                 Expanded(
@@ -1043,7 +1086,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Expanded(
                   child: _flowChoiceChip(
                     key: const Key('sale-print-report'),
-                    label: 'Report',
+                    label: 'A4 Invoice',
                     selected: _salePrintMode == 'report',
                     onTap: () => _saveSalePrintMode('report'),
                   ),
@@ -1133,14 +1176,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       children: [
         _sectionHead(
           'Reports',
-          'Choose the A4 sales invoice format used when print type is Report.',
+          'Choose the layout for A4 invoices.',
         ),
         _settingsCard(
           title: 'Sales report format',
           tag: 'This device',
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
-          subtitle: 'Same 4 formats as desktop POS.',
+          subtitle: 'Select a layout for A4 printing and PDF sharing.',
           children: [
             for (final layout in SalePrintService.layouts)
               Padding(
@@ -1200,6 +1243,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ]);
             }),
           ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _saveStockPolicy(bool enabled) async {
+    setState(() => _savingStock = true);
+    try {
+      final data = PosDataService.instance;
+      await data.savePosSettings({PosStockPolicy.key: enabled});
+      final saved = PosStockPolicy.fromSettings(await data.getPosSettings());
+      if (!mounted) return;
+      setState(() => _allowNegativeStock = saved.allowNegative);
+      if (saved.allowNegative != enabled) _toast('Could not save stock setting');
+    } catch (_) {
+      if (mounted) _toast('Could not save stock setting');
+    } finally {
+      if (mounted) setState(() => _savingStock = false);
+    }
+  }
+
+  Widget _stockSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHead('Stock', 'Applies to this company on this device.'),
+        Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: SetColors.line),
+          ),
+          child: SwitchListTile(
+            key: const Key('settings-negative-stock'),
+            activeThumbColor: const Color(0xFF0075CE),
+            title: const Text('Allow negative stock',
+                style: TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: const Text(
+              'Sell more than you have on hand, including items with zero or negative stock.',
+            ),
+            value: _allowNegativeStock ?? false,
+            onChanged: _savingStock || _allowNegativeStock == null
+                ? null
+                : _saveStockPolicy,
+          ),
         ),
       ],
     );
@@ -1500,7 +1588,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           fontSize: 12.5, fontWeight: FontWeight.w700)),
                   SizedBox(height: 6),
                   Text(
-                    '• Products · stock · categories · subcategories\n'
+                    '• Items · stock · categories · subcategories\n'
                     '• Customers · suppliers · customer ledger / loyalty\n'
                     '• Sales · returns · held sales · shifts\n'
                     '• Accounts ledger · day closing\n'
@@ -1731,7 +1819,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Text(subtitle,
               style: const TextStyle(fontSize: 12.5, color: SetColors.muted)),
           const SizedBox(height: 12),
-          ...children,
+          Material(
+            type: MaterialType.transparency,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: children,
+            ),
+          ),
         ],
       ),
     );

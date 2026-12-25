@@ -9,14 +9,15 @@ import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
 import 'package:flutter/material.dart';
 
 class AccColors {
-  static const bg = Color(0xFFF7F7F8);
+  static const bg = Color(0xFFE5F3FF);
   static const card = Colors.white;
-  static const pillBg = Color(0xFFF1F1F4);
-  static const line = Color(0xFFEAEAEE);
-  static const ink = Color(0xFF111111);
-  static const muted = Color(0xFF8E8E93);
+  static const pillBg = Color(0xFFEDF6FF);
+  static const line = Color(0xFFE5F3FF);
+  static const ink = Color(0xFF393C50);
+  static const muted = Color(0xFF797F95);
+  static const blue = Color(0xFF146BB5);
   static const green = Color(0xFF22C55E);
-  static const red = Color(0xFFEF4444);
+  static const red = Color(0xFFED1539);
 
   // Pastel palette matching screenshot
   static const pastelBlue = Color(0xFFBCE3F7);
@@ -173,7 +174,21 @@ class _CategorySummary {
 
 // ── Accounts Module Screen ──────────────────────────────────────────────
 class AccountsModuleScreen extends StatefulWidget {
-  const AccountsModuleScreen({super.key});
+  final bool embedded;
+  final int tab;
+  final String bookTab;
+  final VoidCallback? onBack;
+  final VoidCallback? onMenu;
+  final void Function(int tab, String? bookTab)? onNavigate;
+  const AccountsModuleScreen({
+    super.key,
+    this.embedded = false,
+    this.tab = 3,
+    this.bookTab = 'daybook',
+    this.onBack,
+    this.onMenu,
+    this.onNavigate,
+  });
 
   @override
   State<AccountsModuleScreen> createState() => _AccountsModuleScreenState();
@@ -181,7 +196,7 @@ class AccountsModuleScreen extends StatefulWidget {
 
 class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  int _tab = 0; // 0: Home, 1: Search, 2: Analytics, 3: Books
+  int _tab = 3; // 0: Home, 1: Search, 2: Analytics, 3: Books
   int _homeKind = 0; // 0: Expenses, 1: Income
   int _selectedMonth = DateTime.now().month;
   double _openingBalance = 0;
@@ -218,8 +233,61 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   @override
   void initState() {
     super.initState();
+    _tab = widget.tab;
+    _bookTab = widget.bookTab;
     _loadAccounts();
   }
+
+  @override
+  void didUpdateWidget(covariant AccountsModuleScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tab != oldWidget.tab || widget.bookTab != oldWidget.bookTab) {
+      setState(() {
+        _tab = widget.tab;
+        _bookTab = widget.bookTab;
+      });
+    }
+  }
+
+  void _setPage(int tab, [String? book]) {
+    setState(() {
+      _tab = tab;
+      if (book != null) _bookTab = book;
+    });
+    widget.onNavigate?.call(tab, book);
+  }
+
+  String get _pageTitle {
+    if (_tab == 1) return 'Search & Filter';
+    if (_tab == 2) return 'Account Reports';
+    if (_tab == 3) {
+      return switch (_bookTab) {
+        'sales' => 'POS Sales',
+        'shifts' => 'Shifts',
+        'cashbook' => 'Cash Book',
+        'bankbook' => 'Bank Book',
+        'ledgers' => 'Ledgers',
+        'cash' => 'Cash & Bank Entry',
+        'expenses' => 'Income / Expense',
+        'receivables' => 'Receivables',
+        'payables' => 'Payables',
+        'closing' => 'Daily Closing',
+        _ => 'Day Book',
+      };
+    }
+    return 'Accounts';
+  }
+
+  Widget _panel(Widget child) => Card(
+        margin: EdgeInsets.zero,
+        color: Colors.white,
+        surfaceTintColor: Colors.white,
+        shadowColor: Colors.black38,
+        elevation: 3,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      );
 
   @override
   void dispose() {
@@ -529,9 +597,23 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       ..sort((a, b) => b.date.compareTo(a.date));
   }
 
+  void _handleBack() {
+    if (widget.onBack != null) {
+      widget.onBack!();
+      return;
+    }
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    } else {
+      _setPage(3, 'daybook');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 900;
+    final standalone = !widget.embedded;
+    final showOwnSidebar = standalone && wide;
     final bodyContent = IndexedStack(
       index: _tab,
       children: [
@@ -544,18 +626,80 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
 
     return Scaffold(
       key: _scaffoldKey,
-      backgroundColor: AccColors.bg,
-      drawer: wide
-          ? null
-          : Drawer(
-              width: 276,
+      backgroundColor: const Color(0xffe5f3ff),
+      drawer: standalone && !wide
+          ? Drawer(
+              width: 300,
               backgroundColor: Colors.white,
-              surfaceTintColor: Colors.transparent,
+              surfaceTintColor: Colors.white,
+              shape: const RoundedRectangleBorder(),
               child: _buildAccountsSidebar(inDrawer: true),
+            )
+          : null,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: AccColors.ink,
+        titleSpacing: wide ? 16 : 0,
+        centerTitle: false,
+        automaticallyImplyLeading: false,
+        leading: wide
+            ? null
+            : IconButton(
+                tooltip: 'Menu',
+                icon: const Icon(Icons.menu_rounded, color: AccColors.ink),
+                onPressed: () {
+                  if (widget.onMenu != null) {
+                    widget.onMenu!();
+                  } else {
+                    _scaffoldKey.currentState?.openDrawer();
+                  }
+                },
+              ),
+        title: Text(
+          _pageTitle,
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+        ),
+        actions: [
+          if (_tab == 1)
+            IconButton(
+              tooltip: 'Filter',
+              icon: const Icon(Icons.tune, color: AccColors.blue),
+              onPressed: _openFilterSheet,
             ),
-      body: SafeArea(
-        bottom: false,
-        child: wide
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh_rounded, color: AccColors.blue),
+            onPressed: _loadAccounts,
+          ),
+        ],
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : FloatingActionButton.extended(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xffed1539),
+              onPressed: () => _openAddEntrySheet(
+                initialKind: _bookTab == 'cash' ? 'cash_bank' : 'expense',
+              ),
+              icon: const Icon(Icons.add),
+              label: const Text(
+                'Add Entry',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
+          ),
+        ),
+        child: showOwnSidebar
             ? Row(
                 children: [
                   SizedBox(
@@ -567,29 +711,11 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
               )
             : bodyContent,
       ),
-      bottomNavigationBar: wide ? null : _buildBottomNav(),
-    );
-  }
-
-  Widget _menuCircleBtn() {
-    return Material(
-      color: Colors.white,
-      shape: const CircleBorder(side: BorderSide(color: AccColors.line)),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: () => _scaffoldKey.currentState?.openDrawer(),
-        child: const SizedBox(
-          width: 40,
-          height: 40,
-          child: Icon(Icons.menu_rounded, color: AccColors.ink, size: 20),
-        ),
-      ),
     );
   }
 
   Widget _buildAccountsSidebar({required bool inDrawer}) {
     const items = <(int, String?, IconData, String)>[
-      (0, null, Icons.home_outlined, 'Dashboard'),
       (3, 'sales', Icons.receipt_long_outlined, 'POS Sales'),
       (3, 'shifts', Icons.schedule_rounded, 'Shifts'),
       (3, 'daybook', Icons.menu_book_outlined, 'Day Book'),
@@ -608,73 +734,95 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return Container(
       decoration: const BoxDecoration(
         color: Colors.white,
-        border: Border(right: BorderSide(color: AccColors.line)),
+        border: Border(right: BorderSide(color: Color(0xFFEAEAEE))),
       ),
       child: SafeArea(
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
-              child: Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AccColors.ink,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.account_balance_wallet_outlined,
-                      color: Colors.white,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Accounts',
-                          style: TextStyle(
-                            fontSize: 16.5,
-                            fontWeight: FontWeight.w800,
-                            color: AccColors.ink,
+            DecoratedBox(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x22000000),
+                            blurRadius: 8,
+                            offset: Offset(0, 2),
                           ),
-                        ),
-                        Text(
-                          'Books & Ledger',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: AccColors.muted,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.account_balance_wallet_outlined,
+                        color: AccColors.blue,
+                        size: 22,
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Accounts',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: AccColors.ink,
+                            ),
+                          ),
+                          Text(
+                            'Books & Ledger',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AccColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (inDrawer)
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.close_rounded,
+                            color: AccColors.muted),
+                      ),
+                  ],
+                ),
               ),
             ),
             const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
+              padding: EdgeInsets.fromLTRB(16, 14, 16, 6),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'ACCOUNTS MENU',
+                  'ACCOUNTS',
                   style: TextStyle(
                     fontSize: 11,
-                    letterSpacing: 1.2,
+                    letterSpacing: 1.1,
                     fontWeight: FontWeight.w700,
                     color: AccColors.muted,
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
             Expanded(
               child: ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
                 itemCount: items.length,
                 itemBuilder: (_, i) {
                   final (tabIdx, bookKey, icon, label) = items[i];
@@ -682,45 +830,60 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                       (bookKey == null || _bookTab == bookKey);
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
-                      onTap: () {
-                        setState(() {
-                          _tab = tabIdx;
-                          if (bookKey != null) _bookTab = bookKey;
-                        });
-                        if (inDrawer) Navigator.of(context).pop();
-                      },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 11),
-                        decoration: BoxDecoration(
-                          color: active ? AccColors.ink : Colors.transparent,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              icon,
-                              size: 19,
-                              color: active ? Colors.white : AccColors.muted,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                label,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: active
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color:
-                                      active ? Colors.white : AccColors.ink,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(9),
+                        onTap: () {
+                          _setPage(tabIdx, bookKey);
+                          if (inDrawer) Navigator.of(context).pop();
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? AccColors.pillBg
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 32,
+                                height: 32,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: active
+                                      ? Colors.white
+                                      : const Color(0xfff4f6fa),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Icon(
+                                  icon,
+                                  size: 18,
+                                  color: active
+                                      ? AccColors.blue
+                                      : AccColors.muted,
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  label,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: active
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: active
+                                        ? AccColors.blue
+                                        : AccColors.ink,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -730,26 +893,27 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             ),
             if (Navigator.of(context).canPop())
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 6, 14, 14),
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                 child: SizedBox(
                   width: double.infinity,
                   height: 44,
-                  child: OutlinedButton.icon(
+                  child: TextButton.icon(
                     onPressed: () {
                       if (inDrawer) Navigator.of(context).pop();
                       Navigator.of(context).pop();
                     },
                     icon: const Icon(Icons.arrow_back_rounded, size: 18),
                     label: const Text('Back to POS'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AccColors.ink,
+                    style: TextButton.styleFrom(
+                      foregroundColor: AccColors.blue,
                       backgroundColor: AccColors.pillBg,
-                      side: const BorderSide(color: AccColors.line),
                       textStyle: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13.5,
                       ),
-                      shape: const StadiumBorder(),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(9),
+                      ),
                     ),
                   ),
                 ),
@@ -776,22 +940,18 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return RefreshIndicator(
       onRefresh: _loadAccounts,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 100),
+        padding: const EdgeInsets.fromLTRB(9, 12, 9, 100),
         children: [
           Row(
             children: [
-              if (MediaQuery.sizeOf(context).width < 900) ...[
-                _menuCircleBtn(),
-                const SizedBox(width: 10),
-              ],
               InkWell(
-                onTap: () => Navigator.of(context).pop(),
+                onTap: _handleBack,
                 borderRadius: BorderRadius.circular(24),
                 child: Row(
                   children: [
                     CircleAvatar(
                       radius: 19,
-                      backgroundColor: AccColors.ink,
+                      backgroundColor: AccColors.blue,
                       child: Text(
                         firstName.isNotEmpty
                             ? firstName[0].toUpperCase()
@@ -1024,8 +1184,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: AccColors.line),
+                borderRadius: BorderRadius.circular(9),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x1F000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
+                  ),
+                ],
               ),
               child: Column(
                 children: [
@@ -1064,7 +1230,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
         decoration: BoxDecoration(
-          color: active ? AccColors.ink : Colors.transparent,
+          color: active ? AccColors.blue : Colors.transparent,
           borderRadius: BorderRadius.circular(20),
         ),
         child: Text(
@@ -1139,43 +1305,9 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-          child: Row(
-            children: [
-              IconButton(
-                onPressed: () => setState(() => _tab = 0),
-                icon: const Icon(Icons.chevron_left_rounded,
-                    size: 28, color: AccColors.ink),
-              ),
-              const Expanded(
-                child: Text(
-                  'Search',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    color: AccColors.ink,
-                  ),
-                ),
-              ),
-              IconButton(
-                onPressed: _openFilterSheet,
-                icon: const Icon(Icons.filter_alt_outlined,
-                    size: 24, color: AccColors.ink),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Container(
-            height: 48,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: AccColors.line),
-            ),
-            child: TextField(
+          padding: const EdgeInsets.fromLTRB(9, 12, 9, 8),
+          child: _panel(
+            TextField(
               controller: _searchCtrl,
               onChanged: (v) => setState(() => _searchQuery = v.trim()),
               decoration: const InputDecoration(
@@ -1212,7 +1344,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                   ),
                 )
               : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 100),
+                  padding: const EdgeInsets.fromLTRB(9, 4, 9, 100),
                   itemCount: results.length,
                   separatorBuilder: (_, __) =>
                       const Divider(height: 1, color: AccColors.line),
@@ -1234,8 +1366,8 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             padding: const EdgeInsets.symmetric(vertical: 9),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: active ? AccColors.ink : Colors.white,
-              borderRadius: BorderRadius.circular(22),
+              color: active ? AccColors.blue : Colors.white,
+              borderRadius: BorderRadius.circular(9),
               border: active ? null : Border.all(color: AccColors.line),
             ),
             child: Text(
@@ -1518,8 +1650,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                   Container(
                     decoration: BoxDecoration(
                       color: Colors.white,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: AccColors.line),
+                      borderRadius: BorderRadius.circular(9),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x1F000000),
+                          blurRadius: 6,
+                          offset: Offset(0, 2),
+                        ),
+                      ],
                     ),
                     child: Column(
                       children: [
@@ -1586,15 +1724,15 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final initial = name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : '?';
     return Material(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(9),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(9),
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(9),
             border: Border.all(color: AccColors.line),
           ),
           child: Row(
@@ -1736,7 +1874,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(9),
                   ),
                   child: Row(
                     children: [
@@ -1769,7 +1907,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(9),
                   ),
                   child: Column(
                     children: [
@@ -1850,7 +1988,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(9),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1953,7 +2091,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   Widget _pillTapBox(String text, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(9),
       child: _pillBox(text),
     );
   }
@@ -1964,7 +2102,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: AccColors.pillBg,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(9),
       ),
       child: Text(
         text,
@@ -2021,7 +2159,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             : const Icon(Icons.picture_as_pdf_outlined, size: 16),
         label: Text(_exporting ? 'PDF…' : 'PDF'),
         style: ElevatedButton.styleFrom(
-          backgroundColor: AccColors.ink,
+          backgroundColor: AccColors.blue,
           foregroundColor: Colors.white,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -2207,14 +2345,10 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   Widget _buildDateRangeBar({VoidCallback? onPdf}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AccColors.line),
-      ),
-      child: Wrap(
+    return _panel(
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Wrap(
         spacing: 8,
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -2264,6 +2398,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           }),
           if (onPdf != null) _pdfDownloadBtn(onPressed: onPdf),
         ],
+        ),
       ),
     );
   }
@@ -2360,26 +2495,8 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 100),
+      padding: const EdgeInsets.fromLTRB(9, 12, 9, 100),
       children: [
-        Row(
-          children: [
-            if (MediaQuery.sizeOf(context).width < 900) ...[
-              _menuCircleBtn(),
-              const SizedBox(width: 10),
-            ],
-            const Expanded(
-              child: Text(
-                'Accounts Reports',
-                style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: AccColors.ink),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
         _buildDateRangeBar(
           onPdf: () => _exportAnalyticsPdf(
             reportRows,
@@ -2387,14 +2504,10 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AccColors.line),
-          ),
-          child: DropdownButtonHideUnderline(
+        _panel(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
               isExpanded: true,
               value: _reportType,
@@ -2405,6 +2518,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
               onChanged: (v) {
                 if (v != null) setState(() => _reportType = v);
               },
+            ),
             ),
           ),
         ),
@@ -2437,14 +2551,10 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           ],
         ),
         const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AccColors.line),
-          ),
-          child: Column(
+        _panel(
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
@@ -2498,6 +2608,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                     const Divider(height: 1, color: AccColors.line),
                 ],
             ],
+            ),
           ),
         ),
       ],
@@ -2505,108 +2616,36 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   Widget _statBox(String label, String val, Color tint) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: tint.withValues(alpha: 0.48),
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label,
-              style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: AccColors.ink)),
-          const SizedBox(height: 6),
-          Text(val,
-              style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  color: AccColors.ink)),
-        ],
+    return _panel(
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label,
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AccColors.muted)),
+            const SizedBox(height: 4),
+            Text(val,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: AccColors.ink)),
+          ],
+        ),
       ),
     );
   }
 
   // ── TAB 3: BOOKS (All Accounts Pages in Same Design) ──────────────────
   Widget _buildBooksTab() {
-    const subTabs = [
-      ('sales', 'POS Sales'),
-      ('shifts', 'Shifts'),
-      ('daybook', 'Day Book'),
-      ('cashbook', 'Cash Book'),
-      ('bankbook', 'Bank Book'),
-      ('ledgers', 'Ledgers'),
-      ('cash', 'Cash & Bank'),
-      ('expenses', 'Income / Expense'),
-      ('receivables', 'Receivables'),
-      ('payables', 'Payables'),
-      ('closing', 'Daily Closing'),
-    ];
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
-          child: Row(
-            children: [
-              if (MediaQuery.sizeOf(context).width < 900) ...[
-                _menuCircleBtn(),
-                const SizedBox(width: 10),
-              ],
-              const Expanded(
-                child: Text(
-                  'Account Books',
-                  style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: AccColors.ink),
-                ),
-              ),
-            ],
-          ),
-        ),
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            scrollDirection: Axis.horizontal,
-            itemCount: subTabs.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (_, i) {
-              final key = subTabs[i].$1;
-              final label = subTabs[i].$2;
-              final active = _bookTab == key;
-              return GestureDetector(
-                onTap: () => setState(() => _bookTab = key),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: active ? AccColors.ink : Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                    border: active ? null : Border.all(color: AccColors.line),
-                  ),
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: active ? Colors.white : AccColors.ink,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 14),
-        Expanded(child: _buildBookContent()),
-      ],
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: _buildBookContent(),
     );
   }
 
@@ -2668,7 +2707,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             : 'day_book';
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+      padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
       children: [
         _buildDateRangeBar(
           onPdf: () => _exportLedgerBookPdf(
@@ -2704,8 +2743,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AccColors.line),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: const Center(
               child: Text('No records in this period.',
@@ -2716,8 +2761,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           Container(
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AccColors.line),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: Column(
               children: [
@@ -2740,7 +2791,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final rows = _rangedSalesEntries;
     final total = rows.fold(0.0, (s, e) => s + e.amount);
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+      padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
       children: [
         _buildDateRangeBar(onPdf: _exportPosSalesPdf),
         const SizedBox(height: 8),
@@ -2767,8 +2818,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AccColors.line),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: const Center(
               child: Text('No POS sales in this period.',
@@ -2779,8 +2836,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           Container(
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AccColors.line),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: Column(
               children: [
@@ -2805,7 +2868,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final closed = rows.fold(
         0.0, (s, e) => s + (e.actualCash ?? 0));
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+      padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
       children: [
         _buildDateRangeBar(onPdf: _exportShiftsPdf),
         const SizedBox(height: 8),
@@ -2836,8 +2899,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AccColors.line),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: const Center(
               child: Text('No shifts in this period.',
@@ -2854,8 +2923,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: AccColors.line),
+                    borderRadius: BorderRadius.circular(9),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x1F000000),
+                        blurRadius: 6,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -3075,7 +3150,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final cr = rows.fold(0.0, (s, e) => s + e.credit);
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+      padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
       children: [
         _buildDateRangeBar(
           onPdf: () => _exportLedgerBookPdf(
@@ -3089,8 +3164,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AccColors.line),
+            borderRadius: BorderRadius.circular(9),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x1F000000),
+                blurRadius: 6,
+                offset: Offset(0, 2),
+              ),
+            ],
           ),
           child: Column(
             children: [
@@ -3196,8 +3277,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AccColors.line),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: const Center(
               child: Text('No ledger entries in this period',
@@ -3208,8 +3295,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           Container(
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AccColors.line),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: Column(
               children: [
@@ -3334,7 +3427,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return StatefulBuilder(
       builder: (ctx, setLocal) {
         return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+          padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
           children: [
             _statBox(
                 'Total Receivables', _pkr(totalDue), AccColors.pastelGreen),
@@ -3343,8 +3436,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: AccColors.line),
+                borderRadius: BorderRadius.circular(9),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x1F000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3467,8 +3566,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AccColors.line),
+                  borderRadius: BorderRadius.circular(9),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x1F000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: const Center(
                   child: Text(
@@ -3538,7 +3643,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return StatefulBuilder(
       builder: (ctx, setLocal) {
         return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+          padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
           children: [
             _statBox(
                 'Total Payables', _pkr(totalDue), AccColors.pastelCoral),
@@ -3547,8 +3652,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: AccColors.line),
+                borderRadius: BorderRadius.circular(9),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x1F000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3769,8 +3880,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AccColors.line),
+                  borderRadius: BorderRadius.circular(9),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x1F000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: const Center(
                   child: Text(
@@ -3805,463 +3922,225 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   Widget _buildCashBankEntryPage() {
-    String kind = 'deposit'; // deposit | withdraw | transfer
-    String method = 'Cash';
-    final amountCtrl = TextEditingController();
-    final noteCtrl = TextEditingController();
     final list = _entries
         .where((e) => e.type == 'cash_bank')
         .toList()
       ..sort((a, b) => b.date.compareTo(a.date));
+    final totalIn = list.fold(0.0, (s, e) => s + e.debit);
+    final totalOut = list.fold(0.0, (s, e) => s + e.credit);
+    final net = totalIn - totalOut;
 
-    return StatefulBuilder(
-      builder: (ctx, setLocal) {
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
+      children: [
+        Row(
           children: [
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: AccColors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Record Cash / Bank Entry',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: AccColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(3),
-                    decoration: BoxDecoration(
-                      color: AccColors.pillBg,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Row(
-                      children: [
-                        for (final (k, lbl) in const [
-                          ('deposit', 'Deposit'),
-                          ('withdraw', 'Withdraw'),
-                          ('transfer', 'Transfer'),
-                        ])
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () => setLocal(() => kind = k),
-                              child: Container(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: kind == k
-                                      ? AccColors.ink
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Text(
-                                  lbl,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: kind == k
-                                        ? Colors.white
-                                        : AccColors.muted,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: amountCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true),
-                          decoration: InputDecoration(
-                            labelText: 'Amount (PKR)',
-                            filled: true,
-                            fillColor: AccColors.bg,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide:
-                                  const BorderSide(color: AccColors.line),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: method,
-                          decoration: InputDecoration(
-                            labelText: 'Account',
-                            filled: true,
-                            fillColor: AccColors.bg,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide:
-                                  const BorderSide(color: AccColors.line),
-                            ),
-                          ),
-                          items: const ['Cash', 'Bank']
-                              .map((m) => DropdownMenuItem(
-                                    value: m,
-                                    child: Text(m),
-                                  ))
-                              .toList(),
-                          onChanged: (v) =>
-                              setLocal(() => method = v ?? 'Cash'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: noteCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'Particular / Description',
-                      filled: true,
-                      fillColor: AccColors.bg,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: AccColors.line),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    height: 46,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final amt = double.tryParse(amountCtrl.text.trim()) ?? 0;
-                        if (amt <= 0) return;
-                        final label = noteCtrl.text.trim().isNotEmpty
-                            ? noteCtrl.text.trim()
-                            : 'Cash & Bank $kind';
-                        final isIn = kind == 'deposit';
-                        setState(() {
-                          _entries.insert(
-                            0,
-                            AccEntry(
-                              date: DateTime.now(),
-                              voucher:
-                                  '#CB-${DateTime.now().millisecondsSinceEpoch % 10000}',
-                              particular: label,
-                              type: 'cash_bank',
-                              account: method,
-                              method: method,
-                              category: 'Transfer',
-                              debit: isIn ? amt : 0,
-                              credit: isIn ? 0 : amt,
-                            ),
-                          );
-                        });
-                        await _persistEntries();
-                        amountCtrl.clear();
-                        noteCtrl.clear();
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AccColors.ink,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: const StadiumBorder(),
-                      ),
-                      child: const Text(
-                        'Save Entry',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            Expanded(
+              child: _statBox(
+                  'Total Deposit', _pkr(totalIn), AccColors.pastelGreen),
             ),
-            const SizedBox(height: 16),
-            if (list.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 20),
-                child: Center(
-                  child: Text(
-                    'No cash or bank entries yet.',
-                    style: TextStyle(color: AccColors.muted),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _statBox(
+                  'Total Withdraw', _pkr(totalOut), AccColors.pastelCoral),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _statBox('Net', _pkr(net), AccColors.pastelBlue),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (list.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(28),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: const Color(0xffedf6ff),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(
+                    Icons.swap_horiz_rounded,
+                    color: Color(0xff146bb5),
+                    size: 26,
                   ),
                 ),
-              )
-            else
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AccColors.line),
+                const SizedBox(height: 12),
+                const Text(
+                  'No cash or bank entries yet.',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xff393c50),
+                  ),
                 ),
-                child: Column(
-                  children: [
-                    for (int i = 0; i < list.length; i++) ...[
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: _txRow(list[i]),
-                      ),
-                      if (i != list.length - 1)
-                        const Divider(height: 1, color: AccColors.line),
-                    ],
-                  ],
+                const SizedBox(height: 4),
+                const Text(
+                  'Tap + Add Entry below to record a deposit, withdrawal, or transfer.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12.5, color: Color(0xff797f95)),
                 ),
-              ),
-          ],
-        );
-      },
+              ],
+            ),
+          )
+        else
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Column(
+              children: [
+                for (int i = 0; i < list.length; i++) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: _txRow(list[i]),
+                  ),
+                  if (i != list.length - 1)
+                    const Divider(height: 1, color: AccColors.line),
+                ],
+              ],
+            ),
+          ),
+      ],
     );
   }
 
   Widget _buildIncomeExpensePage() {
-    String kind = 'expense'; // expense | income
-    String category = 'Utilities';
-    String method = 'Cash';
-    final amountCtrl = TextEditingController();
-    final noteCtrl = TextEditingController();
-    final list = _entries
+    String filter = 'all'; // all | expense | income
+    final all = _entries
         .where((e) => e.type == 'expense' || e.type == 'income')
         .toList()
       ..sort((a, b) => b.date.compareTo(a.date));
+    final totalIncome = all
+        .where((e) => e.type == 'income')
+        .fold(0.0, (s, e) => s + e.debit);
+    final totalExpense = all
+        .where((e) => e.type == 'expense')
+        .fold(0.0, (s, e) => s + e.credit);
+    final net = totalIncome - totalExpense;
 
     return StatefulBuilder(
       builder: (ctx, setLocal) {
+        final list = filter == 'all'
+            ? all
+            : all.where((e) => e.type == filter).toList();
         return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+          padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
           children: [
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: AccColors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Record Income / Expense',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: AccColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(3),
-                    decoration: BoxDecoration(
-                      color: AccColors.pillBg,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Row(
-                      children: [
-                        for (final (k, lbl) in const [
-                          ('expense', 'Expense'),
-                          ('income', 'Income'),
-                        ])
-                          Expanded(
-                            child: GestureDetector(
-                              onTap: () => setLocal(() => kind = k),
-                              child: Container(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: kind == k
-                                      ? AccColors.ink
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Text(
-                                  lbl,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: kind == k
-                                        ? Colors.white
-                                        : AccColors.muted,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: amountCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true),
-                          decoration: InputDecoration(
-                            labelText: 'Amount (PKR)',
-                            filled: true,
-                            fillColor: AccColors.bg,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide:
-                                  const BorderSide(color: AccColors.line),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: category,
-                          decoration: InputDecoration(
-                            labelText: 'Category',
-                            filled: true,
-                            fillColor: AccColors.bg,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide:
-                                  const BorderSide(color: AccColors.line),
-                            ),
-                          ),
-                          items: const [
-                            'Utilities',
-                            'Rent',
-                            'Salaries',
-                            'Supplies',
-                            'Food',
-                            'Other Income',
-                            'General',
-                          ]
-                              .map((c) => DropdownMenuItem(
-                                    value: c,
-                                    child: Text(c),
-                                  ))
-                              .toList(),
-                          onChanged: (v) =>
-                              setLocal(() => category = v ?? 'Utilities'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: method,
-                          decoration: InputDecoration(
-                            labelText: 'Method',
-                            filled: true,
-                            fillColor: AccColors.bg,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide:
-                                  const BorderSide(color: AccColors.line),
-                            ),
-                          ),
-                          items: const ['Cash', 'Bank', 'Card']
-                              .map((m) => DropdownMenuItem(
-                                    value: m,
-                                    child: Text(m),
-                                  ))
-                              .toList(),
-                          onChanged: (v) =>
-                              setLocal(() => method = v ?? 'Cash'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        flex: 2,
-                        child: TextField(
-                          controller: noteCtrl,
-                          decoration: InputDecoration(
-                            labelText: 'Description / Note',
-                            filled: true,
-                            fillColor: AccColors.bg,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide:
-                                  const BorderSide(color: AccColors.line),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    height: 46,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final amt = double.tryParse(amountCtrl.text.trim()) ?? 0;
-                        if (amt <= 0) return;
-                        final label = noteCtrl.text.trim().isNotEmpty
-                            ? noteCtrl.text.trim()
-                            : '$category $kind';
-                        final isInc = kind == 'income';
-                        setState(() {
-                          _entries.insert(
-                            0,
-                            AccEntry(
-                              date: DateTime.now(),
-                              voucher:
-                                  '#${isInc ? 'INC' : 'EXP'}-${DateTime.now().millisecondsSinceEpoch % 10000}',
-                              particular: label,
-                              type: kind,
-                              account: method == 'Bank' ? 'Bank' : 'Cash',
-                              method: method,
-                              category: category,
-                              debit: isInc ? amt : 0,
-                              credit: isInc ? 0 : amt,
-                            ),
-                          );
-                        });
-                        await _persistEntries();
-                        amountCtrl.clear();
-                        noteCtrl.clear();
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AccColors.ink,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: const StadiumBorder(),
-                      ),
-                      child: Text(
-                        kind == 'income' ? 'Save Income' : 'Save Expense',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: _statBox(
+                      'Income', _pkr(totalIncome), AccColors.pastelGreen),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _statBox(
+                      'Expense', _pkr(totalExpense), AccColors.pastelCoral),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _statBox('Net', _pkr(net), AccColors.pastelBlue),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                _segPill(
+                    'All', filter == 'all', () => setLocal(() => filter = 'all')),
+                const SizedBox(width: 6),
+                _segPill('Expense', filter == 'expense',
+                    () => setLocal(() => filter = 'expense')),
+                const SizedBox(width: 6),
+                _segPill('Income', filter == 'income',
+                    () => setLocal(() => filter = 'income')),
+              ],
+            ),
+            const SizedBox(height: 12),
             if (list.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 20),
-                child: Center(
-                  child: Text(
-                    'No income or expense entries yet.',
-                    style: TextStyle(color: AccColors.muted),
-                  ),
+              Container(
+                padding: const EdgeInsets.all(28),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x1F000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: const Color(0xffedf6ff),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(
+                        Icons.trending_up_rounded,
+                        color: Color(0xff146bb5),
+                        size: 26,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'No income or expense entries yet.',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xff393c50),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Tap + Add Entry below to record income or expense.',
+                      textAlign: TextAlign.center,
+                      style:
+                          TextStyle(fontSize: 12.5, color: Color(0xff797f95)),
+                    ),
+                  ],
                 ),
               )
             else
               Container(
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AccColors.line),
+                  borderRadius: BorderRadius.circular(9),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x1F000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: Column(
                   children: [
@@ -4286,7 +4165,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final actual = double.tryParse(_actualCashCtrl.text.trim()) ?? 0;
     final variance = actual - _cashBalance;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+      padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
       children: [
         _statBox(
             'Expected Cash in Hand', _pkr(_cashBalance), AccColors.pastelBlue),
@@ -4295,8 +4174,14 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AccColors.line),
+            borderRadius: BorderRadius.circular(9),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x1F000000),
+                blurRadius: 6,
+                offset: Offset(0, 2),
+              ),
+            ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -4435,91 +4320,37 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     );
   }
 
-  // ── BOTTOM NAVIGATION BAR WITH CENTER BLACK + FAB ─────────────────────
-  Widget _buildBottomNav() {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        border: const Border(top: BorderSide(color: AccColors.line)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 12,
-            offset: const Offset(0, -4),
-          ),
-        ],
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 66,
-          child: Row(
-            children: [
-              _navBtn(Icons.home_outlined, Icons.home_rounded, 'Home', 0),
-              _navBtn(Icons.search_rounded, Icons.search_rounded, 'Search', 1),
-              Expanded(
-                child: Center(
-                  child: GestureDetector(
-                    onTap: _openAddEntrySheet,
-                    child: Container(
-                      width: 50,
-                      height: 50,
-                      decoration: const BoxDecoration(
-                        color: AccColors.ink,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.add_rounded,
-                          color: Colors.white, size: 28),
-                    ),
-                  ),
-                ),
-              ),
-              _navBtn(Icons.bar_chart_rounded, Icons.bar_chart_rounded,
-                  'Analytics', 2),
-              _navBtn(Icons.account_balance_outlined,
-                  Icons.account_balance_rounded, 'Books', 3),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _navBtn(IconData icon, IconData activeIcon, String label, int idx) {
-    final active = _tab == idx;
-    return Expanded(
-      child: InkWell(
-        onTap: () => setState(() => _tab = idx),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              active ? activeIcon : icon,
-              size: 23,
-              color: active ? AccColors.ink : AccColors.muted,
-            ),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? AccColors.ink : AccColors.muted,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   // ── ADD ENTRY SHEET (+) ───────────────────────────────────────────────
-  Future<void> _openAddEntrySheet() async {
-    String kind = 'expense'; // expense | income | cash_bank | supplier_payment
+  Future<void> _openAddEntrySheet({String initialKind = 'expense'}) async {
+    String kind = initialKind; // expense | income | cash_bank | supplier_payment
+    String cashAction = 'deposit'; // deposit | withdraw | transfer
     String method = 'Cash';
     String cat = 'Utilities';
     final amtCtrl = TextEditingController();
     final descCtrl = TextEditingController();
+    String? error;
+
+    InputDecoration sheetDeco(String label) => InputDecoration(
+          labelText: label,
+          labelStyle: const TextStyle(color: Color(0xff797f95), fontSize: 13),
+          filled: true,
+          fillColor: const Color(0xfff7faff),
+          isDense: true,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: Color(0xffdce6f2)),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: Color(0xffdce6f2)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: Color(0xff146bb5), width: 1.5),
+          ),
+        );
 
     await showModalBottomSheet<void>(
       context: context,
@@ -4531,176 +4362,308 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           child: Container(
             decoration: const BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
             ),
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 26),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const Text('Add Entry',
-                        style: TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.w800)),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close_rounded),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xffdce6f2),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
                     children: [
-                      _segPill('Expense', kind == 'expense',
-                          () => setModal(() => kind = 'expense')),
-                      const SizedBox(width: 6),
-                      _segPill('Income', kind == 'income',
-                          () => setModal(() => kind = 'income')),
-                      const SizedBox(width: 6),
-                      _segPill('Cash/Bank', kind == 'cash_bank',
-                          () => setModal(() => kind = 'cash_bank')),
-                      const SizedBox(width: 6),
-                      _segPill('Supplier Pay', kind == 'supplier_payment',
-                          () => setModal(() => kind = 'supplier_payment')),
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: const Color(0xffedf6ff),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xffdce6f2)),
+                        ),
+                        child: Icon(
+                          kind == 'cash_bank'
+                              ? Icons.swap_horiz_rounded
+                              : Icons.receipt_long_outlined,
+                          size: 19,
+                          color: const Color(0xff146bb5),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Add Entry',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xff393c50),
+                              ),
+                            ),
+                            Text(
+                              'Record expense, income, or cash/bank entry',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: Color(0xff797f95),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: amtCtrl,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: 'Amount (PKR)',
-                    filled: true,
-                    fillColor: AccColors.pillBg,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Divider(height: 1, color: Color(0xffdce6f2)),
+                  ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _segPill('Expense', kind == 'expense',
+                            () => setModal(() => kind = 'expense')),
+                        const SizedBox(width: 6),
+                        _segPill('Income', kind == 'income',
+                            () => setModal(() => kind = 'income')),
+                        const SizedBox(width: 6),
+                        _segPill('Cash/Bank', kind == 'cash_bank',
+                            () => setModal(() => kind = 'cash_bank')),
+                        const SizedBox(width: 6),
+                        _segPill('Supplier Pay', kind == 'supplier_payment',
+                            () => setModal(() => kind = 'supplier_payment')),
+                      ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: cat,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: 'Category',
-                          filled: true,
-                          fillColor: AccColors.pillBg,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide.none,
+                  if (kind == 'cash_bank') ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (final (k, lbl) in const [
+                          ('deposit', 'Deposit'),
+                          ('withdraw', 'Withdraw'),
+                          ('transfer', 'Transfer'),
+                        ])
+                          Expanded(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 2),
+                              child: OutlinedButton(
+                                onPressed: () =>
+                                    setModal(() => cashAction = k),
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: cashAction == k
+                                      ? const Color(0xffedf6ff)
+                                      : Colors.white,
+                                  foregroundColor: cashAction == k
+                                      ? const Color(0xff146bb5)
+                                      : const Color(0xff797f95),
+                                  side: BorderSide(
+                                    color: cashAction == k
+                                        ? const Color(0xff146bb5)
+                                        : const Color(0xffdce6f2),
+                                  ),
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 8),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: Text(
+                                  lbl,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                              value: 'Utilities', child: Text('Utilities')),
-                          DropdownMenuItem(
-                              value: 'Shopping', child: Text('Shopping')),
-                          DropdownMenuItem(value: 'Food', child: Text('Food')),
-                          DropdownMenuItem(
-                              value: 'Groceries', child: Text('Groceries')),
-                          DropdownMenuItem(
-                              value: 'Sales', child: Text('Sales')),
-                          DropdownMenuItem(
-                              value: 'Transfer', child: Text('Transfer')),
-                          DropdownMenuItem(
-                              value: 'Payables', child: Text('Payables')),
-                          DropdownMenuItem(
-                              value: 'Other', child: Text('Other')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setModal(() => cat = v);
-                        },
-                      ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: method,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: 'Method',
-                          filled: true,
-                          fillColor: AccColors.pillBg,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide.none,
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: amtCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: sheetDeco('Amount (PKR) *'),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      if (kind != 'cash_bank') ...[
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: cat,
+                            isExpanded: true,
+                            decoration: sheetDeco('Category'),
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'Utilities', child: Text('Utilities')),
+                              DropdownMenuItem(
+                                  value: 'Rent', child: Text('Rent')),
+                              DropdownMenuItem(
+                                  value: 'Salaries', child: Text('Salaries')),
+                              DropdownMenuItem(
+                                  value: 'Supplies', child: Text('Supplies')),
+                              DropdownMenuItem(
+                                  value: 'Food', child: Text('Food')),
+                              DropdownMenuItem(
+                                  value: 'Sales', child: Text('Sales')),
+                              DropdownMenuItem(
+                                  value: 'Payables', child: Text('Payables')),
+                              DropdownMenuItem(
+                                  value: 'Other', child: Text('Other')),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setModal(() => cat = v);
+                            },
                           ),
                         ),
-                        items: const [
-                          DropdownMenuItem(value: 'Cash', child: Text('Cash')),
-                          DropdownMenuItem(value: 'Card', child: Text('Card')),
-                          DropdownMenuItem(value: 'Bank', child: Text('Bank')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setModal(() => method = v);
-                        },
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: kind == 'cash_bank' && method == 'Card'
+                              ? 'Cash'
+                              : method,
+                          isExpanded: true,
+                          decoration: sheetDeco(
+                              kind == 'cash_bank' ? 'Account' : 'Method'),
+                          items: (kind == 'cash_bank'
+                                  ? const ['Cash', 'Bank']
+                                  : const ['Cash', 'Card', 'Bank'])
+                              .map((m) => DropdownMenuItem(
+                                    value: m,
+                                    child: Text(m),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setModal(() => method = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: descCtrl,
+                    decoration: sheetDeco('Particular / Description'),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xffffebee),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color:
+                              const Color(0xffed1539).withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Text(
+                        error!,
+                        style: const TextStyle(
+                          color: Color(0xffed1539),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: descCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Merchant / Party / Description',
-                    filled: true,
-                    fillColor: AccColors.pillBg,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  height: 50,
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
-                      if (amt <= 0) return;
-                      final isDebit = kind == 'income';
-                      final entry = AccEntry(
-                        date: DateTime.now(),
-                        voucher:
-                            'ACC-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
-                        particular: descCtrl.text.trim().isEmpty
-                            ? cat
-                            : descCtrl.text.trim(),
-                        type: kind,
-                        account: kind == 'supplier_payment'
-                            ? 'Payable'
-                            : (method == 'Cash' ? 'Cash' : 'Bank'),
-                        method: method,
-                        category: kind == 'supplier_payment' ? 'Payables' : cat,
-                        debit: isDebit ? amt : 0,
-                        credit: isDebit ? 0 : amt,
-                      );
-                      setState(() => _entries.insert(0, entry));
-                      await _persistEntries();
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AccColors.ink,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(25),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xff393c50),
+                            minimumSize: const Size.fromHeight(48),
+                            side: const BorderSide(color: Color(0xffdce6f2)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            'Cancel',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
                       ),
-                    ),
-                    child: const Text('Save Entry',
-                        style: TextStyle(fontWeight: FontWeight.w700)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: ElevatedButton(
+                          onPressed: () async {
+                            final amt =
+                                double.tryParse(amtCtrl.text.trim()) ?? 0;
+                            if (amt <= 0) {
+                              setModal(
+                                  () => error = 'Enter an amount greater than 0');
+                              return;
+                            }
+                            final isDebit = kind == 'income' ||
+                                (kind == 'cash_bank' &&
+                                    cashAction == 'deposit');
+                            final entry = AccEntry(
+                              date: DateTime.now(),
+                              voucher: kind == 'cash_bank'
+                                  ? '#CB-${DateTime.now().millisecondsSinceEpoch % 10000}'
+                                  : 'ACC-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+                              particular: descCtrl.text.trim().isEmpty
+                                  ? (kind == 'cash_bank'
+                                      ? 'Cash & Bank $cashAction'
+                                      : cat)
+                                  : descCtrl.text.trim(),
+                              type: kind,
+                              account: kind == 'supplier_payment'
+                                  ? 'Payable'
+                                  : (method == 'Cash' ? 'Cash' : 'Bank'),
+                              method: method,
+                              category: kind == 'supplier_payment'
+                                  ? 'Payables'
+                                  : (kind == 'cash_bank' ? 'Transfer' : cat),
+                              debit: isDebit ? amt : 0,
+                              credit: isDebit ? 0 : amt,
+                            );
+                            setState(() => _entries.insert(0, entry));
+                            await _persistEntries();
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xff146bb5),
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            minimumSize: const Size.fromHeight(48),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            'Save Entry',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

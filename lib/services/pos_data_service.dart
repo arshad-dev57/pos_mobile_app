@@ -1,3 +1,4 @@
+import 'package:bisonstechs_pos_mobile/core/utils/pos_stock_policy.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../controllers/auth_controller.dart';
@@ -251,7 +252,22 @@ class PosDataService {
     }
     final local = await _sqlite.getCustomers(query: query);
     if (local.isNotEmpty) return local;
-    return _localDb.getCustomersCache();
+    final term = query.trim().toLowerCase();
+    if (term.isNotEmpty && _sqlite.isOpen &&
+        (await _sqlite.getCustomers(limit: 1)).isNotEmpty) {
+      return const [];
+    }
+    final cached = await _localDb.getCustomersCache();
+    if (term.isEmpty) return cached;
+    final separators = RegExp(r'[+()\s-]');
+    final digits = term.replaceAll(separators, '');
+    final phoneQuery = RegExp(r'^\d+$').hasMatch(digits);
+    return cached.where((row) {
+      final phone = (row['phone'] ?? '').toString();
+      return (phoneQuery && phone.replaceAll(separators, '').contains(digits)) ||
+          ['name', 'phone', 'email'].any((field) =>
+              (row[field] ?? '').toString().toLowerCase().contains(term));
+    }).toList();
   }
 
   Map<String, dynamic> _customerCloudPayload(Map<String, dynamic> payload) {
@@ -272,8 +288,25 @@ class PosDataService {
   }
 
   Future<ApiResponse<dynamic>> createCustomer(Map<String, dynamic> payload) async {
-    final id = (payload['id'] ?? 'local-cust-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final token = await _token();
+    if (token.isNotEmpty) {
+      final res = await _api.createCustomer(token, _customerCloudPayload(payload));
+      if (res.success && res.data is Map) {
+        final serverMap = Map<String, dynamic>.from(res.data as Map);
+        await _storeCustomer(serverMap);
+        return res;
+      }
+      if (res.status != null && !res.retryable) return res;
+    }
+    final id = payload['id'] ?? 'local-cust-${DateTime.now().millisecondsSinceEpoch}';
     final record = {...payload, 'id': id};
+    await _storeCustomer(record);
+    await _localDb.addCustomerActionToQueue({'action': 'upsert', 'payload': record});
+    return ApiResponse(success: true, data: record, message: 'Customer saved locally');
+  }
+
+  Future<void> _storeCustomer(Map<String, dynamic> record) async {
+    final id = (record['id'] ?? record['_id']).toString();
     await _sqlite.upsertCustomers([record]);
     final cached = await _localDb.getCustomersCache();
     final idx = cached.indexWhere((c) => c['id'].toString() == id);
@@ -283,19 +316,6 @@ class PosDataService {
       cached.insert(0, record);
     }
     await _localDb.saveCustomersCache(cached);
-
-    final token = await _token();
-    if (token.isNotEmpty) {
-      final res = await _api.createCustomer(token, _customerCloudPayload(payload));
-      if (res.success && res.data is Map) {
-        final serverMap = Map<String, dynamic>.from(res.data as Map);
-        await _sqlite.upsertCustomers([serverMap]);
-        return res;
-      }
-      if (res.status != null && !res.retryable) return res;
-    }
-    await _localDb.addCustomerActionToQueue({'action': 'upsert', 'payload': record});
-    return ApiResponse(success: true, data: record, message: 'Customer saved locally');
   }
 
   Future<ApiResponse<dynamic>> updateCustomer(
@@ -494,17 +514,172 @@ class PosDataService {
   }
 
   // ─── Sales, Held Sales & Returns ───────────────────────────────────────────
+  Future<Map<String, dynamic>?> versionedSale(Map<String, dynamic> sale) async {
+    if (sale['syncStatus'] != 'synced' || sale['updatedAt'] != null) {
+      return sale;
+    }
+    final result = await _api.getSale(await _token(), sale['id'].toString());
+    if (!result.success || result.data is! Map) return null;
+    final server = Map<String, dynamic>.from(result.data as Map);
+    if (server['updatedAt'] == null ||
+        server['status'] != 'Completed' ||
+        server['invoiceId'] != null ||
+        server['orderId'] != null) {
+      return null;
+    }
+    return {...server, 'syncStatus': 'synced'};
+  }
+
+  bool _changingSales = false;
+
+  static Map<String, double> stockChange(Map original, Map edited) {
+    final delta = <String, double>{};
+    void add(Map sale, int sign) {
+      for (final item in (sale['items'] as List).whereType<Map>()) {
+        final id = (item['productId'] ?? '').toString();
+        if (id.isEmpty || item['isCustom'] == true) continue;
+        final qty = double.parse('${item['quantity'] ?? item['qty']}');
+        final factor =
+            double.tryParse(
+              '${item['conversionFactor'] ?? item['salesConversionFactor']}',
+            ) ??
+            1;
+        final base =
+            double.tryParse('${item['baseQuantity']}') ??
+            qty * (factor > 0 ? factor : 1);
+        delta[id] = (delta[id] ?? 0) + sign * base;
+      }
+    }
+
+    add(original, 1);
+    add(edited, -1);
+    return delta..removeWhere((_, v) => v.abs() < 1e-9);
+  }
+
+  Future<ApiResponse<dynamic>> updateSale(
+    Map<String, dynamic> original,
+    Map<String, dynamic> payload, {
+    required PosStockPolicy stockPolicy,
+  }) async {
+    ApiResponse<dynamic> fail(String message) =>
+        ApiResponse(success: false, message: message);
+    if (_changingSales) return fail('Sales are syncing. Try again shortly.');
+    _changingSales = true;
+    try {
+      final id = original['id'];
+      if (id == null || (payload['items'] as List).isEmpty) {
+        return fail('Invalid sale.');
+      }
+      if ((await loadReturns()).any(
+        (r) => r['saleId'] == id || r['originalSaleId'] == id,
+      )) {
+        return fail('A sale with returns cannot be edited.');
+      }
+      final queue = await _localDb.getSalesQueue();
+      final index = queue.indexWhere((s) => s['id'] == id);
+      final pending = index >= 0;
+      if (pending &&
+              (original['syncStatus'] == 'synced' ||
+                  queue[index]['editedAt'] != original['editedAt']) ||
+          !pending && original['syncStatus'] != 'synced') {
+        return fail('This sale changed. Refresh the register and reopen it.');
+      }
+      final existing = pending ? queue[index] : original;
+      final edited = <String, dynamic>{
+        ...existing,
+        'customerId': null,
+        'customerPhone': null,
+        'deals': [],
+        ...payload,
+        for (final key in [
+          'shiftId',
+          'terminalId',
+          'locationId',
+          'id',
+          'invoiceNumber',
+          'createdAt',
+        ])
+          key: existing[key],
+        'editedAt': DateTime.now().toUtc().toIso8601String(),
+        'syncStatus': pending ? 'pending' : 'synced',
+      };
+      for (final key in [
+        'customer',
+        'totalAmount',
+        'discountAmount',
+        'taxAmount',
+        'customerEmail',
+        'invoiceTaxRate',
+      ]) {
+        edited.remove(key);
+      }
+      final delta = stockChange(existing, edited);
+      if (pending) {
+        final next = [...queue]..[index] = edited;
+        await _localDb.saveSalesQueue(next);
+      } else {
+        final token = await _token();
+        if (token.isEmpty) return fail('Sign in to update synced sales.');
+        final response = await _api.updateSale(token, id.toString(), {
+          ..._salePayloadForCloud(payload),
+          'expectedUpdatedAt': existing['updatedAt'],
+        });
+        if (!response.success) return response;
+        final saved = response.data as Map;
+        edited['updatedAt'] = saved['updatedAt'];
+      }
+      try {
+        await _sqlite.replaceSaleAndStock(edited, delta, stockPolicy);
+      } catch (_) {
+        if (pending) {
+          await _localDb.saveSalesQueue(queue);
+          rethrow;
+        }
+        return fail(
+          'Updated on server. Get from Cloud to refresh this device.',
+        );
+      }
+      if (delta.isNotEmpty) {
+        unawaited(StockAlertService.instance.checkAndNotify());
+      }
+      return ApiResponse(success: true, data: edited, message: 'Sale updated');
+    } finally {
+      _changingSales = false;
+    }
+  }
+
   /// Offline-first sale completion — mirrors accounting-desktop `pos:completeSale`.
   /// Always queues locally + deducts local stock, then syncs later via
   /// `/api/pos/sales/sync` (server skips location stock checks for offline sales).
-  Future<ApiResponse<dynamic>> completeSale(Map<String, dynamic> payload) async {
+  Future<ApiResponse<dynamic>> completeSale(
+    Map<String, dynamic> payload, {
+    required PosStockPolicy stockPolicy,
+  }) async {
+    if (_changingSales) {
+      return const ApiResponse(
+        success: false,
+        message: 'Sales are syncing. Try again shortly.',
+      );
+    }
+    _changingSales = true;
+    try {
+      return await _saveNewSale(payload, stockPolicy);
+    } finally {
+      _changingSales = false;
+    }
+  }
+
+  Future<ApiResponse<dynamic>> _saveNewSale(
+    Map<String, dynamic> payload,
+    PosStockPolicy stockPolicy,
+  ) async {
     final localSale = await _localDb.addSaleToQueue({
       ...payload,
       'id': (payload['id'] ?? '').toString().trim().isNotEmpty
           ? payload['id']
           : 'local-sale-${DateTime.now().millisecondsSinceEpoch}',
-      'createdAt':
-          (payload['createdAt'] ?? DateTime.now().toIso8601String()).toString(),
+      'createdAt': (payload['createdAt'] ?? DateTime.now().toIso8601String())
+          .toString(),
     });
     // Persist to local_sales history so Sales/Reports/Dashboard stay local-only.
     try {
@@ -512,7 +687,7 @@ class PosDataService {
     } catch (err) {
       debugPrint('[Sale] local_sales persist failed: $err');
     }
-    await _deductLocalStock(localSale);
+    await _deductLocalStock(localSale, stockPolicy);
     debugPrint(
       '[Sale] saved locally id=${localSale['id']} inv=${localSale['invoiceNumber']} loc=${localSale['locationId']}',
     );
@@ -525,7 +700,10 @@ class PosDataService {
   }
 
   /// Deducts sold quantities from local SQLite so offline POS stays accurate.
-  Future<void> _deductLocalStock(Map<String, dynamic> payload) async {
+  Future<void> _deductLocalStock(
+    Map<String, dynamic> payload,
+    PosStockPolicy policy,
+  ) async {
     final rawItems = payload['items'];
     if (rawItems is! List) return;
     for (final item in rawItems.whereType<Map>()) {
@@ -539,7 +717,7 @@ class PosDataService {
           ? (double.tryParse('${item['baseQuantity']}') ?? qty * factor)
           : qty * (factor <= 0 ? 1 : factor);
       if (pid.isNotEmpty && baseQty > 0) {
-        await _sqlite.adjustProductStock(pid, -baseQty);
+        await _sqlite.adjustProductStock(pid, -baseQty, policy: policy, sale: true);
       }
     }
     unawaited(StockAlertService.instance.checkAndNotify());
@@ -1226,7 +1404,8 @@ class PosDataService {
             final id = (sale['id'] ?? '').toString();
             if (!syncedSet.contains(id)) continue;
             try {
-              await _sqlite.addLocalSale({...sale, 'syncStatus': 'synced'});
+              final result = saleResults.whereType<Map>().firstWhere((r)=>r['id']==id);
+              await _sqlite.addLocalSale({...sale, 'syncStatus': 'synced','updatedAt':result['updatedAt']});
               await _sqlite.markLocalSaleSynced(id);
             } catch (_) {/* ignore */}
           }
@@ -1293,8 +1472,13 @@ class PosDataService {
       return pending.isEmpty;
     }
 
-    final salesOk = await pushSalesQueue();
-    if (!salesOk) allOk = false;
+    if (_changingSales) return false;
+    _changingSales = true;
+    try {
+      if (!await pushSalesQueue()) allOk = false;
+    } finally {
+      _changingSales = false;
+    }
 
     // 3. Offline returns — same idempotent sales/sync path as desktop (type RETURN).
     final returnsQueue = await _localDb.getReturnsQueue();

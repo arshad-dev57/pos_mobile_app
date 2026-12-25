@@ -1,3 +1,7 @@
+import 'package:intl/intl.dart';
+import 'package:pdf/widgets.dart' as pw;
+import '../services/invoice_share_service.dart';
+import 'sell_screen.dart';
 import 'package:flutter/material.dart';
 
 import '../models/pos_deal.dart';
@@ -92,6 +96,33 @@ class _SaleRow {
   double get qtyTotal => items.fold(0.0, (s, i) => s + i.qty);
   double get costTotal => items.fold(0.0, (s, i) => s + i.qty * i.costPrice);
   double get profit => total - costTotal;
+  String get shortDate => createdAt == null
+      ? '—'
+      : _SalesScreenState._day.format(createdAt!.toLocal());
+  String get displayName =>
+      [
+        '',
+        'walk-in',
+        'walk-in customer',
+        'walk in',
+      ].contains(customerName.trim().toLowerCase())
+      ? 'Cash Sale'
+      : customerName;
+  double get balance => creditDue.clamp(0, double.infinity).toDouble();
+  String get status => balance < .005 ? 'Paid' : 'Unpaid';
+  double get creditDue {
+    final credit = payments.where((p) => p.method.toLowerCase() == 'credit');
+    return _numVal(
+      raw['balanceDue'],
+      credit.isEmpty
+          ? total -
+                _numVal(
+                  raw['amountPaid'] ?? raw['paidAmount'],
+                  isCredit ? 0 : total,
+                )
+          : credit.fold<double>(0, (n, p) => n + p.amount),
+    );
+  }
 
   String get dealsSummary => deals.entries
       .map((deal) => deal.value == 1 ? deal.key : '${deal.key} × ${deal.value}')
@@ -121,8 +152,18 @@ class _SaleRow {
     final d = createdAt;
     if (d == null) return '—';
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     final h = d.hour == 0 ? 12 : (d.hour > 12 ? d.hour - 12 : d.hour);
     final m = d.minute.toString().padLeft(2, '0');
@@ -146,10 +187,7 @@ class _SaleRow {
       final qty = _numVal(i['quantity'] ?? i['qty'], 1);
       final price = _numVal(i['unitPrice'] ?? i['price'], 0);
       final cost = _numVal(i['costPrice'] ?? i['cost'], 0);
-      final line = _numVal(
-        i['lineTotal'] ?? i['total'],
-        qty * price,
-      );
+      final line = _numVal(i['lineTotal'] ?? i['total'], qty * price);
       return _SaleLine(
         name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
         sku: (i['sku'] ?? i['barcode'] ?? '').toString(),
@@ -175,34 +213,41 @@ class _SaleRow {
     final cashierFirst = (userMap?['firstName'] ?? '').toString().trim();
     final cashierLast = (userMap?['lastName'] ?? '').toString().trim();
     final cashierFull = '$cashierFirst $cashierLast'.trim();
-    final cashier = (r['cashierName'] ??
-            (cashierFull.isNotEmpty
-                ? cashierFull
-                : (userMap?['name'] ?? userMap?['email'] ?? 'Cashier')))
-        .toString()
-        .trim();
+    final cashier =
+        (r['cashierName'] ??
+                (cashierFull.isNotEmpty
+                    ? cashierFull
+                    : (userMap?['name'] ?? userMap?['email'] ?? 'Cashier')))
+            .toString()
+            .trim();
 
-    final isCredit = r['isCredit'] == true ||
+    final isCredit =
+        _numVal(r['balanceDue'], 0) > 0 ||
+        r['isCredit'] == true ||
         (r['paymentMethod'] ?? '').toString().toLowerCase() == 'credit' ||
         payments.any((p) => p.method.toLowerCase() == 'credit');
 
-    final inv = (r['invoiceNumber'] ??
-            r['orderNumber'] ??
-            r['id'] ??
-            r['_id'] ??
-            '—')
-        .toString();
+    final inv =
+        (r['invoiceNumber'] ?? r['orderNumber'] ?? r['id'] ?? r['_id'] ?? '—')
+            .toString();
 
     return _SaleRow(
       id: (r['id'] ?? r['_id'] ?? inv).toString(),
       invoiceNumber: inv,
-      createdAt:
-          DateTime.tryParse((r['createdAt'] ?? r['date'] ?? '').toString()),
-      customerName:
-          (r['customerName'] ?? custMap?['name'] ?? 'Walk-in').toString(),
+      createdAt: DateTime.tryParse(
+        (r['createdAt'] ?? r['date'] ?? '').toString(),
+      ),
+      customerName: (r['customerName'] ?? custMap?['name'] ?? 'Walk-in')
+          .toString(),
       cashierName: cashier.isEmpty ? 'Cashier' : cashier,
-      discount: _numVal(r['discountAmount'] ?? r['discount'], 0),
-      tax: _numVal(r['taxAmount'] ?? r['totalTax'] ?? r['tax'], 0),
+      discount: _numVal(
+        r['discountAmount'] ?? r['discountTotal'] ?? r['discount'],
+        0,
+      ),
+      tax: _numVal(
+        r['taxAmount'] ?? r['taxTotal'] ?? r['totalTax'] ?? r['tax'],
+        0,
+      ),
       total: _numVal(r['totalAmount'] ?? r['grandTotal'] ?? r['total'], 0),
       isCredit: isCredit,
       items: items,
@@ -224,7 +269,8 @@ class _CashierStat {
 // ── Sales Register Screen (mirrors accounting-desktop #tab-sales) ───────
 class SalesScreen extends StatefulWidget {
   final bool embedded;
-  const SalesScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const SalesScreen({super.key, this.embedded = true, this.onBack});
 
   @override
   State<SalesScreen> createState() => _SalesScreenState();
@@ -234,12 +280,14 @@ class _SalesScreenState extends State<SalesScreen> {
   final _searchCtrl = TextEditingController();
   String _search = '';
   DateTime? _dateFrom = BusinessDay.periodStart();
-  DateTime? _dateTo =
-      BusinessDay.periodEnd().subtract(const Duration(milliseconds: 1));
+  DateTime? _dateTo = BusinessDay.periodEnd().subtract(
+    const Duration(milliseconds: 1),
+  );
   int _pageSize = 25;
   int _page = 1;
   bool _loading = false;
   List<_SaleRow> _allSales = const [];
+
   /// Selected sale ids (header checkbox = select all visible invoices).
   final Set<String> _selectedIds = {};
   bool _whatsAppOn = false;
@@ -303,15 +351,18 @@ class _SalesScreenState extends State<SalesScreen> {
       return;
     }
     final maps = rows.map((s) => s.raw).toList();
-    final phone = (rows.first.raw['customerPhone'] ??
-            (rows.first.raw['customer'] is Map
-                ? (rows.first.raw['customer'] as Map)['phone']
-                : '') ??
-            '')
-        .toString();
+    final phone =
+        (rows.first.raw['customerPhone'] ??
+                (rows.first.raw['customer'] is Map
+                    ? (rows.first.raw['customer'] as Map)['phone']
+                    : '') ??
+                '')
+            .toString();
     await showWhatsAppShareSheet(
       context: context,
-      title: rows.length == 1 ? 'Send sale on WhatsApp' : 'Send sales on WhatsApp',
+      title: rows.length == 1
+          ? 'Send sale on WhatsApp'
+          : 'Send sales on WhatsApp',
       phone: phone,
       message: WhatsAppShareService.instance.saleMessage(maps),
       note: 'WhatsApp chat will open with the selected sale details.',
@@ -319,7 +370,9 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   List<_SaleRow> get _filtered {
+    final status = _wide ? 'All' : _status;
     return _allSales.where((s) {
+      if (status != 'All' && s.status != status) return false;
       if (_dateFrom != null && s.createdAt != null) {
         if (s.createdAt!.isBefore(_dateFrom!)) return false;
       }
@@ -328,8 +381,10 @@ class _SalesScreenState extends State<SalesScreen> {
       }
       if (_search.isNotEmpty) {
         final q = _search;
-        final hit = s.invoiceNumber.toLowerCase().contains(q) ||
+        final hit =
+            s.invoiceNumber.toLowerCase().contains(q) ||
             s.customerName.toLowerCase().contains(q) ||
+            s.displayName.toLowerCase().contains(q) ||
             s.cashierName.toLowerCase().contains(q) ||
             s.dealsSummary.toLowerCase().contains(q) ||
             s.items.any(
@@ -357,8 +412,7 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   Future<void> _pickDate({required bool isFrom}) async {
-    final initial =
-        (isFrom ? _dateFrom : _dateTo) ?? DateTime.now();
+    final initial = (isFrom ? _dateFrom : _dateTo) ?? DateTime.now();
     final picked = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -403,20 +457,26 @@ class _SalesScreenState extends State<SalesScreen> {
     final totalInvoices = visible.length;
     final grossSales = visible.fold(0.0, (s, r) => s + r.total);
     final estProfit = visible.fold(0.0, (s, r) => s + r.profit);
-    final creditSales =
-        visible.where((r) => r.isCredit).fold(0.0, (s, r) => s + r.total);
+    final creditSales = visible
+        .where((r) => r.isCredit)
+        .fold(0.0, (s, r) => s + r.creditDue);
 
     final byUser = <String, _CashierStat>{};
     for (final s in visible) {
       final stat = byUser.putIfAbsent(
-          s.cashierName, () => _CashierStat(s.cashierName));
+        s.cashierName,
+        () => _CashierStat(s.cashierName),
+      );
       stat.count += 1;
       stat.total += s.total;
-      if (s.isCredit) stat.credit += s.total;
+      if (s.isCredit) stat.credit += s.creditDue;
     }
     final cashiers = byUser.values.toList()
       ..sort((a, b) => b.total.compareTo(a.total));
 
+    if (!_wide) {
+      return _mobileList(visible, grossSales, estProfit, creditSales, cashiers);
+    }
     final pages = (totalInvoices / _pageSize).ceil().clamp(1, 9999);
     final currentPage = _page.clamp(1, pages);
     final start = (currentPage - 1) * _pageSize;
@@ -481,7 +541,8 @@ class _SalesScreenState extends State<SalesScreen> {
                 side: const BorderSide(color: SalesColors.line),
                 backgroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10)),
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
             ),
           ],
@@ -500,7 +561,7 @@ class _SalesScreenState extends State<SalesScreen> {
               (
                 'Est. profit',
                 _pkr(estProfit),
-                estProfit >= 0 ? SalesColors.green : SalesColors.red
+                estProfit >= 0 ? SalesColors.green : SalesColors.red,
               ),
               ('Credit sales', _pkr(creditSales), SalesColors.orange),
               ('Cashiers', '${cashiers.length}', SalesColors.purple),
@@ -510,10 +571,7 @@ class _SalesScreenState extends State<SalesScreen> {
               runSpacing: gap,
               children: [
                 for (final k in kpis)
-                  SizedBox(
-                    width: w,
-                    child: _kpiCard(k.$1, k.$2, k.$3),
-                  ),
+                  SizedBox(width: w, child: _kpiCard(k.$1, k.$2, k.$3)),
               ],
             );
           },
@@ -556,8 +614,9 @@ class _SalesScreenState extends State<SalesScreen> {
                     onTap: () => setState(() {
                       final now = DateTime.now();
                       _dateFrom = BusinessDay.periodStart(now);
-                      _dateTo = BusinessDay.periodEnd(now)
-                          .subtract(const Duration(milliseconds: 1));
+                      _dateTo = BusinessDay.periodEnd(
+                        now,
+                      ).subtract(const Duration(milliseconds: 1));
                       _page = 1;
                     }),
                   ),
@@ -589,7 +648,9 @@ class _SalesScreenState extends State<SalesScreen> {
                         filled: true,
                         fillColor: SalesColors.bg,
                         contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 10),
+                          horizontal: 10,
+                          vertical: 10,
+                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(10),
                           borderSide: const BorderSide(color: SalesColors.line),
@@ -617,7 +678,8 @@ class _SalesScreenState extends State<SalesScreen> {
                   ),
                   FilterChip(
                     label: Text('Select all (${_selectedIds.length})'),
-                    selected: visible.isNotEmpty &&
+                    selected:
+                        visible.isNotEmpty &&
                         visible.every((s) => _selectedIds.contains(s.id)),
                     onSelected: (v) => _toggleSelectAllVisible(visible, v),
                   ),
@@ -640,18 +702,8 @@ class _SalesScreenState extends State<SalesScreen> {
                     ),
                   ),
                 )
-              else if (_wide)
-                _desktopTable(pageRows, visible)
               else
-                Column(
-                  children: [
-                    for (final s in pageRows) ...[
-                      _mobileSaleCard(s),
-                      const SizedBox(height: 10),
-                    ],
-                  ],
-                ),
-
+                _desktopTable(pageRows, visible),
               if (visible.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Wrap(
@@ -662,7 +714,9 @@ class _SalesScreenState extends State<SalesScreen> {
                     Text(
                       'Showing ${start + 1} to $end of $totalInvoices entries',
                       style: const TextStyle(
-                          fontSize: 12.5, color: SalesColors.muted),
+                        fontSize: 12.5,
+                        color: SalesColors.muted,
+                      ),
                     ),
                     Row(
                       mainAxisSize: MainAxisSize.min,
@@ -678,7 +732,9 @@ class _SalesScreenState extends State<SalesScreen> {
                           child: Text(
                             'Page $currentPage / $pages',
                             style: const TextStyle(
-                                fontSize: 12.5, fontWeight: FontWeight.w600),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                         OutlinedButton(
@@ -711,9 +767,10 @@ class _SalesScreenState extends State<SalesScreen> {
               const Text(
                 'By cashier',
                 style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: SalesColors.ink),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: SalesColors.ink,
+                ),
               ),
               const SizedBox(height: 10),
               if (cashiers.isEmpty)
@@ -741,16 +798,28 @@ class _SalesScreenState extends State<SalesScreen> {
                     ],
                     rows: [
                       for (final c in cashiers)
-                        DataRow(cells: [
-                          DataCell(Text(c.name,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600))),
-                          DataCell(Text('${c.count}')),
-                          DataCell(Text(_pkr(c.total),
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700))),
-                          DataCell(Text(_pkr(c.credit))),
-                        ]),
+                        DataRow(
+                          cells: [
+                            DataCell(
+                              Text(
+                                c.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            DataCell(Text('${c.count}')),
+                            DataCell(
+                              Text(
+                                _pkr(c.total),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            DataCell(Text(_pkr(c.credit))),
+                          ],
+                        ),
                     ],
                   ),
                 ),
@@ -785,18 +854,24 @@ class _SalesScreenState extends State<SalesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: SalesColors.muted)),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: SalesColors.muted,
+            ),
+          ),
           const SizedBox(height: 5),
           Text(
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                fontSize: 16, fontWeight: FontWeight.w800, color: color),
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
           ),
         ],
       ),
@@ -818,14 +893,20 @@ class _SalesScreenState extends State<SalesScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.calendar_today_rounded,
-                size: 14, color: SalesColors.ink),
+            const Icon(
+              Icons.calendar_today_rounded,
+              size: 14,
+              color: SalesColors.ink,
+            ),
             const SizedBox(width: 6),
-            Text(label,
-                style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: SalesColors.ink)),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: SalesColors.ink,
+              ),
+            ),
           ],
         ),
       ),
@@ -869,13 +950,14 @@ class _SalesScreenState extends State<SalesScreen> {
     final grandTotal = allVisible.fold(0.0, (n, s) => n + s.total);
     final grandProfit = allVisible.fold(0.0, (n, s) => n + s.profit);
 
-    final selectedVisible =
-        allVisible.where((s) => _selectedIds.contains(s.id)).length;
+    final selectedVisible = allVisible
+        .where((s) => _selectedIds.contains(s.id))
+        .length;
     final bool? headerSelectValue = allVisible.isEmpty
         ? false
         : (selectedVisible == allVisible.length
-            ? true
-            : (selectedVisible == 0 ? false : null));
+              ? true
+              : (selectedVisible == 0 ? false : null));
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -924,36 +1006,43 @@ class _SalesScreenState extends State<SalesScreen> {
                       color: SalesColors.brand,
                     ),
                   ),
-                  onTap: () => _openSaleDetail(s),
+                  onTap: () => _editSale(s),
                 ),
                 DataCell(
                   Text(s.dateFormatted, style: const TextStyle(fontSize: 12)),
-                  onTap: () => _openSaleDetail(s),
+                  onTap: () => _editSale(s),
                 ),
-                DataCell(
-                  Text(s.customerName),
-                  onTap: () => _openSaleDetail(s),
-                ),
+                DataCell(Text(s.customerName), onTap: () => _editSale(s)),
                 DataCell(
                   SizedBox(
                     width: 150,
-                    child: Text(s.itemsSummary, overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      s.itemsSummary,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  onTap: () => _openSaleDetail(s),
+                  onTap: () => _editSale(s),
                 ),
                 DataCell(Text(s.qtyTotal.toStringAsFixed(0))),
-                DataCell(Text(
-                    s.discount > 0 ? '-${_pkr(s.discount)}' : '—')),
+                DataCell(Text(s.discount > 0 ? '-${_pkr(s.discount)}' : '—')),
                 DataCell(Text(s.tax > 0 ? _pkr(s.tax) : '—')),
-                DataCell(Text(_pkr(s.total),
-                    style: const TextStyle(fontWeight: FontWeight.w800))),
-                DataCell(Text(
-                  _pkr(s.profit),
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: s.profit >= 0 ? SalesColors.green : SalesColors.red,
+                DataCell(
+                  Text(
+                    _pkr(s.total),
+                    style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
-                )),
+                ),
+                DataCell(
+                  Text(
+                    _pkr(s.profit),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: s.profit >= 0
+                          ? SalesColors.green
+                          : SalesColors.red,
+                    ),
+                  ),
+                ),
                 DataCell(Text(s.paymentLabel)),
                 DataCell(Text(s.cashierName)),
               ],
@@ -962,19 +1051,35 @@ class _SalesScreenState extends State<SalesScreen> {
             color: WidgetStateProperty.all(SalesColors.bg),
             cells: [
               const DataCell(SizedBox.shrink()),
-              const DataCell(Text('Page total',
-                  style: TextStyle(fontWeight: FontWeight.w800))),
+              const DataCell(
+                Text(
+                  'Page total',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
               const DataCell(Text('')),
               const DataCell(Text('')),
               const DataCell(Text('')),
-              DataCell(Text(pageQty.toStringAsFixed(0),
-                  style: const TextStyle(fontWeight: FontWeight.w700))),
+              DataCell(
+                Text(
+                  pageQty.toStringAsFixed(0),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
               DataCell(Text(_pkr(pageDisc))),
               DataCell(Text(_pkr(pageTax))),
-              DataCell(Text(_pkr(pageTotal),
-                  style: const TextStyle(fontWeight: FontWeight.w800))),
-              DataCell(Text(_pkr(pageProfit),
-                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              DataCell(
+                Text(
+                  _pkr(pageTotal),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+              DataCell(
+                Text(
+                  _pkr(pageProfit),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
               const DataCell(Text('')),
               const DataCell(Text('')),
             ],
@@ -983,19 +1088,35 @@ class _SalesScreenState extends State<SalesScreen> {
             color: WidgetStateProperty.all(const Color(0xFFEFF6FF)),
             cells: [
               const DataCell(SizedBox.shrink()),
-              DataCell(Text('Grand total (${allVisible.length})',
-                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              DataCell(
+                Text(
+                  'Grand total (${allVisible.length})',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
               const DataCell(Text('')),
               const DataCell(Text('')),
               const DataCell(Text('')),
-              DataCell(Text(grandQty.toStringAsFixed(0),
-                  style: const TextStyle(fontWeight: FontWeight.w700))),
+              DataCell(
+                Text(
+                  grandQty.toStringAsFixed(0),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
               DataCell(Text(_pkr(grandDisc))),
               DataCell(Text(_pkr(grandTax))),
-              DataCell(Text(_pkr(grandTotal),
-                  style: const TextStyle(fontWeight: FontWeight.w800))),
-              DataCell(Text(_pkr(grandProfit),
-                  style: const TextStyle(fontWeight: FontWeight.w800))),
+              DataCell(
+                Text(
+                  _pkr(grandTotal),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+              DataCell(
+                Text(
+                  _pkr(grandProfit),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
               const DataCell(Text('')),
               const DataCell(Text('')),
             ],
@@ -1005,80 +1126,618 @@ class _SalesScreenState extends State<SalesScreen> {
     );
   }
 
-  Widget _mobileSaleCard(_SaleRow s) {
-    return InkWell(
-      onTap: () => _openSaleDetail(s),
-      borderRadius: BorderRadius.circular(18),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: SalesColors.line),
+  static const _ink = Color(0xff393c50);
+  static const _hint = Color(0xff797f95);
+  static final _money = NumberFormat("'Rs '#,##0.00", 'en_US');
+  static final _day = DateFormat('d MMM, yy', 'en_US');
+  bool _searching = false;
+  String _status = 'All';
+  String _period = 'Today';
+
+  Future<void> _chooseFilter(bool dates) async {
+    final options = dates
+        ? ['Today', 'Yesterday', 'All dates', 'Custom range']
+        : ['All', 'Paid', 'Unpaid'];
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                dates ? 'Sale date' : 'Payment status',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              if (dates)
+                const Padding(
+                  padding: EdgeInsets.all(10),
+                  child: Text('Business days start at 10 AM'),
+                ),
+              for (final option in options)
+                ListTile(
+                  title: Text(option),
+                  selected: option == (dates ? _period : _status),
+                  trailing: option == (dates ? _period : _status)
+                      ? const Icon(Icons.check_circle)
+                      : null,
+                  onTap: () => Navigator.pop(ctx, option),
+                ),
+            ],
+          ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      ),
+    );
+    if (!mounted || choice == null) return;
+    DateTime? from, to;
+    if (dates && choice == 'Custom range') {
+      final range = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2020),
+        lastDate: DateTime(2035, 12, 31),
+      );
+      if (!mounted || range == null) return;
+      DateTime boundary(DateTime d, int offset) =>
+          DateTime(d.year, d.month, d.day + offset, BusinessDay.startHour);
+      from = boundary(range.start, 0);
+      to = boundary(range.end, 1);
+    } else if (dates && choice != 'All dates') {
+      from = choice == 'Today'
+          ? BusinessDay.periodStart()
+          : BusinessDay.previousPeriodStart();
+      to = BusinessDay.periodEnd(from);
+    }
+    setState(() {
+      if (dates) {
+        _period = choice;
+        _dateFrom = from;
+        _dateTo = to?.subtract(const Duration(microseconds: 1));
+      } else {
+        _status = choice;
+      }
+      _selectedIds.clear();
+      _page = 1;
+    });
+  }
+
+  Future<void> _sharePdf(List<_SaleRow> rows, {bool register = false}) async {
+    final box = context.findRenderObject() as RenderBox;
+    final origin = box.localToGlobal(Offset.zero) & box.size;
+    try {
+      if (register) {
+        final doc = pw.Document();
+        doc.addPage(
+          pw.MultiPage(
+            maxPages: rows.length + 2,
+            build: (_) => [
+              pw.Header(text: 'Sale list'),
+              pw.Text(
+                'Total Sale   ${_money.format(rows.fold<double>(0, (n, s) => n + s.total))}',
+              ),
+              pw.SizedBox(height: 14),
+              pw.TableHelper.fromTextArray(
+                headers: [
+                  'Invoice',
+                  'Date',
+                  'Customer',
+                  'Status',
+                  'Amount',
+                  'Balance',
+                ],
+                data: [
+                  for (final s in rows)
+                    [
+                      s.invoiceNumber,
+                      s.shortDate,
+                      s.displayName,
+                      s.status,
+                      _money.format(s.total),
+                      _money.format(s.balance),
+                    ],
+                ],
+                cellStyle: const pw.TextStyle(fontSize: 9),
+                headerStyle: pw.TextStyle(
+                  fontSize: 10,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+        );
+        final bytes = await doc.save();
+        if (mounted) {
+          await InvoiceShareService.share(bytes, 'Sale-list', origin);
+        }
+      } else {
+        final service = SalePrintService.instance;
+        final bytes = await service.buildInvoices([
+          service.saleFromMap(rows.single.raw),
+        ]);
+        if (mounted) {
+          await InvoiceShareService.share(
+            bytes,
+            rows.single.invoiceNumber,
+            origin,
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) _toast('Unable to share PDF. Please try again.');
+    }
+  }
+
+  Future<void> _addSale() async {
+    if (!AuthController.instance.canViewNavIndex(1)) {
+      _toast('You do not have permission for New Sale');
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SellScreen(embedded: false)),
+    );
+    if (mounted) await _loadSales();
+  }
+
+  Widget _mobileList(
+    List<_SaleRow> rows,
+    double gross,
+    double profit,
+    double credit,
+    List<_CashierStat> cashiers,
+  ) {
+    final selecting = _selectedIds.isNotEmpty;
+    void search(String value) => setState(() {
+      _search = value.trim().toLowerCase();
+      _selectedIds.clear();
+    });
+    void summary() => showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
           children: [
-            Row(
-              children: [
-                Checkbox(
-                  value: _selectedIds.contains(s.id),
-                  onChanged: (v) => _toggleSaleSelected(s.id, v),
-                ),
-                Expanded(
-                  child: Text(
-                    s.invoiceNumber,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: SalesColors.brand,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-                Text(
-                  _pkr(s.total),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14.5,
-                    color: SalesColors.ink,
-                  ),
-                ),
-              ],
+            ListTile(
+              title: Text('${rows.length} invoices'),
+              trailing: Text(_money.format(gross)),
             ),
-            const SizedBox(height: 4),
-            Text(
-              '${s.customerName} · ${s.itemsSummary}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12.5, color: SalesColors.ink),
+            ListTile(
+              title: const Text('Estimated profit'),
+              trailing: Text(_money.format(profit)),
             ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${s.dateFormatted} · ${s.paymentLabel} · ${s.cashierName}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style:
-                        const TextStyle(fontSize: 11.5, color: SalesColors.muted),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'Profit: ${_pkr(s.profit)}',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: s.profit >= 0 ? SalesColors.green : SalesColors.red,
-                  ),
-                ),
-              ],
+            ListTile(
+              title: const Text('Credit due'),
+              trailing: Text(_money.format(credit)),
             ),
+            const Divider(),
+            for (final c in cashiers)
+              ListTile(
+                title: Text(c.name),
+                subtitle: Text(
+                  '${c.count} sales · Credit ${_money.format(c.credit)}',
+                ),
+                trailing: Text(_money.format(c.total)),
+              ),
           ],
         ),
       ),
     );
+    Widget filter(IconData icon, String name, bool dates) => TextButton.icon(
+      style: TextButton.styleFrom(
+        backgroundColor: const Color(0xffedf6ff),
+        foregroundColor: const Color(0xff146bb5),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        minimumSize: const Size(0, 32),
+        textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+      onPressed: () => _chooseFilter(dates),
+      icon: Icon(icon, size: 15),
+      label: Text(name),
+    );
+    return Scaffold(
+      backgroundColor: const Color(0xffe5f3ff),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        titleSpacing: 0,
+        centerTitle: false,
+        leading: selecting
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(_selectedIds.clear),
+              )
+            : BackButton(onPressed: widget.onBack),
+        title: selecting
+            ? Text(
+                '${_selectedIds.length} selected',
+                style: const TextStyle(fontSize: 16),
+              )
+            : _searching
+            ? TextField(
+                controller: _searchCtrl,
+                autofocus: true,
+                onChanged: search,
+                decoration: const InputDecoration(
+                  hintText: 'Invoice, customer or item',
+                  border: InputBorder.none,
+                ),
+              )
+            : const Text(
+                'Sale list',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+        actions: selecting
+            ? [
+                IconButton(
+                  tooltip: 'Select all',
+                  onPressed: () => _toggleSelectAllVisible(rows, true),
+                  icon: const Icon(Icons.select_all),
+                ),
+                IconButton(
+                  tooltip: 'Print selected',
+                  onPressed: _printSelected,
+                  icon: const Icon(Icons.print_outlined),
+                ),
+                if (_whatsAppOn)
+                  IconButton(
+                    tooltip: 'WhatsApp',
+                    onPressed: () => _whatsAppSelected(),
+                    icon: const Icon(Icons.chat_outlined),
+                  ),
+              ]
+            : [
+                IconButton(
+                  tooltip: _searching ? 'Close search' : 'Search',
+                  icon: Icon(
+                    _searching ? Icons.close : Icons.search,
+                    color: _hint,
+                  ),
+                  onPressed: () {
+                    _searchCtrl.clear();
+                    search('');
+                    setState(() => _searching = !_searching);
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Share sale list PDF',
+                  onPressed: rows.isEmpty
+                      ? null
+                      : () => _sharePdf(rows, register: true),
+                  icon: const Icon(
+                    Icons.picture_as_pdf,
+                    color: Color(0xffdd493f),
+                  ),
+                ),
+              ],
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton:
+          selecting || MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : FloatingActionButton.extended(
+              shape: const StadiumBorder(),
+              backgroundColor: const Color(0xffed1539),
+              foregroundColor: Colors.white,
+              onPressed: _addSale,
+              icon: const Icon(Icons.add),
+              label: const Text(
+                'Add Sale',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
+          ),
+        ),
+        child: RefreshIndicator(
+          onRefresh: _loadSales,
+          child: ListView.builder(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(9, 12, 9, 100),
+            itemCount: rows.isEmpty || _loading ? 2 : rows.length + 1,
+            itemBuilder: (_, i) {
+              if (i == 0) {
+                return _panel(
+                  InkWell(
+                    onTap: summary,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            alignment: WrapAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Total Sale',
+                                    style: TextStyle(
+                                      color: _hint,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  Text(
+                                    _money.format(gross),
+                                    style: const TextStyle(
+                                      color: _ink,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Wrap(
+                                spacing: 6,
+                                children: [
+                                  filter(
+                                    Icons.calendar_today_outlined,
+                                    _period == 'Custom range'
+                                        ? 'Dates'
+                                        : _period,
+                                    true,
+                                  ),
+                                  filter(
+                                    Icons.tune,
+                                    _status == 'All' ? 'Status' : _status,
+                                    false,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          if (_period == 'Custom range')
+                            Text(
+                              '${_day.format(_dateFrom!)} – ${_day.format(BusinessDay.periodStart(_dateTo!))}',
+                              style: const TextStyle(
+                                color: _hint,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }
+              if (_loading) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (rows.isEmpty) {
+                return const Center(
+                  child: Text('No sales match these filters.'),
+                );
+              }
+              return _mobileSaleCard(rows[i - 1]);
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _panel(Widget child) => Card(
+    margin: const EdgeInsets.only(bottom: 11),
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    clipBehavior: Clip.antiAlias,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    child: child,
+  );
+
+  Widget _mobileSaleCard(_SaleRow s) {
+    final paid = s.status == 'Paid';
+    final selected = _selectedIds.contains(s.id);
+    void toggle() => _toggleSaleSelected(s.id, !selected);
+    const muted = TextStyle(fontSize: 12, color: _hint);
+    return _panel(
+      InkWell(
+        onLongPress: toggle,
+        onTap: _selectedIds.isEmpty ? () => _editSale(s) : toggle,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(11, 10, 0, 0),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 11),
+                child: Row(
+                  children: [
+                    if (selected)
+                      const Icon(
+                        Icons.check_circle,
+                        color: Colors.blue,
+                        size: 19,
+                      ),
+                    Expanded(
+                      flex: 3,
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              s.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: _ink, fontSize: 15),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: paid
+                                  ? const Color(0xffd2f3ea)
+                                  : const Color(0xfffff2dc),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                s.status.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: paid
+                                      ? const Color(0xff008c69)
+                                      : const Color(0xffbc7000),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        s.invoiceNumber,
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 3),
+              Padding(
+                padding: const EdgeInsets.only(right: 11),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _money.format(s.total),
+                        style: const TextStyle(
+                          color: _ink,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(s.shortDate, style: muted),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              IconTheme(
+                data: const IconThemeData(color: _hint, size: 20),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Balance: ${_money.format(s.balance)}',
+                        style: muted,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Print',
+                      onPressed: () async {
+                        try {
+                          await SalePrintService.instance.printSale(s.raw);
+                        } catch (_) {
+                          if (mounted) _toast('Unable to print sale');
+                        }
+                      },
+                      icon: const Icon(Icons.print_outlined),
+                    ),
+                    IconButton(
+                      tooltip: 'Share invoice',
+                      onPressed: () => _sharePdf([s]),
+                      icon: const Icon(Icons.shortcut),
+                    ),
+                    PopupMenuButton<String>(
+                      onSelected: (action) {
+                        if (action == 'details') _openSaleDetail(s);
+                        if (action == 'select') toggle();
+                        if (action == 'chat') _whatsAppSelected(single: s);
+                      },
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                          value: 'details',
+                          child: Text('Sale details'),
+                        ),
+                        PopupMenuItem(
+                          value: 'select',
+                          child: Text(selected ? 'Deselect' : 'Select'),
+                        ),
+                        if (_whatsAppOn)
+                          const PopupMenuItem(
+                            value: 'chat',
+                            child: Text('WhatsApp'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editSale(_SaleRow sale) async {
+    if (!AuthController.instance.canViewNavIndex(1) ||
+        sale.items.isEmpty ||
+        sale.payments.where((p) => p.method.toLowerCase() != 'credit').length >
+            2 ||
+        sale.raw['invoiceId'] != null ||
+        sale.raw['orderId'] != null ||
+        [
+          'cancelled',
+          'returned',
+          'voided',
+        ].contains('${sale.raw['status']}'.toLowerCase())) {
+      _openSaleDetail(sale);
+      return;
+    }
+    if (sale.raw['syncStatus'] == 'synced' &&
+        !AuthController.instance.isManagerUser()) {
+      _toast('Only managers or admins can edit synced sales.');
+      _openSaleDetail(sale);
+      return;
+    }
+    final original = await PosDataService.instance.versionedSale(sale.raw);
+    if (!mounted) return;
+    if (original == null) {
+      _toast('Cannot open this invoice for editing. Refresh from cloud.');
+      return;
+    }
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SellScreen(embedded: false, editSale: original),
+      ),
+    );
+    if (!mounted) return;
+    if (changed == true) {
+      await _loadSales();
+      if (mounted) _toast('Sale updated');
+    }
   }
 
   void _openSaleDetail(_SaleRow s) {
@@ -1116,12 +1775,20 @@ class _SalesScreenState extends State<SalesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Sale details',
-                            style: TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.w800)),
-                        Text('${s.itemsSummary} · ${s.paymentLabel}',
-                            style: const TextStyle(
-                                fontSize: 12, color: SalesColors.muted)),
+                        const Text(
+                          'Sale details',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          '${s.itemsSummary} · ${s.paymentLabel}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: SalesColors.muted,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -1146,8 +1813,10 @@ class _SalesScreenState extends State<SalesScreen> {
                 ],
               ),
               const SizedBox(height: 14),
-              const Text('Line items',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+              const Text(
+                'Line items',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+              ),
               const SizedBox(height: 6),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -1166,44 +1835,65 @@ class _SalesScreenState extends State<SalesScreen> {
                   ],
                   rows: [
                     for (final item in s.items)
-                      DataRow(cells: [
-                        DataCell(Text(item.name)),
-                        DataCell(Text(item.sku.isEmpty ? '—' : item.sku)),
-                        DataCell(Text(item.qty.toStringAsFixed(0))),
-                        DataCell(Text(_pkr(item.unitPrice))),
-                        DataCell(Text(_pkr(item.costPrice))),
-                        DataCell(Text(_pkr(item.profit))),
-                        DataCell(Text(_pkr(item.lineTotal),
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w700))),
-                      ]),
+                      DataRow(
+                        cells: [
+                          DataCell(Text(item.name)),
+                          DataCell(Text(item.sku.isEmpty ? '—' : item.sku)),
+                          DataCell(Text(item.qty.toStringAsFixed(0))),
+                          DataCell(Text(_pkr(item.unitPrice))),
+                          DataCell(Text(_pkr(item.costPrice))),
+                          DataCell(Text(_pkr(item.profit))),
+                          DataCell(
+                            Text(
+                              _pkr(item.lineTotal),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     DataRow(
                       color: WidgetStateProperty.all(SalesColors.bg),
                       cells: [
-                        const DataCell(Text('Sale totals',
-                            style: TextStyle(fontWeight: FontWeight.w800))),
+                        const DataCell(
+                          Text(
+                            'Sale totals',
+                            style: TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
                         const DataCell(Text('')),
                         DataCell(Text(s.qtyTotal.toStringAsFixed(0))),
                         const DataCell(Text('')),
                         DataCell(Text(_pkr(s.costTotal))),
-                        DataCell(Text(_pkr(s.profit),
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w800))),
-                        DataCell(Text(_pkr(s.total),
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w800))),
+                        DataCell(
+                          Text(
+                            _pkr(s.profit),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        DataCell(
+                          Text(
+                            _pkr(s.total),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
                       ],
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
-              const Text('Payments',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+              const Text(
+                'Payments',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+              ),
               const SizedBox(height: 6),
               if (s.payments.isEmpty)
-                Text('${s.paymentLabel}: ${_pkr(s.total)}',
-                    style: const TextStyle(fontSize: 13))
+                Text(
+                  '${s.paymentLabel}: ${_pkr(s.total)}',
+                  style: const TextStyle(fontSize: 13),
+                )
               else
                 for (final p in s.payments)
                   Padding(
@@ -1212,9 +1902,13 @@ class _SalesScreenState extends State<SalesScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(p.method, style: const TextStyle(fontSize: 13)),
-                        Text(_pkr(p.amount),
-                            style: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w700)),
+                        Text(
+                          _pkr(p.amount),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -1223,7 +1917,8 @@ class _SalesScreenState extends State<SalesScreen> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () => SalePrintService.instance.printSale(s.raw),
+                      onPressed: () =>
+                          SalePrintService.instance.printSale(s.raw),
                       icon: const Icon(Icons.print_rounded, size: 17),
                       label: const Text('Print'),
                     ),
@@ -1254,7 +1949,8 @@ class _SalesScreenState extends State<SalesScreen> {
                           builder: (d) => AlertDialog(
                             title: const Text('Delete sale?'),
                             content: const Text(
-                                'Are you sure you want to delete this sale? This action cannot be undone.'),
+                              'Are you sure you want to delete this sale? This action cannot be undone.',
+                            ),
                             actions: [
                               TextButton(
                                 onPressed: () => Navigator.pop(d, false),
@@ -1289,9 +1985,11 @@ class _SalesScreenState extends State<SalesScreen> {
                           _toast('Sale deleted');
                           _loadSales();
                         } else {
-                          _toast(res.message.isNotEmpty
-                              ? res.message
-                              : 'Failed to delete sale');
+                          _toast(
+                            res.message.isNotEmpty
+                                ? res.message
+                                : 'Failed to delete sale',
+                          );
                         }
                       },
                       icon: const Icon(Icons.delete_outline_rounded, size: 17),
@@ -1328,16 +2026,20 @@ class _SalesScreenState extends State<SalesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style:
-                  const TextStyle(fontSize: 11, color: SalesColors.muted)),
-          Text(val,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: SalesColors.ink)),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 11, color: SalesColors.muted),
+          ),
+          Text(
+            val,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: SalesColors.ink,
+            ),
+          ),
         ],
       ),
     );
@@ -1347,13 +2049,13 @@ class _SalesScreenState extends State<SalesScreen> {
     return InputDecoration(
       hintText: hint,
       hintStyle: const TextStyle(fontSize: 13, color: SalesColors.muted),
-      prefixIcon:
-          icon == null ? null : Icon(icon, size: 19, color: SalesColors.muted),
+      prefixIcon: icon == null
+          ? null
+          : Icon(icon, size: 19, color: SalesColors.muted),
       filled: true,
       fillColor: SalesColors.bg,
       isDense: true,
-      contentPadding:
-          const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: SalesColors.line),

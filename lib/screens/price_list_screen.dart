@@ -17,7 +17,8 @@ String _pkr(double v) => 'PKR ${v.toStringAsFixed(2)}';
 
 class PriceListScreen extends StatefulWidget {
   final bool embedded;
-  const PriceListScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const PriceListScreen({super.key, this.embedded = true, this.onBack});
 
   @override
   State<PriceListScreen> createState() => _PriceListScreenState();
@@ -32,8 +33,13 @@ class _PriceListScreenState extends State<PriceListScreen> {
   String _categoryId = 'all';
   bool _loading = true;
   bool _whatsAppOn = false;
+  bool _searching = false;
   int _page = 1;
   static const _pageSize = 50;
+
+  static const _ink = Color(0xff393c50),
+      _hint = Color(0xff797f95),
+      _blue = Color(0xff146bb5);
 
   @override
   void initState() {
@@ -74,16 +80,18 @@ class _PriceListScreenState extends State<PriceListScreen> {
     Map<String, dynamic> product,
     Map<String, String> names,
   ) {
-    final subId =
-        (product['subcategoryId'] ?? product['subCategoryId'] ?? '').toString();
-    final catId = (product['categoryId'] ?? product['category'] ?? '').toString();
-    final named = (product['subcategoryName'] ??
-            product['categoryName'] ??
-            names[subId] ??
-            names[catId] ??
-            '')
-        .toString()
-        .trim();
+    final subId = (product['subcategoryId'] ?? product['subCategoryId'] ?? '')
+        .toString();
+    final catId = (product['categoryId'] ?? product['category'] ?? '')
+        .toString();
+    final named =
+        (product['subcategoryName'] ??
+                product['categoryName'] ??
+                names[subId] ??
+                names[catId] ??
+                '')
+            .toString()
+            .trim();
     return named.isEmpty ? 'Uncategorized' : named;
   }
 
@@ -96,30 +104,43 @@ class _PriceListScreenState extends State<PriceListScreen> {
         for (final c in cats)
           (c['id'] ?? '').toString(): (c['name'] ?? '').toString(),
       };
-      final items = products.map((p) {
-        final id = (p['id'] ?? p['_id'] ?? '').toString();
-        return PriceListItem(
-          id: id,
-          name: (p['name'] ?? 'Item').toString(),
-          sku: (p['sku'] ?? '').toString(),
-          barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
-          category: _categoryName(p, names),
-          categoryId: (p['categoryId'] ?? p['category'] ?? '').toString().trim(),
-          subcategoryId:
-              (p['subcategoryId'] ?? p['subCategoryId'] ?? '').toString().trim(),
-          unit: (p['salesUnitName'] ??
-                  p['salesUnit'] ??
-                  p['stockUnitName'] ??
-                  p['stockUnit'] ??
-                  'Pcs')
-              .toString(),
-          sellingPrice: double.tryParse(
-                '${p['sellingPrice'] ?? p['price'] ?? p['selling_price'] ?? 0}',
-              ) ??
-              0,
-        );
-      }).where((p) => p.id.isNotEmpty).toList()
-        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      final items =
+          products
+              .map((p) {
+                final id = (p['id'] ?? p['_id'] ?? '').toString();
+                return PriceListItem(
+                  id: id,
+                  name: (p['name'] ?? 'Item').toString(),
+                  sku: (p['sku'] ?? '').toString(),
+                  barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '')
+                      .toString(),
+                  category: _categoryName(p, names),
+                  categoryId: (p['categoryId'] ?? p['category'] ?? '')
+                      .toString()
+                      .trim(),
+                  subcategoryId:
+                      (p['subcategoryId'] ?? p['subCategoryId'] ?? '')
+                          .toString()
+                          .trim(),
+                  unit:
+                      (p['salesUnitName'] ??
+                              p['salesUnit'] ??
+                              p['stockUnitName'] ??
+                              p['stockUnit'] ??
+                              'Pcs')
+                          .toString(),
+                  sellingPrice:
+                      double.tryParse(
+                        '${p['sellingPrice'] ?? p['price'] ?? p['selling_price'] ?? 0}',
+                      ) ??
+                      0,
+                );
+              })
+              .where((p) => p.id.isNotEmpty)
+              .toList()
+            ..sort(
+              (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+            );
       final wa = await WhatsAppShareService.instance.isEnabled();
       if (!mounted) return;
       setState(() {
@@ -159,12 +180,14 @@ class _PriceListScreenState extends State<PriceListScreen> {
     }
     final selectedName = (selected?['name'] ?? '').toString().trim();
     if (selectedName.isNotEmpty) wantedNames.add(selectedName.toLowerCase());
-    final parentId =
-        (selected?['parentId'] ?? selected?['categoryId'] ?? '').toString().trim();
+    final parentId = (selected?['parentId'] ?? selected?['categoryId'] ?? '')
+        .toString()
+        .trim();
     if (parentId.isEmpty) {
       for (final c in _categories) {
-        final childParent =
-            (c['parentId'] ?? c['categoryId'] ?? '').toString().trim();
+        final childParent = (c['parentId'] ?? c['categoryId'] ?? '')
+            .toString()
+            .trim();
         if (childParent != _categoryId) continue;
         final childId = (c['id'] ?? '').toString().trim();
         final childName = (c['name'] ?? '').toString().trim();
@@ -173,7 +196,8 @@ class _PriceListScreenState extends State<PriceListScreen> {
       }
     }
 
-    if (wantedIds.contains(p.categoryId) || wantedIds.contains(p.subcategoryId)) {
+    if (wantedIds.contains(p.categoryId) ||
+        wantedIds.contains(p.subcategoryId)) {
       return true;
     }
     return wantedNames.contains(p.category.toLowerCase());
@@ -215,7 +239,10 @@ class _PriceListScreenState extends State<PriceListScreen> {
   Future<void> _excelSelected({bool share = true}) async {
     final rows = _requireSelection();
     if (rows == null) return;
-    await PriceListExportService.instance.exportExcel(items: rows, share: share);
+    await PriceListExportService.instance.exportExcel(
+      items: rows,
+      share: share,
+    );
     _toast('Excel exported · ${rows.length} item(s)');
   }
 
@@ -223,23 +250,133 @@ class _PriceListScreenState extends State<PriceListScreen> {
     final rows = _requireSelection();
     if (rows == null) return;
     final company = WhatsAppShareService.instance.companyName();
-    var message = '$company Price List\n${rows.map((p) => '${p.name} · ${p.category} · ${_pkr(p.sellingPrice)}').join('\n')}';
-    var note = 'WhatsApp chat will open with this price list. Excel file will be shared so you can attach it.';
+    var message =
+        '$company Price List\n${rows.map((p) => '${p.name} · ${p.category} · ${_pkr(p.sellingPrice)}').join('\n')}';
+    var note =
+        'WhatsApp chat will open with this price list. Excel file will be shared so you can attach it.';
     if (message.length > 3500) {
       message =
           '$company Price List\n${rows.length} item(s).\nExcel file will be shared — attach it in WhatsApp.';
-      note = 'List is long, so Excel will be shared and WhatsApp will open with a short message.';
+      note =
+          'List is long, so Excel will be shared and WhatsApp will open with a short message.';
     }
     await showWhatsAppShareSheet(
       context: context,
       title: 'Send price list on WhatsApp',
       message: message,
       note: note,
-      beforeSend: () => PriceListExportService.instance.exportExcel(
-        items: rows,
-        share: true,
+      beforeSend: () =>
+          PriceListExportService.instance.exportExcel(items: rows, share: true),
+    );
+  }
+
+  Widget _panel(Widget child) => Card(
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+
+  List<(String, String)> _categoryOptions() {
+    final parents = _categories
+        .where((c) => (c['parentId'] ?? '').toString().trim().isEmpty)
+        .toList();
+    final derivedNames = parents.isEmpty
+        ? (_items
+              .map((p) => p.category)
+              .where((c) => c != 'Uncategorized')
+              .toSet()
+              .toList()
+            ..sort())
+        : const <String>[];
+    return [
+      ('all', 'All categories'),
+      ('uncategorized', 'Uncategorized'),
+      for (final c in parents)
+        if ((c['id'] ?? '').toString().trim().isNotEmpty) ...[
+          ((c['id'] ?? '').toString(), (c['name'] ?? '').toString()),
+          for (final sub in _categories.where(
+            (s) =>
+                (s['parentId'] ?? s['categoryId'] ?? '').toString() ==
+                    (c['id'] ?? '').toString() &&
+                (s['id'] ?? '').toString().trim().isNotEmpty,
+          ))
+            (
+              (sub['id'] ?? '').toString(),
+              '${(c['name'] ?? '')} / ${(sub['name'] ?? '')}',
+            ),
+        ],
+      for (final name in derivedNames) ('name:$name', name),
+    ];
+  }
+
+  String get _categoryLabel {
+    for (final o in _categoryOptions()) {
+      if (o.$1 == _categoryId) return o.$2;
+    }
+    return 'Category';
+  }
+
+  Future<void> _chooseCategory() async {
+    FocusScope.of(context).unfocus();
+    final options = _categoryOptions();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Category',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final o in options)
+                ListTile(
+                  selected: o.$1 == _categoryId,
+                  selectedColor: _blue,
+                  leading: Icon(
+                    o.$1 == _categoryId
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(o.$2),
+                  onTap: () => Navigator.pop(ctx, o.$1),
+                ),
+            ],
+          ),
+        ),
       ),
     );
+    if (!mounted || choice == null || choice == _categoryId) return;
+    setState(() {
+      _categoryId = choice;
+      _page = 1;
+    });
+  }
+
+  void _toggleSelectAll(List<PriceListItem> filtered, bool? v) {
+    setState(() {
+      if (v == true) {
+        _selected.addAll(filtered.map((p) => p.id));
+      } else {
+        for (final p in filtered) {
+          _selected.remove(p.id);
+        }
+      }
+    });
   }
 
   @override
@@ -253,173 +390,267 @@ class _PriceListScreenState extends State<PriceListScreen> {
     final allSelected =
         filtered.isNotEmpty && filtered.every((p) => _selected.contains(p.id));
 
-    final parents = _categories
-        .where((c) => (c['parentId'] ?? '').toString().trim().isEmpty)
-        .toList();
-    final derivedNames = parents.isEmpty
-        ? (_items
-            .map((p) => p.category)
-            .where((c) => c != 'Uncategorized')
-            .toSet()
-            .toList()
-          ..sort())
-        : const <String>[];
-
-    final content = ListView(
-      padding: const EdgeInsets.all(14),
+    Widget total(String label, String value) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Price list  ${_items.length}',
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const Text(
-                    'Customer selling prices by category',
-                    style: TextStyle(fontSize: 12.5, color: PriceColors.muted),
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              onPressed: _loading ? null : _load,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              key: const Key('price-list-print'),
-              onPressed: _printSelected,
-              icon: const Icon(Icons.print_rounded, size: 18),
-              label: const Text('Print'),
-            ),
-            OutlinedButton.icon(
-              key: const Key('price-list-excel'),
-              onPressed: _excelSelected,
-              icon: const Icon(Icons.table_view_rounded, size: 18),
-              label: const Text('Excel'),
-            ),
-            if (_whatsAppOn)
-              FilledButton.icon(
-                key: const Key('price-list-whatsapp'),
-                style: FilledButton.styleFrom(backgroundColor: PriceColors.wa),
-                onPressed: _whatsAppSelected,
-                icon: const Icon(Icons.chat_rounded, size: 18),
-                label: const Text('WhatsApp'),
-              ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _searchCtrl,
-          decoration: const InputDecoration(
-            hintText: 'Search name, SKU, barcode, category…',
-            prefixIcon: Icon(Icons.search_rounded),
-            border: OutlineInputBorder(),
-            isDense: true,
+        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
+        Text(
+          value,
+          style: const TextStyle(
+            color: _ink,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
           ),
-          onChanged: (v) => setState(() {
-            _search = v;
-            _page = 1;
-          }),
         ),
-        const SizedBox(height: 10),
-        DropdownButtonFormField<String>(
-          key: ValueKey(_categoryId),
-          initialValue: _categoryId,
-          decoration: const InputDecoration(
-            border: OutlineInputBorder(),
-            isDense: true,
-          ),
-          items: [
-            const DropdownMenuItem(value: 'all', child: Text('All categories')),
-            const DropdownMenuItem(
-              value: 'uncategorized',
-              child: Text('Uncategorized'),
-            ),
-            for (final c in parents)
-              if ((c['id'] ?? '').toString().trim().isNotEmpty) ...[
-                DropdownMenuItem(
-                  value: (c['id'] ?? '').toString(),
-                  child: Text((c['name'] ?? '').toString()),
+      ],
+    );
+
+    return Scaffold(
+      backgroundColor: const Color(0xffe5f3ff),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        titleSpacing: 0,
+        centerTitle: false,
+        leading: BackButton(onPressed: widget.onBack),
+        title: _searching
+            ? TextField(
+                controller: _searchCtrl,
+                autofocus: true,
+                onChanged: (v) => setState(() {
+                  _search = v;
+                  _page = 1;
+                }),
+                decoration: const InputDecoration(
+                  hintText: 'Name, SKU, barcode or category',
+                  hintStyle: TextStyle(fontSize: 14),
+                  border: InputBorder.none,
                 ),
-                for (final sub in _categories.where((s) =>
-                    (s['parentId'] ?? s['categoryId'] ?? '').toString() ==
-                        (c['id'] ?? '').toString() &&
-                    (s['id'] ?? '').toString().trim().isNotEmpty))
-                  DropdownMenuItem(
-                    value: (sub['id'] ?? '').toString(),
-                    child: Text(
-                      '  ${(c['name'] ?? '')} / ${(sub['name'] ?? '')}',
-                    ),
-                  ),
-              ],
-            for (final name in derivedNames)
-              DropdownMenuItem(value: 'name:$name', child: Text(name)),
-          ],
-          onChanged: (v) => setState(() {
-            _categoryId = v ?? 'all';
-            _page = 1;
-          }),
+              )
+            : const Text(
+                'Price list',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+        actions: [
+          IconButton(
+            tooltip: _searching ? 'Close search' : 'Search',
+            icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
+            onPressed: () {
+              if (_searching) {
+                _searchCtrl.clear();
+                _search = '';
+                _page = 1;
+              }
+              setState(() => _searching = !_searching);
+            },
+          ),
+          IconButton(
+            key: const Key('price-list-print'),
+            tooltip: 'Print',
+            onPressed: _printSelected,
+            icon: const Icon(Icons.print_outlined, color: _blue),
+          ),
+          IconButton(
+            key: const Key('price-list-excel'),
+            tooltip: 'Excel',
+            onPressed: _excelSelected,
+            icon: const Icon(Icons.table_chart_outlined, color: _blue),
+          ),
+          if (_whatsAppOn)
+            IconButton(
+              key: const Key('price-list-whatsapp'),
+              tooltip: 'WhatsApp',
+              onPressed: _whatsAppSelected,
+              icon: const Icon(Icons.chat_outlined, color: PriceColors.wa),
+            ),
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _loading ? null : _load,
+            icon: const Icon(Icons.refresh_rounded, color: _hint),
+          ),
+        ],
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton:
+          _selected.isEmpty || MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : FloatingActionButton.extended(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xffed1539),
+              onPressed: _printSelected,
+              icon: const Icon(Icons.print_rounded),
+              label: Text(
+                'Print ${_selected.length}',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
+          ),
         ),
-        const SizedBox(height: 8),
-        Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Checkbox(
-              key: const Key('price-list-select-all'),
-              value: allSelected,
-              onChanged: filtered.isEmpty
-                  ? null
-                  : (v) => setState(() {
-                        if (v == true) {
-                          _selected.addAll(filtered.map((p) => p.id));
-                        } else {
-                          for (final p in filtered) {
-                            _selected.remove(p.id);
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 12, 9, 10),
+              child: _panel(
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 7,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      total('Total Items', '${_items.length}'),
+                      total('Selected', '${_selected.length}'),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          backgroundColor: const Color(0xffedf6ff),
+                          foregroundColor: _blue,
+                          minimumSize: const Size(0, 32),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: _chooseCategory,
+                        icon: const Icon(Icons.tune, size: 16),
+                        label: Text(
+                          _categoryId == 'all' ? 'Category' : _categoryLabel,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 0, 9, 8),
+              child: _panel(
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 8, 0),
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        key: const Key('price-list-select-all'),
+                        value: allSelected,
+                        onChanged: filtered.isEmpty
+                            ? null
+                            : (v) => _toggleSelectAll(filtered, v),
+                      ),
+                      const Text(
+                        'Select all',
+                        style: TextStyle(
+                          color: _ink,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () => setState(_selected.clear),
+                        child: const Text('Clear'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (_loading) const LinearProgressIndicator(minHeight: 2),
+            Expanded(
+              child: _loading && _items.isEmpty
+                  ? const Center(child: CircularProgressIndicator())
+                  : pageRows.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'No items found.',
+                        style: TextStyle(color: _hint),
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _load,
+                      child: ListView.separated(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
+                        itemCount: pageRows.length + 1,
+                        separatorBuilder: (_, _) => const SizedBox(height: 11),
+                        itemBuilder: (_, i) {
+                          if (i == pageRows.length) {
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    'Showing ${start + 1} to $end of ${filtered.length}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: _hint,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  TextButton(
+                                    onPressed: page <= 1
+                                        ? null
+                                        : () =>
+                                              setState(() => _page = page - 1),
+                                    child: const Text('Previous'),
+                                  ),
+                                  Text(
+                                    '$page / $pages',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      color: _ink,
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: page >= pages
+                                        ? null
+                                        : () =>
+                                              setState(() => _page = page + 1),
+                                    child: const Text('Next'),
+                                  ),
+                                ],
+                              ),
+                            );
                           }
-                        }
-                      }),
-            ),
-            const Text('Select all', style: TextStyle(fontWeight: FontWeight.w700)),
-            const Spacer(),
-            TextButton(
-              onPressed: () => setState(_selected.clear),
-              child: const Text('Clear'),
-            ),
-            Text(
-              'Selected: ${_selected.length}',
-              style: const TextStyle(fontWeight: FontWeight.w700),
+                          return _priceCard(pageRows[i]);
+                        },
+                      ),
+                    ),
             ),
           ],
         ),
-        if (_loading)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 40),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (pageRows.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 36),
-            child: Center(child: Text('No items found.')),
-          )
-        else
-          ...pageRows.map((p) {
-            final checked = _selected.contains(p.id);
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: CheckboxListTile(
+      ),
+    );
+  }
+
+  Widget _priceCard(PriceListItem p) {
+    final checked = _selected.contains(p.id);
+    const detail = TextStyle(fontSize: 12, color: _hint);
+    return _panel(
+      InkWell(
+        onTap: () => setState(() {
+          if (checked) {
+            _selected.remove(p.id);
+          } else {
+            _selected.add(p.id);
+          }
+        }),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 11, 8),
+          child: Row(
+            children: [
+              Checkbox(
                 value: checked,
                 onChanged: (v) => setState(() {
                   if (v == true) {
@@ -428,49 +659,55 @@ class _PriceListScreenState extends State<PriceListScreen> {
                     _selected.remove(p.id);
                   }
                 }),
-                title: Text(
-                  p.name,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: Text(
-                  '${p.sku.isEmpty ? '—' : p.sku} · ${p.category} · ${p.unit}',
-                ),
-                secondary: Text(
-                  _pkr(p.sellingPrice),
-                  style: const TextStyle(fontWeight: FontWeight.w800),
-                ),
               ),
-            );
-          }),
-        if (filtered.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Text('Showing ${start + 1} to $end of ${filtered.length}'),
-              const Spacer(),
-              TextButton(
-                onPressed: page <= 1 ? null : () => setState(() => _page = page - 1),
-                child: const Text('Previous'),
+              Container(
+                width: 44,
+                height: 44,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: const Color(0xffedf6ff),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.sell_outlined, color: _blue, size: 21),
               ),
-              Text('Page $page / $pages'),
-              TextButton(
-                onPressed:
-                    page >= pages ? null : () => setState(() => _page = page + 1),
-                child: const Text('Next'),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      p.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _ink,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      _pkr(p.sellingPrice),
+                      style: const TextStyle(
+                        color: _ink,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${p.sku.isEmpty ? '—' : p.sku} · ${p.category} · ${p.unit}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: detail,
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-        ],
-      ],
-    );
-
-    if (widget.embedded) {
-      return ColoredBox(color: PriceColors.bg, child: content);
-    }
-    return Scaffold(
-      backgroundColor: PriceColors.bg,
-      appBar: AppBar(title: const Text('Price list')),
-      body: content,
+        ),
+      ),
     );
   }
 }

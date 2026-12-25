@@ -211,6 +211,7 @@ class ReceiptTemplate {
 }
 
 class ReceiptLineItem {
+  final String unitName;
   final String name;
   final String sku;
   final double qty;
@@ -220,6 +221,7 @@ class ReceiptLineItem {
   final String categoryName;
 
   const ReceiptLineItem({
+    this.unitName='Pcs',
     required this.name,
     this.sku = '',
     required this.qty,
@@ -231,12 +233,30 @@ class ReceiptLineItem {
 }
 
 class ReceiptSaleData {
+  final String customerPhone;
+  final Map<String,dynamic> invoiceDetails;
+  static Map<String,dynamic> detailsFrom(Map sale){
+    final device=sale['deviceInfo'];
+    final raw=sale['invoiceDetails']??(device is Map?device['invoiceDetails']:null);
+    return raw is Map?Map<String,dynamic>.from(raw):{};
+  }
   final String invoiceNumber;
   final DateTime createdAt;
   final String customerName;
   final String cashierName;
   final String terminalName;
   final String paymentMethod;
+  final Map<String,double> charges;
+  final String note;
+  static Map<String,double> chargesFrom(Map sale) {
+    final info=sale['deviceInfo'];
+    final raw=sale['additionalCharges']??(info is Map?info['additionalCharges']:null);
+    if(raw is! Map)return {};
+    return {
+      for(final key in ['shipping','packaging','adjustment'])
+        if(raw[key] is num) key:(raw[key] as num).toDouble(),
+    };
+  }
   final double subtotal;
   final double discount;
   final double tax;
@@ -247,6 +267,8 @@ class ReceiptSaleData {
   final List<ReceiptLineItem> items;
 
   const ReceiptSaleData({
+    this.customerPhone='',
+    this.invoiceDetails=const {},
     required this.invoiceNumber,
     required this.createdAt,
     this.customerName = 'Walk-in Customer',
@@ -254,6 +276,8 @@ class ReceiptSaleData {
     this.terminalName = 'Main Counter',
     this.paymentMethod = 'Cash',
     required this.subtotal,
+    this.charges=const {},
+    this.note='',
     this.discount = 0,
     this.tax = 0,
     required this.total,

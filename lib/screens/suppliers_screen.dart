@@ -66,7 +66,8 @@ final _suppliers = <PosSupplier>[];
 // ── Suppliers Screen ──────────────────────────────────────────────────
 class SuppliersScreen extends StatefulWidget {
   final bool embedded;
-  const SuppliersScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const SuppliersScreen({super.key, this.embedded = true, this.onBack});
 
   @override
   State<SuppliersScreen> createState() => _SuppliersScreenState();
@@ -76,8 +77,16 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   final _searchCtrl = TextEditingController();
   String _search = '';
   String _filter = 'all'; // all | active | inactive
+  bool _searching = false;
 
-  bool get _wide => MediaQuery.sizeOf(context).width >= 800;
+  static const _ink = Color(0xff393c50),
+      _hint = Color(0xff797f95),
+      _blue = Color(0xff146bb5);
+  static const _filters = {
+    'all': 'All',
+    'active': 'Active',
+    'inactive': 'Inactive',
+  };
 
   @override
   void initState() {
@@ -86,13 +95,14 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   Future<void> _loadSuppliers() async {
-    final rows =
-        await PosDataService.instance.loadSuppliers();
+    final rows = await PosDataService.instance.loadSuppliers();
     if (!mounted || rows.isEmpty) return;
     setState(() {
       _suppliers
         ..clear()
-        ..addAll(rows.map((s) => PosSupplier(
+        ..addAll(
+          rows.map(
+            (s) => PosSupplier(
               id: (s['id'] ?? s['_id'] ?? '').toString(),
               name: (s['name'] ?? 'Supplier').toString(),
               companyName: (s['companyName'] ?? '').toString(),
@@ -108,7 +118,9 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               industry: (s['industry'] ?? '').toString(),
               businessType: (s['businessType'] ?? '').toString(),
               paymentTerms: (s['paymentTerms'] ?? 'Net 30').toString(),
-            )));
+            ),
+          ),
+        );
     });
   }
 
@@ -148,180 +160,191 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     );
   }
 
+  int get _activeCount =>
+      _suppliers.where((r) => r.status != 'inactive').length;
+
+  Widget _panel(Widget child) => Card(
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+
+  Future<void> _chooseFilter() async {
+    FocusScope.of(context).unfocus();
+    final inactive = _suppliers.length - _activeCount;
+    final counts = {
+      'all': _suppliers.length,
+      'active': _activeCount,
+      'inactive': inactive,
+    };
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Status filter',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final e in _filters.entries)
+                ListTile(
+                  selected: e.key == _filter,
+                  selectedColor: _blue,
+                  leading: Icon(
+                    e.key == _filter
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(e.value),
+                  trailing: Text('${counts[e.key] ?? 0}'),
+                  onTap: () => Navigator.pop(ctx, e.key),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null || choice == _filter) return;
+    setState(() => _filter = choice);
+  }
+
   // ── Build ───────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    final body = _wide ? _tabletBody() : _mobileBody();
-    if (widget.embedded) {
-      return ColoredBox(color: SuppColors.bg, child: body);
-    }
+    Widget total(String label, int value) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
+        Text(
+          '$value',
+          style: const TextStyle(
+            color: _ink,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ],
+    );
     return Scaffold(
-      backgroundColor: SuppColors.bg,
+      backgroundColor: const Color(0xffe5f3ff),
       appBar: AppBar(
-        backgroundColor: SuppColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('Suppliers'),
-      ),
-      body: body,
-    );
-  }
-
-  Widget _tabletBody() {
-    return Column(
-      children: [
-        _toolbar(),
-        Expanded(child: _list()),
-      ],
-    );
-  }
-
-  Widget _mobileBody() {
-    return Column(
-      children: [
-        _toolbar(),
-        Expanded(child: _list()),
-      ],
-    );
-  }
-
-  // ── Toolbar ─────────────────────────────────────────────────────────
-  Widget _toolbar() {
-    final active = _suppliers.where((r) => r.status != 'inactive').length;
-    final inactive = _suppliers.length - active;
-    final pending = _suppliers.where((r) => r.syncStatus != 'SYNCED').length;
-    final kpis = [
-      ('Total Suppliers', '${_suppliers.length}', SuppColors.brand),
-      ('Active', '$active', SuppColors.green),
-      ('Inactive', '$inactive', SuppColors.red),
-      ('Pending sync', '$pending', SuppColors.orange),
-    ];
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Suppliers',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: SuppColors.ink,
-                  ),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        titleSpacing: 0,
+        centerTitle: false,
+        leading: BackButton(onPressed: widget.onBack),
+        title: _searching
+            ? TextField(
+                controller: _searchCtrl,
+                autofocus: true,
+                onChanged: (v) =>
+                    setState(() => _search = v.trim().toLowerCase()),
+                decoration: const InputDecoration(
+                  hintText: 'Name, company, phone or city',
+                  hintStyle: TextStyle(fontSize: 14),
+                  border: InputBorder.none,
                 ),
+              )
+            : const Text(
+                'Suppliers',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
               ),
-              SizedBox(
-                height: 38,
-                child: ElevatedButton.icon(
-                  onPressed: () => _openSupplierForm(null),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add Supplier'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: SuppColors.brand,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    textStyle: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                    ),
-                    shape: const StadiumBorder(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          LayoutBuilder(
-            builder: (context, c) {
-              final cols = c.maxWidth >= 700 ? 4 : 2;
-              const gap = 10.0;
-              final w = (c.maxWidth - gap * (cols - 1)) / cols;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: [
-                  for (final k in kpis)
-                    SizedBox(
-                      width: w,
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: SuppColors.bg,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: SuppColors.line),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              k.$1,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: SuppColors.muted,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              k.$2,
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                                color: k.$3,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-              );
+        actions: [
+          IconButton(
+            tooltip: _searching ? 'Close search' : 'Search',
+            icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
+            onPressed: () {
+              if (_searching) {
+                _searchCtrl.clear();
+                _search = '';
+              }
+              setState(() => _searching = !_searching);
             },
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _searchCtrl,
-            decoration: _fieldDeco(
-              hint: 'Search name, company, phone, email, city...',
-              icon: Icons.search_rounded,
-            ),
-            onChanged: (v) => setState(() => _search = v.trim().toLowerCase()),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            children: [
-              _filterChip('All', 'all'),
-              _filterChip('Active', 'active'),
-              _filterChip('Inactive', 'inactive'),
-            ],
           ),
         ],
       ),
-    );
-  }
-
-  Widget _filterChip(String label, String value) {
-    final active = _filter == value;
-    return ChoiceChip(
-      label: Text(label),
-      selected: active,
-      onSelected: (_) => setState(() => _filter = value),
-      selectedColor: SuppColors.brand,
-      backgroundColor: SuppColors.pillBg,
-      side: const BorderSide(color: SuppColors.line),
-      shape: const StadiumBorder(),
-      showCheckmark: false,
-      labelStyle: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w700,
-        color: active ? Colors.white : SuppColors.ink,
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : FloatingActionButton.extended(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xffed1539),
+              onPressed: () => _openSupplierForm(null),
+              icon: const Icon(Icons.add),
+              label: const Text(
+                'Add Supplier',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 12, 9, 10),
+              child: _panel(
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 7,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      total('Total Suppliers', _suppliers.length),
+                      total('Active', _activeCount),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          backgroundColor: const Color(0xffedf6ff),
+                          foregroundColor: _blue,
+                          minimumSize: const Size(0, 32),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: _chooseFilter,
+                        icon: const Icon(Icons.tune, size: 16),
+                        label: Text(
+                          _filter == 'all' ? 'Status' : _filters[_filter]!,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Expanded(child: _list()),
+          ],
+        ),
       ),
-      visualDensity: VisualDensity.compact,
     );
   }
 
@@ -353,176 +376,194 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         ),
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.all(14),
-      itemCount: rows.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (_, i) => _supplierTile(rows[i]),
+    return RefreshIndicator(
+      onRefresh: _loadSuppliers,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
+        itemCount: rows.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 11),
+        itemBuilder: (_, i) => _supplierTile(rows[i]),
+      ),
     );
   }
 
   Widget _supplierTile(PosSupplier s) {
     final active = s.status != 'inactive';
-    final pastel = SuppColors.pastelPalette[
-        (s.name.isEmpty ? 0 : s.name.codeUnitAt(0)) %
-            SuppColors.pastelPalette.length];
-    return InkWell(
-      borderRadius: BorderRadius.circular(18),
-      onTap: () => _openSupplierDetail(s),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: SuppColors.card,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: SuppColors.line),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: active ? pastel : SuppColors.pillBg,
-                shape: BoxShape.circle,
-              ),
-              child: Text(
-                s.name.isNotEmpty ? s.name[0].toUpperCase() : '?',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: active ? SuppColors.ink : SuppColors.muted,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          s.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: SuppColors.ink,
-                          ),
+    const detail = TextStyle(fontSize: 12, color: _hint);
+    final subtitle = [
+      if (s.companyName.isNotEmpty) s.companyName,
+      if (s.phone.isNotEmpty) s.phone,
+      if (s.city.isNotEmpty) s.city,
+    ].join(' · ');
+    return _panel(
+      InkWell(
+        onTap: () => _openSupplierDetail(s),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(11, 10, 0, 0),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 11),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: const Color(0xffedf6ff),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        s.name.isNotEmpty ? s.name[0].toUpperCase() : '?',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: _blue,
                         ),
                       ),
-                      if (s.syncStatus != 'SYNCED') ...[
-                        const SizedBox(width: 6),
-                        _syncBadge(s.syncStatus),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    [
-                      s.code,
-                      s.contactPerson,
-                    ].where((v) => v.isNotEmpty).join(' · '),
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: SuppColors.muted,
                     ),
-                  ),
-                  const SizedBox(height: 5),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 4,
-                    children: [
-                      if (s.companyName.isNotEmpty)
-                        _contactLine(Icons.business_rounded, s.companyName),
-                      if (s.phone.isNotEmpty)
-                        _contactLine(Icons.phone_outlined, s.phone),
-                      if (s.city.isNotEmpty)
-                        _contactLine(Icons.location_on_outlined, s.city),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                _statusBadge(active ? 'Active' : 'Inactive', active),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    _iconBtn(
-                      Icons.visibility_outlined,
-                      () => _openSupplierDetail(s),
-                      SuppColors.brand,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            s.contactPerson.isNotEmpty
+                                ? s.contactPerson
+                                : (s.companyName.isNotEmpty
+                                      ? s.companyName
+                                      : '—'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    _iconBtn(
-                      Icons.edit_outlined,
-                      () => _openSupplierForm(s),
-                      SuppColors.ink,
-                    ),
-                    _iconBtn(
-                      Icons.delete_outline_rounded,
-                      () => _delete(s),
-                      SuppColors.red,
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.sizeOf(context).width * .29,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: active
+                                  ? const Color(0xffd2f3ea)
+                                  : const Color(0xffffe6eb),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                active ? 'ACTIVE' : 'INACTIVE',
+                                style: TextStyle(
+                                  color: active
+                                      ? const Color(0xff008c69)
+                                      : const Color(0xffbf3650),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (s.code.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                s.code,
+                                style: detail,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _contactLine(IconData icon, String text) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 13, color: SuppColors.muted),
-        const SizedBox(width: 4),
-        Flexible(
-          child: Text(
-            text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 11.5, color: SuppColors.muted),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          subtitle.isEmpty ? 'No contact details' : subtitle,
+                          style: detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (s.syncStatus != 'SYNCED')
+                          Text(
+                            s.syncStatus,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xffa86400),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Edit Supplier',
+                    icon: const Icon(
+                      Icons.edit_outlined,
+                      size: 20,
+                      color: _hint,
+                    ),
+                    onPressed: () => _openSupplierForm(s),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete Supplier',
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 21,
+                      color: _hint,
+                    ),
+                    onPressed: () => _delete(s),
+                  ),
+                ],
+              ),
+            ],
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _syncBadge(String status) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: SuppColors.orange.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        status,
-        style: const TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-          color: SuppColors.orange,
         ),
       ),
     );
   }
 
   Widget _statusBadge(String label, bool active) {
-    final color = active ? SuppColors.green : SuppColors.muted;
+    final color = active ? const Color(0xff008c69) : const Color(0xffbf3650);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: active ? const Color(0xffd2f3ea) : const Color(0xffffe6eb),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
@@ -532,18 +573,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           fontWeight: FontWeight.w700,
           color: color,
         ),
-      ),
-    );
-  }
-
-  Widget _iconBtn(IconData icon, VoidCallback onTap, Color color) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        width: 32,
-        height: 32,
-        child: Icon(icon, size: 17, color: color),
       ),
     );
   }
@@ -763,20 +792,57 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                         width: 40,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: SuppColors.line,
+                          color: const Color(0xffdce6f2),
                           borderRadius: BorderRadius.circular(4),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    Text(
-                      isEdit ? 'Edit Supplier' : 'Add New Supplier',
-                      style: const TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
                     const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: const Color(0xffedf6ff),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xffdce6f2)),
+                          ),
+                          child: const Icon(
+                            Icons.local_shipping_outlined,
+                            size: 19,
+                            color: Color(0xff146bb5),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isEdit ? 'Edit Supplier' : 'Add New Supplier',
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xff393c50),
+                                ),
+                              ),
+                              const Text(
+                                'Company, contact details, and payment terms',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: Color(0xff797f95),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Divider(height: 1, color: Color(0xffdce6f2)),
+                    ),
                     _field('Supplier Name *', ctrls['name']!),
                     _twoFields(
                       'Company Name',
@@ -857,11 +923,28 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                     ),
                     if (error != null) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        error!,
-                        style: const TextStyle(
-                          color: SuppColors.red,
-                          fontSize: 12.5,
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xffffebee),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(
+                              0xffed1539,
+                            ).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Text(
+                          error!,
+                          style: const TextStyle(
+                            color: Color(0xffed1539),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -872,12 +955,17 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                           child: OutlinedButton(
                             onPressed: () => Navigator.pop(ctx),
                             style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xff393c50),
                               minimumSize: const Size.fromHeight(48),
+                              side: const BorderSide(color: Color(0xffdce6f2)),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
                             ),
-                            child: const Text('Cancel'),
+                            child: const Text(
+                              'Cancel',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -951,8 +1039,9 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                               );
                             },
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: SuppColors.brand,
+                              backgroundColor: const Color(0xff146bb5),
                               foregroundColor: Colors.white,
+                              elevation: 0,
                               minimumSize: const Size.fromHeight(48),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
@@ -1097,45 +1186,21 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   InputDecoration _boxDeco() {
     return InputDecoration(
       filled: true,
-      fillColor: SuppColors.bg,
+      fillColor: const Color(0xfff7faff),
       isDense: true,
+      hintStyle: const TextStyle(color: Color(0xff797f95), fontSize: 13.5),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SuppColors.line),
+        borderSide: const BorderSide(color: Color(0xffdce6f2)),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SuppColors.line),
+        borderSide: const BorderSide(color: Color(0xffdce6f2)),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SuppColors.brand),
-      ),
-    );
-  }
-
-  InputDecoration _fieldDeco({required String hint, IconData? icon}) {
-    return InputDecoration(
-      hintText: hint,
-      hintStyle: const TextStyle(fontSize: 13, color: SuppColors.muted),
-      prefixIcon: icon == null
-          ? null
-          : Icon(icon, size: 20, color: SuppColors.muted),
-      filled: true,
-      fillColor: SuppColors.bg,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SuppColors.line),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SuppColors.line),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: SuppColors.brand),
+        borderSide: const BorderSide(color: Color(0xff146bb5), width: 1.5),
       ),
     );
   }

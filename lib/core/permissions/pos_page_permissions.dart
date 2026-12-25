@@ -86,7 +86,7 @@ class PosPagePermissions {
     ),
     PosPagePerm(
       page: products,
-      label: 'Products',
+      label: 'Items',
       navIndex: 8,
       cashierDefault: true,
     ),

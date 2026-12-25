@@ -111,7 +111,8 @@ final _sampleReturns = <RptReturn>[];
 // ── Reports Screen ────────────────────────────────────────────────────
 class ReportsScreen extends StatefulWidget {
   final bool embedded;
-  const ReportsScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const ReportsScreen({super.key, this.embedded = true, this.onBack});
 
   @override
   State<ReportsScreen> createState() => _ReportsScreenState();
@@ -119,18 +120,38 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   String _preset = 'month'; // today | yesterday | week | month | last30
-  String _report = 'summary'; // summary | items | categories | payments | returns
+  String _report =
+      'summary'; // summary | items | categories | payments | returns
   final _searchCtrl = TextEditingController();
   String _search = '';
   bool _exporting = false;
+  bool _searching = false;
+
+  static const _ink = Color(0xff393c50),
+      _hint = Color(0xff797f95),
+      _blue = Color(0xff146bb5);
+  static const _presets = {
+    'today': 'Today',
+    'yesterday': 'Yesterday',
+    'week': 'This week',
+    'month': 'This month',
+    'last30': 'Last 30 days',
+  };
+  static const _tabs = {
+    'summary': 'Sales summary',
+    'items': 'By item',
+    'categories': 'By category',
+    'payments': 'By payment',
+    'returns': 'Returns',
+  };
 
   String get _presetLabel => switch (_preset) {
-        'today' => 'Today',
-        'yesterday' => 'Yesterday',
-        'week' => 'This week',
-        'month' => 'This month',
-        _ => 'Last 30 days',
-      };
+    'today' => 'Today',
+    'yesterday' => 'Yesterday',
+    'week' => 'This week',
+    'month' => 'This month',
+    _ => 'Last 30 days',
+  };
 
   ReportExportData _buildExportData() {
     final sales = _filteredSales;
@@ -156,7 +177,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     switch (_report) {
       case 'items':
-        final byKey = <String, ({String name, String sku, double qty, double net, double profit})>{};
+        final byKey =
+            <
+              String,
+              ({String name, String sku, double qty, double net, double profit})
+            >{};
         for (final s in sales) {
           for (final l in s.lines) {
             final cur = byKey[l.sku];
@@ -169,13 +194,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
             );
           }
         }
-        final itemRows = byKey.values
-            .where((r) =>
-                _search.isEmpty ||
-                r.name.toLowerCase().contains(_search) ||
-                r.sku.toLowerCase().contains(_search))
-            .toList()
-          ..sort((a, b) => b.net.compareTo(a.net));
+        final itemRows =
+            byKey.values
+                .where(
+                  (r) =>
+                      _search.isEmpty ||
+                      r.name.toLowerCase().contains(_search) ||
+                      r.sku.toLowerCase().contains(_search),
+                )
+                .toList()
+              ..sort((a, b) => b.net.compareTo(a.net));
         return ReportExportData(
           title: 'POS Sales by Item Report',
           periodLabel: _presetLabel,
@@ -340,49 +368,62 @@ class _ReportsScreenState extends State<ReportsScreen> {
       if (retRows.isNotEmpty) {
         _sampleReturns
           ..clear()
-          ..addAll(retRows.map((r) => RptReturn(
+          ..addAll(
+            retRows.map(
+              (r) => RptReturn(
                 invoice: (r['invoiceNumber'] ?? r['id'] ?? '#RET').toString(),
-                at: DateTime.tryParse((r['createdAt'] ?? '').toString()) ??
+                at:
+                    DateTime.tryParse((r['createdAt'] ?? '').toString()) ??
                     DateTime.now(),
                 method: (r['refundMethod'] ?? 'Cash').toString(),
                 reason: (r['reason'] ?? 'Customer return').toString(),
                 amount: double.tryParse('${r['totalRefund'] ?? 0}') ?? 0,
-              )));
+              ),
+            ),
+          );
       }
     });
     if (rows.isEmpty) return;
     setState(() {
       _sampleSales
         ..clear()
-        ..addAll(rows.map((s) {
-          final rawItems = s['items'] is List ? s['items'] as List : const [];
-          return RptSale(
-            invoice: (s['invoiceNumber'] ?? s['orderNumber'] ?? '#POS')
-                .toString(),
-            at: DateTime.tryParse((s['createdAt'] ?? '').toString()) ??
-                DateTime.now(),
-            customer:
-                (s['customerName'] ?? 'Walk-in Customer').toString(),
-            paymentMethod: (s['paymentMethod'] ?? 'Cash').toString(),
-            discount: double.tryParse('${s['discount'] ?? 0}') ?? 0,
-            tax: double.tryParse('${s['tax'] ?? 0}') ?? 0,
-            lines: rawItems
-                .whereType<Map>()
-                .map((i) => RptLine(
+        ..addAll(
+          rows.map((s) {
+            final rawItems = s['items'] is List ? s['items'] as List : const [];
+            return RptSale(
+              invoice: (s['invoiceNumber'] ?? s['orderNumber'] ?? '#POS')
+                  .toString(),
+              at:
+                  DateTime.tryParse((s['createdAt'] ?? '').toString()) ??
+                  DateTime.now(),
+              customer: (s['customerName'] ?? 'Walk-in Customer').toString(),
+              paymentMethod: (s['paymentMethod'] ?? 'Cash').toString(),
+              discount: double.tryParse('${s['discount'] ?? 0}') ?? 0,
+              tax: double.tryParse('${s['tax'] ?? 0}') ?? 0,
+              lines: rawItems
+                  .whereType<Map>()
+                  .map(
+                    (i) => RptLine(
                       name: (i['name'] ?? 'Item').toString(),
                       sku: (i['sku'] ?? '').toString(),
                       category: (i['categoryName'] ?? 'General').toString(),
-                      qty: double.tryParse(
-                              '${i['quantity'] ?? i['qty'] ?? 1}') ??
+                      qty:
+                          double.tryParse(
+                            '${i['quantity'] ?? i['qty'] ?? 1}',
+                          ) ??
                           1,
-                      unitPrice: double.tryParse(
-                              '${i['unitPrice'] ?? i['price'] ?? 0}') ??
+                      unitPrice:
+                          double.tryParse(
+                            '${i['unitPrice'] ?? i['price'] ?? 0}',
+                          ) ??
                           0,
                       unitCost: double.tryParse('${i['costPrice'] ?? 0}') ?? 0,
-                    ))
-                .toList(),
-          );
-        }));
+                    ),
+                  )
+                  .toList(),
+            );
+          }),
+        );
     });
   }
 
@@ -400,14 +441,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return switch (preset) {
       'today' => (today, now),
       'yesterday' => (
-          yesterday,
-          today.subtract(const Duration(milliseconds: 1))
-        ),
-      'week' => (
-          today.subtract(Duration(days: (today.weekday - 1))),
-          now,
-        ),
-      'month' => (DateTime(today.year, today.month, 1, BusinessDay.startHour), now),
+        yesterday,
+        today.subtract(const Duration(milliseconds: 1)),
+      ),
+      'week' => (today.subtract(Duration(days: (today.weekday - 1))), now),
+      'month' => (
+        DateTime(today.year, today.month, 1, BusinessDay.startHour),
+        now,
+      ),
       _ => (today.subtract(const Duration(days: 29)), now),
     };
   }
@@ -426,210 +467,237 @@ class _ReportsScreenState extends State<ReportsScreen> {
         .toList();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final body = Column(
-      children: [
-        _toolbar(),
-        Expanded(child: _reportBody()),
-      ],
-    );
-    if (widget.embedded) {
-      return ColoredBox(color: RptColors.bg, child: body);
-    }
-    return Scaffold(
-      backgroundColor: RptColors.bg,
-      appBar: AppBar(
-        backgroundColor: RptColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('Reports'),
-      ),
-      body: body,
-    );
-  }
+  Widget _panel(Widget child) => Card(
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
 
-  Widget _toolbar() {
-    const presets = <(String, String)>[
-      ('today', 'Today'),
-      ('yesterday', 'Yesterday'),
-      ('week', 'This week'),
-      ('month', 'This month'),
-      ('last30', 'Last 30 days'),
-    ];
-    const tabs = <(String, String)>[
-      ('summary', 'Sales summary'),
-      ('items', 'By item'),
-      ('categories', 'By category'),
-      ('payments', 'By payment'),
-      ('returns', 'Returns'),
-    ];
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+  Future<void> _chooseFromMap({
+    required String title,
+    required Map<String, String> options,
+    required String current,
+    required ValueChanged<String> onPicked,
+  }) async {
+    FocusScope.of(context).unfocus();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const Expanded(
-                child: Text(
-                  'Reports',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: RptColors.ink,
-                  ),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _ink,
                 ),
               ),
-              SizedBox(
-                height: 36,
-                child: OutlinedButton.icon(
-                  onPressed: _exporting ? null : () => _handleExport(asPdf: false),
-                  icon: const Icon(Icons.table_chart_outlined, size: 16),
-                  label: const Text('Excel'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: RptColors.ink,
-                    backgroundColor: RptColors.pillBg,
-                    side: const BorderSide(color: RptColors.line),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    textStyle: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 12.5),
-                    shape: const StadiumBorder(),
+              const SizedBox(height: 8),
+              for (final e in options.entries)
+                ListTile(
+                  selected: e.key == current,
+                  selectedColor: _blue,
+                  leading: Icon(
+                    e.key == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
                   ),
+                  title: Text(e.value),
+                  onTap: () => Navigator.pop(ctx, e.key),
                 ),
-              ),
-              const SizedBox(width: 6),
-              SizedBox(
-                height: 36,
-                child: ElevatedButton.icon(
-                  onPressed: _exporting ? null : () => _handleExport(asPdf: true),
-                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                  label: const Text('PDF'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: RptColors.ink,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    textStyle: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 12.5),
-                    shape: const StadiumBorder(),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              SizedBox(
-                height: 36,
-                child: OutlinedButton(
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Report summary refreshed'),
-                        behavior: SnackBarBehavior.floating,
-                        duration: Duration(milliseconds: 1400),
-                      ),
-                    );
-                    setState(() {});
-                  },
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: RptColors.brand,
-                    backgroundColor: RptColors.pillBg,
-                    side: const BorderSide(color: RptColors.line),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(36, 36),
-                    shape: const StadiumBorder(),
-                  ),
-                  child: const Icon(Icons.refresh_rounded, size: 18),
-                ),
-              ),
             ],
           ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: presets.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, i) {
-                final (key, label) = presets[i];
-                final active = _preset == key;
-                return ChoiceChip(
-                  label: Text(label),
-                  selected: active,
-                  selectedColor: RptColors.brand,
-                  backgroundColor: RptColors.pillBg,
-                  side: const BorderSide(color: RptColors.line),
-                  shape: const StadiumBorder(),
-                  showCheckmark: false,
-                  labelStyle: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: active ? Colors.white : RptColors.ink,
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) => setState(() => _preset = key),
-                );
-              },
-            ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null || choice == current) return;
+    onPicked(choice);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sales = _filteredSales;
+    final returns = _filteredReturns;
+    final gross = sales.fold(0.0, (s, x) => s + x.gross);
+    final discounts = sales.fold(0.0, (s, x) => s + x.discount);
+    final refunds = returns.fold(0.0, (s, x) => s + x.amount);
+    final netSales = gross - discounts - refunds;
+    final cogs = sales.fold(0.0, (s, x) => s + x.cost);
+    final grossProfit = netSales - cogs;
+
+    Widget total(String label, String value) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
+        Text(
+          value,
+          style: const TextStyle(
+            color: _ink,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
           ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: tabs.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, i) {
-                final (key, label) = tabs[i];
-                final active = _report == key;
-                return ChoiceChip(
-                  label: Text(label),
-                  selected: active,
-                  selectedColor: RptColors.ink,
-                  backgroundColor: RptColors.pillBg,
-                  side: const BorderSide(color: RptColors.line),
-                  shape: const StadiumBorder(),
-                  showCheckmark: false,
-                  labelStyle: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: active ? Colors.white : RptColors.muted,
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) => setState(() => _report = key),
-                );
-              },
-            ),
-          ),
-          if (_report == 'items') ...[
-            const SizedBox(height: 8),
-            TextField(
-              controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Filter by item name or SKU...',
-                hintStyle:
-                    const TextStyle(fontSize: 13, color: RptColors.muted),
-                prefixIcon: const Icon(Icons.search_rounded,
-                    size: 20, color: RptColors.muted),
-                filled: true,
-                fillColor: RptColors.bg,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: RptColors.line),
+        ),
+      ],
+    );
+
+    TextButton filterBtn({
+      required IconData icon,
+      required String label,
+      required VoidCallback onPressed,
+    }) {
+      return TextButton.icon(
+        style: TextButton.styleFrom(
+          backgroundColor: const Color(0xffedf6ff),
+          foregroundColor: _blue,
+          minimumSize: const Size(0, 32),
+          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        onPressed: onPressed,
+        icon: Icon(icon, size: 16),
+        label: Text(label),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: const Color(0xffe5f3ff),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        titleSpacing: 0,
+        centerTitle: false,
+        leading: BackButton(onPressed: widget.onBack),
+        title: _searching
+            ? TextField(
+                controller: _searchCtrl,
+                autofocus: true,
+                onChanged: (v) =>
+                    setState(() => _search = v.trim().toLowerCase()),
+                decoration: const InputDecoration(
+                  hintText: 'Item name or SKU',
+                  hintStyle: TextStyle(fontSize: 14),
+                  border: InputBorder.none,
                 ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: RptColors.line),
+              )
+            : const Text(
+                'Reports',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+        actions: [
+          if (_report == 'items')
+            IconButton(
+              tooltip: _searching ? 'Close search' : 'Search',
+              icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
+              onPressed: () {
+                if (_searching) {
+                  _searchCtrl.clear();
+                  _search = '';
+                }
+                setState(() => _searching = !_searching);
+              },
+            ),
+          IconButton(
+            tooltip: 'Export Excel',
+            onPressed: _exporting ? null : () => _handleExport(asPdf: false),
+            icon: const Icon(Icons.table_chart_outlined, color: _blue),
+          ),
+          IconButton(
+            tooltip: 'Export PDF',
+            onPressed: _exporting ? null : () => _handleExport(asPdf: true),
+            icon: const Icon(Icons.picture_as_pdf, color: Color(0xffdd493f)),
+          ),
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              await _loadReportData();
+              if (!mounted) return;
+              messenger.showSnackBar(
+                const SnackBar(
+                  content: Text('Report summary refreshed'),
+                  behavior: SnackBarBehavior.floating,
+                  duration: Duration(milliseconds: 1400),
+                ),
+              );
+            },
+            icon: const Icon(Icons.refresh_rounded, color: _hint),
+          ),
+        ],
+      ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 12, 9, 10),
+              child: _panel(
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 7,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      total('Net sales', _pkr(netSales)),
+                      total('Profit', _pkr(grossProfit)),
+                      filterBtn(
+                        icon: Icons.calendar_today_outlined,
+                        label: _presets[_preset] ?? 'Period',
+                        onPressed: () => _chooseFromMap(
+                          title: 'Period',
+                          options: _presets,
+                          current: _preset,
+                          onPicked: (v) => setState(() => _preset = v),
+                        ),
+                      ),
+                      filterBtn(
+                        icon: Icons.tune,
+                        label: _tabs[_report] ?? 'Report',
+                        onPressed: () => _chooseFromMap(
+                          title: 'Report',
+                          options: _tabs,
+                          current: _report,
+                          onPicked: (v) => setState(() {
+                            _report = v;
+                            if (v != 'items') {
+                              _searching = false;
+                              _search = '';
+                              _searchCtrl.clear();
+                            }
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              onChanged: (v) =>
-                  setState(() => _search = v.trim().toLowerCase()),
             ),
+            Expanded(child: _reportBody()),
           ],
-        ],
+        ),
       ),
     );
   }
@@ -650,18 +718,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     return switch (_report) {
       'summary' => _summaryView(
-          gross: gross,
-          refunds: refunds,
-          discounts: discounts,
-          netSales: netSales,
-          grossProfit: grossProfit,
-          cogs: cogs,
-          tax: tax,
-          count: sales.length,
-          avgSale: avgSale,
-          itemsSold: itemsSold,
-          sales: sales,
-        ),
+        gross: gross,
+        refunds: refunds,
+        discounts: discounts,
+        netSales: netSales,
+        grossProfit: grossProfit,
+        cogs: cogs,
+        tax: tax,
+        count: sales.length,
+        avgSale: avgSale,
+        itemsSold: itemsSold,
+        sales: sales,
+      ),
       'items' => _itemsView(sales),
       'categories' => _categoriesView(sales),
       'payments' => _paymentsView(sales, returns),
@@ -692,12 +760,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
     ];
 
     return ListView(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(9, 2, 9, 24),
       children: [
         LayoutBuilder(
           builder: (context, c) {
             final cols = c.maxWidth >= 700 ? 3 : 2;
-            const gap = 10.0;
+            const gap = 11.0;
             final w = (c.maxWidth - gap * (cols - 1)) / cols;
             return Wrap(
               spacing: gap,
@@ -706,30 +774,34 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 for (final k in kpis)
                   SizedBox(
                     width: w,
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: RptColors.line),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(k.$1,
+                    child: _panel(
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              k.$1,
                               style: const TextStyle(
-                                  fontSize: 11.5, color: RptColors.muted)),
-                          const SizedBox(height: 4),
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(k.$2,
-                                style: TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w800,
-                                    color: k.$3)),
-                          ),
-                        ],
+                                fontSize: 12,
+                                color: _hint,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                k.$2,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: _ink,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -737,50 +809,50 @@ class _ReportsScreenState extends State<ReportsScreen> {
             );
           },
         ),
-        const SizedBox(height: 14),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: RptColors.line),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Net Sales by Category',
+        const SizedBox(height: 11),
+        _panel(
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Net Sales by Category',
                   style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: RptColors.ink)),
-              const SizedBox(height: 12),
-              _categoryBars(sales),
-            ],
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: _ink,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _categoryBars(sales),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 14),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: RptColors.line),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Breakdown',
+        const SizedBox(height: 11),
+        _panel(
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Breakdown',
                   style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: RptColors.ink)),
-              const SizedBox(height: 8),
-              _row('Receipts / Invoices', '$count'),
-              _row('Items sold', itemsSold.toStringAsFixed(0)),
-              _row('Average sale', _pkr(avgSale)),
-              _row('Cost of goods (COGS)', _pkr(cogs)),
-              _row('Taxes collected', _pkr(tax)),
-            ],
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: _ink,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _row('Receipts / Invoices', '$count'),
+                _row('Items sold', itemsSold.toStringAsFixed(0)),
+                _row('Average sale', _pkr(avgSale)),
+                _row('Cost of goods (COGS)', _pkr(cogs)),
+                _row('Taxes collected', _pkr(tax)),
+              ],
+            ),
           ),
         ),
       ],
@@ -797,8 +869,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (map.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 16),
-        child: Text('No sales in this period.',
-            style: TextStyle(color: RptColors.muted)),
+        child: Text(
+          'No sales in this period.',
+          style: TextStyle(color: RptColors.muted),
+        ),
       );
     }
     final maxVal = map.values.reduce(math.max);
@@ -815,14 +889,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(e.key,
-                        style: const TextStyle(
-                            fontSize: 12.5, fontWeight: FontWeight.w700)),
-                    Text(_pkr(e.value),
-                        style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: RptColors.brand)),
+                    Text(
+                      e.key,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      _pkr(e.value),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: RptColors.brand,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -832,8 +913,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     value: maxVal > 0 ? e.value / maxVal : 0,
                     minHeight: 8,
                     backgroundColor: RptColors.bg,
-                    valueColor:
-                        const AlwaysStoppedAnimation<Color>(RptColors.brand),
+                    valueColor: const AlwaysStoppedAnimation<Color>(_blue),
                   ),
                 ),
               ],
@@ -844,7 +924,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _itemsView(List<RptSale> sales) {
-    final byItem = <String, ({String name, String sku, String cat, double qty, double gross, double cost})>{};
+    final byItem =
+        <
+          String,
+          ({
+            String name,
+            String sku,
+            String cat,
+            double qty,
+            double gross,
+            double cost,
+          })
+        >{};
     for (final s in sales) {
       for (final l in s.lines) {
         final cur = byItem[l.sku];
@@ -872,8 +963,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final rows = byItem.values.where((r) {
       if (_search.isEmpty) return true;
       return '${r.name} ${r.sku} ${r.cat}'.toLowerCase().contains(_search);
-    }).toList()
-      ..sort((a, b) => b.gross.compareTo(a.gross));
+    }).toList()..sort((a, b) => b.gross.compareTo(a.gross));
 
     if (rows.isEmpty) return _empty('No item sales in this period.');
 
@@ -902,20 +992,31 @@ class _ReportsScreenState extends State<ReportsScreen> {
               ],
               rows: [
                 for (final r in rows)
-                  DataRow(cells: [
-                    DataCell(Text(r.name,
-                        style: const TextStyle(fontWeight: FontWeight.w700))),
-                    DataCell(Text(r.sku)),
-                    DataCell(Text(r.cat)),
-                    DataCell(Text(r.qty.toStringAsFixed(0))),
-                    DataCell(Text(_pkr(r.gross))),
-                    DataCell(Text(_pkr(r.cost))),
-                    DataCell(Text(_pkr(r.gross - r.cost),
-                        style: const TextStyle(
+                  DataRow(
+                    cells: [
+                      DataCell(
+                        Text(
+                          r.name,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      DataCell(Text(r.sku)),
+                      DataCell(Text(r.cat)),
+                      DataCell(Text(r.qty.toStringAsFixed(0))),
+                      DataCell(Text(_pkr(r.gross))),
+                      DataCell(Text(_pkr(r.cost))),
+                      DataCell(
+                        Text(
+                          _pkr(r.gross - r.cost),
+                          style: const TextStyle(
                             fontWeight: FontWeight.w700,
-                            color: RptColors.green))),
-                    DataCell(Text(_pct(r.gross - r.cost, r.gross))),
-                  ]),
+                            color: RptColors.green,
+                          ),
+                        ),
+                      ),
+                      DataCell(Text(_pct(r.gross - r.cost, r.gross))),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -924,49 +1025,59 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(9, 2, 9, 24),
       itemCount: rows.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      separatorBuilder: (_, _) => const SizedBox(height: 11),
       itemBuilder: (_, i) {
         final r = rows[i];
         final profit = r.gross - r.cost;
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: RptColors.line),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        return _panel(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        r.name,
+                        style: const TextStyle(
+                          color: _ink,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                        ),
+                      ),
+                      Text(
+                        '${r.sku} · ${r.cat} · Qty ${r.qty.toStringAsFixed(0)}',
+                        style: const TextStyle(fontSize: 12, color: _hint),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text(r.name,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 13.5)),
-                    Text('${r.sku} · ${r.cat} · Qty ${r.qty.toStringAsFixed(0)}',
-                        style: const TextStyle(
-                            fontSize: 11.5, color: RptColors.muted)),
+                    Text(
+                      _pkr(r.gross),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: _ink,
+                      ),
+                    ),
+                    Text(
+                      'Profit ${_pkr(profit)} (${_pct(profit, r.gross)})',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xff008c69),
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(_pkr(r.gross),
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          color: RptColors.brand)),
-                  Text('Profit ${_pkr(profit)} (${_pct(profit, r.gross)})',
-                      style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: RptColors.green)),
-                ],
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -996,50 +1107,59 @@ class _ReportsScreenState extends State<ReportsScreen> {
       ..sort((a, b) => b.value.gross.compareTo(a.value.gross));
 
     return ListView.separated(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(9, 2, 9, 24),
       itemCount: entries.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      separatorBuilder: (_, _) => const SizedBox(height: 11),
       itemBuilder: (_, i) {
         final e = entries[i];
         final profit = e.value.gross - e.value.cost;
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: RptColors.line),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(e.key,
+        return _panel(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        e.key,
                         style: const TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 14)),
-                    Text(
+                          color: _ink,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                        ),
+                      ),
+                      Text(
                         '${e.value.qty.toStringAsFixed(0)} items · Share ${_pct(e.value.gross, totalGross)}',
-                        style: const TextStyle(
-                            fontSize: 11.5, color: RptColors.muted)),
+                        style: const TextStyle(fontSize: 12, color: _hint),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      _pkr(e.value.gross),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: _ink,
+                      ),
+                    ),
+                    Text(
+                      'Profit ${_pkr(profit)}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xff008c69),
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(_pkr(e.value.gross),
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          color: RptColors.brand)),
-                  Text('Profit ${_pkr(profit)}',
-                      style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: RptColors.green)),
-                ],
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -1052,7 +1172,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
       final cur = map[s.paymentMethod];
       map[s.paymentMethod] = cur == null
           ? (txns: 1, gross: s.total, refunds: 0)
-          : (txns: cur.txns + 1, gross: cur.gross + s.total, refunds: cur.refunds);
+          : (
+              txns: cur.txns + 1,
+              gross: cur.gross + s.total,
+              refunds: cur.refunds,
+            );
     }
     for (final r in returns) {
       final cur = map[r.method];
@@ -1065,40 +1189,47 @@ class _ReportsScreenState extends State<ReportsScreen> {
       ..sort((a, b) => b.value.gross.compareTo(a.value.gross));
 
     return ListView.separated(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(9, 2, 9, 24),
       itemCount: entries.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      separatorBuilder: (_, _) => const SizedBox(height: 11),
       itemBuilder: (_, i) {
         final e = entries[i];
         final net = e.value.gross - e.value.refunds;
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: RptColors.line),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(e.key,
+        return _panel(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        e.key,
                         style: const TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 14)),
-                    Text(
+                          color: _ink,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                        ),
+                      ),
+                      Text(
                         '${e.value.txns} transaction(s)'
                         '${e.value.refunds > 0 ? ' · Refunds ${_pkr(e.value.refunds)}' : ''}',
-                        style: const TextStyle(
-                            fontSize: 11.5, color: RptColors.muted)),
-                  ],
+                        style: const TextStyle(fontSize: 12, color: _hint),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Text(_pkr(net),
+                Text(
+                  _pkr(net),
                   style: const TextStyle(
-                      fontWeight: FontWeight.w800, color: RptColors.brand)),
-            ],
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: _ink,
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -1108,38 +1239,45 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget _returnsView(List<RptReturn> returns) {
     if (returns.isEmpty) return _empty('No returns recorded in this period.');
     return ListView.separated(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(9, 2, 9, 24),
       itemCount: returns.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      separatorBuilder: (_, _) => const SizedBox(height: 11),
       itemBuilder: (_, i) {
         final r = returns[i];
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: RptColors.line),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(r.invoice,
+        return _panel(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        r.invoice,
                         style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: RptColors.brand)),
-                    Text('${r.method} · ${r.reason}',
-                        style: const TextStyle(
-                            fontSize: 12, color: RptColors.muted)),
-                  ],
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                          color: _ink,
+                        ),
+                      ),
+                      Text(
+                        '${r.method} · ${r.reason}',
+                        style: const TextStyle(fontSize: 12, color: _hint),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Text('-${_pkr(r.amount)}',
+                Text(
+                  '-${_pkr(r.amount)}',
                   style: const TextStyle(
-                      fontWeight: FontWeight.w800, color: RptColors.red)),
-            ],
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: Color(0xffc23853),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -1152,11 +1290,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: const TextStyle(fontSize: 13, color: RptColors.muted)),
-          Text(value,
-              style:
-                  const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 13, color: RptColors.muted),
+          ),
+          Text(
+            value,
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          ),
         ],
       ),
     );
@@ -1166,10 +1307,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
-        child: Text(msg,
-            style: const TextStyle(color: RptColors.muted, fontSize: 13)),
+        child: Text(
+          msg,
+          style: const TextStyle(color: RptColors.muted, fontSize: 13),
+        ),
       ),
     );
   }
 }
-

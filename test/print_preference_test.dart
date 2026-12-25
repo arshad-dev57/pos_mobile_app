@@ -1,0 +1,109 @@
+import 'dart:io';
+import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
+import 'package:bisonstechs_pos_mobile/models/auth_models.dart';
+import 'package:bisonstechs_pos_mobile/services/print_preference_service.dart';
+import 'package:bisonstechs_pos_mobile/services/sale_print_service.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'Print preference writes once, restores on login and survives offline errors',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('pos-print-');
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => dir.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(channel, null);
+        await dir.delete(recursive: true);
+      });
+      final db = LocalDb.instance;
+      await db.setCompanyScope('a');
+      await db.savePosSettings({'allowNegativeStock': true});
+      var writes = 0;
+      var offline = false;
+      final remote = <String, String>{};
+      final service = PrintPreferenceService((token, company, mode) async {
+        if (offline) {
+          return const ApiResponse(success: false, message: 'Offline');
+        }
+        if (mode != null) {
+          writes++;
+          remote[company] = mode;
+        }
+        return ApiResponse(
+          success: true,
+          data: {
+            'salePrintMode': remote[company],
+            if (mode == null)
+              'additionalCharges': {
+                'shipping': company == 'a',
+                'packaging': false,
+                'adjustment': true,
+              },
+          },
+        );
+      });
+      final printer = SalePrintService.instance;
+      await service.sync('token', mode: 'report');
+      expect(await printer.salePrintMode(), 'report');
+      expect((await db.getPosSettings())['allowNegativeStock'], true);
+      await db.savePosSettings({});
+      await service.sync('token');
+      expect(await printer.salePrintMode(), 'report');
+      expect(PrintPreferenceService.flags(await db.getPosSettings()), {
+        'shipping': true,
+        'packaging': false,
+        'adjustment': true,
+      });
+      final bytes = await printer.buildInvoices([
+        printer.saleFromMap({
+          'invoiceNumber': 'INV01',
+          'items': List.generate(
+            80,
+            (i) => {
+              'name': 'Item $i',
+              'sku': 'P$i',
+              'quantity': 1,
+              'unitPrice': 1,
+            },
+          ),
+          'total': 100,
+          'additionalCharges': {'shipping': 10, 'adjustment': -5},
+          'notes': 'Test note',
+        }),
+      ]);
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      expect(
+        RegExp(
+          r'/Type\s*/Page\b',
+        ).allMatches(String.fromCharCodes(bytes)).length,
+        greaterThan(1),
+      );
+      expect(writes, 1);
+      offline = true;
+      await expectLater(service.sync('token'), throwsStateError);
+      await expectLater(
+        service.sync('token', mode: 'receipt'),
+        throwsStateError,
+      );
+      expect(await printer.salePrintMode(), 'report');
+      offline = false;
+      await db.setCompanyScope('b');
+      await service.sync('token');
+      expect(await printer.salePrintMode(), 'receipt');
+      expect(
+        PrintPreferenceService.flags(await db.getPosSettings())['shipping'],
+        false,
+      );
+      await db.setCompanyScope('a');
+      remote['a'] = 'receipt';
+      await service.sync('token');
+      expect(await printer.salePrintMode(), 'receipt');
+      expect(writes, 1);
+    },
+  );
+}

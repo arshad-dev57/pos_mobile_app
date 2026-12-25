@@ -100,12 +100,16 @@ class HeldSale {
   final String id;
   final String label;
   final String customerName;
+  final String? customerId;
+  final String customerPhone;
   final DateTime createdAt;
   final List<HeldItem> items;
   const HeldSale({
     required this.id,
     required this.label,
     required this.customerName,
+    this.customerId,
+    this.customerPhone = '',
     required this.createdAt,
     required this.items,
   });
@@ -122,7 +126,7 @@ class HeldStore {
   static final List<HeldSale> sales = [];
 
   /// Set by the Held screen on Recall; the Sell screen loads it into the cart.
-  static List<HeldItem>? pendingRecall;
+  static HeldSale? pendingRecall;
 }
 
 // ── Held Screen ───────────────────────────────────────────────────────
@@ -164,6 +168,8 @@ class _HeldScreenState extends State<HeldScreen> {
             return HeldSale(
               id: (r['id'] ?? r['_id'] ?? '').toString(),
               label: (r['label'] ?? r['reference'] ?? '#HLD').toString(),
+              customerId: r['customerId']?.toString(),
+              customerPhone: (r['customerPhone'] ?? '').toString(),
               customerName: (r['customerName'] ?? 'Walk-in Customer')
                   .toString(),
               createdAt:
@@ -261,7 +267,7 @@ class _HeldScreenState extends State<HeldScreen> {
                         Navigator.pop(ctx);
                         setState(() => HeldStore.sales.remove(sale));
                         PosDataService.instance.deleteHeldSale(sale.id);
-                        HeldStore.pendingRecall = sale.items;
+                        HeldStore.pendingRecall = sale;
                         _toast('Held sale recalled — cart load ho gayi');
                         widget.onRecall?.call();
                       },

@@ -294,6 +294,17 @@ class PosApiService {
         '/api/pos/sales/${Uri.encodeComponent(id)}',
       );
 
+  Future<ApiResponse<dynamic>> updateSale(
+    String token,
+    String id,
+    Map<String, dynamic> payload,
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/pos/sales/${Uri.encodeComponent(id)}',
+    body: payload,
+  );
+
   Future<ApiResponse<dynamic>> voidSale(
     String token,
     String id,
@@ -558,6 +569,25 @@ class PosApiService {
   }) =>
       _api.authRequest(token, 'GET', '/api/pos/audit-logs${_qs(query)}');
 
+  Future<ApiResponse<dynamic>> saveCharges(
+    String token, String companyId, Map<String,bool> flags,
+  ) => _api.authRequest(token, 'PUT', '/api/pos/additional-charges',
+      companyIdOverride: companyId, body: flags, timeout: const Duration(seconds:12));
+
+  Future<ApiResponse<dynamic>> printSettings(
+    String token,
+    String companyId,
+    String? mode,
+  ) =>
+      _api.authRequest(
+        token,
+        mode == null ? 'GET' : 'PUT',
+        '/api/pos/print-settings',
+        companyIdOverride: companyId,
+        body: mode == null ? null : {'salePrintMode': mode},
+        timeout: Duration(seconds: mode == null ? 4 : 12),
+      );
+
   Future<ApiResponse<dynamic>> getReceiptSettings(String token) =>
       _api.authRequest(token, 'GET', '/api/pos/receipt-settings');
 
@@ -574,6 +604,21 @@ class PosApiService {
 
   Future<ApiResponse<dynamic>> getProfile(String token) =>
       _api.authRequest(token, 'GET', '/api/profile');
+
+  Future<ApiResponse<dynamic>> updateProfile(
+    String token,
+    Map<String, dynamic> body,
+  ) =>
+      _api.authRequest(token, 'PUT', '/api/profile', body: body);
+
+  Future<ApiResponse<dynamic>> getCurrentCompany(String token) =>
+      _api.authRequest(token, 'GET', '/api/companies/current');
+
+  Future<ApiResponse<dynamic>> updateCurrentCompany(
+    String token,
+    Map<String, dynamic> body,
+  ) =>
+      _api.authRequest(token, 'PATCH', '/api/companies/current', body: body);
 
   Future<ApiResponse<dynamic>> fetchSessionStatus(String token) =>
       _api.authRequest(token, 'GET', '/api/users/session-status');

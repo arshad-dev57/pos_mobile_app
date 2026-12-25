@@ -1,3 +1,4 @@
+import 'package:bisonstechs_pos_mobile/core/utils/pos_stock_policy.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -427,29 +428,45 @@ class MasterSqliteDb {
     return result;
   }
 
-  Future<List<Map<String, dynamic>>> getCustomers({String query = ''}) async {
+  Future<List<Map<String, dynamic>>> getCustomers({
+    String query = '',
+    int limit = 200,
+  }) async {
     if (!isOpen) return const [];
     String? where;
     List<Object?>? args;
     if (query.trim().isNotEmpty) {
-      final like = '%${query.trim()}%';
-      where = 'name LIKE ? OR phone LIKE ? OR email LIKE ?';
-      args = [like, like, like];
+      final term = query.trim().toLowerCase();
+      where = 'instr(lower(name), ?) > 0 OR instr(lower(email), ?) > 0 '
+          'OR instr(phone, ?) > 0';
+      args = [term, term, term];
+      final digits = term.replaceAll(RegExp(r'[+()\s-]'), '');
+      if (RegExp(r'^\d+$').hasMatch(digits)) {
+        where += " OR instr(replace(replace(replace(replace(replace(phone, "
+            "' ', ''), '-', ''), '+', ''), '(', ''), ')', ''), ?) > 0";
+        args.add(digits);
+      }
     }
     final rows = await _db!.query(
       'customers',
       where: where,
       whereArgs: args,
       orderBy: 'name ASC',
-      limit: 200,
+      limit: limit,
     );
     return rows.map(_decodeRow).toList();
   }
 
-  Future<void> adjustProductStock(String productId, double delta) async {
+  Future<void> adjustProductStock(
+    String productId,
+    double delta, {
+    PosStockPolicy policy = const PosStockPolicy(),
+    bool sale = false,
+    DatabaseExecutor? executor,
+  }) async {
     if (!isOpen || productId.trim().isEmpty || delta == 0) return;
     final id = productId.trim();
-    final rows = await _db!.query(
+    final rows = await (executor ?? _db!).query(
       'products',
       columns: ['stock_quantity', 'raw_json'],
       where: 'id = ?',
@@ -460,7 +477,7 @@ class MasterSqliteDb {
 
     final current =
         double.tryParse('${rows.first['stock_quantity'] ?? 0}') ?? 0;
-    final nextQty = (current + delta) < 0 ? 0.0 : (current + delta);
+    final nextQty = policy.adjustedQuantity(current, delta);
     final now = DateTime.now().toIso8601String();
 
     String? updatedJson;
@@ -470,6 +487,13 @@ class MasterSqliteDb {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
           final map = Map<String, dynamic>.from(decoded);
+          if (sale && (map['trackInventory'] == false ||
+              map['trackStock'] == false ||
+              const {'MENU_ITEM', 'MODIFIER'}.contains(
+                '${map['itemType']}'.toUpperCase(),
+              ))) {
+            return;
+          }
           map['stockQuantity'] = nextQty;
           map['currentStock'] = nextQty;
           map['availableStock'] = nextQty;
@@ -486,7 +510,7 @@ class MasterSqliteDb {
       }
     }
 
-    await _db!.update(
+    await (executor ?? _db!).update(
       'products',
       {'stock_quantity': nextQty, 'updated_at': now, 'raw_json': ?updatedJson},
       where: 'id = ?',
@@ -1107,25 +1131,45 @@ class MasterSqliteDb {
 
   // ─── Local sales history (desktop local_sales parity) ─────────────────────
 
-  Future<void> addLocalSale(Map<String, dynamic> sale) async {
+  Future<void> replaceSaleAndStock(
+    Map<String, dynamic> sale,
+    Map<String, double> delta,
+    PosStockPolicy policy,
+  ) async {
     if (!isOpen) return;
-    final id = (sale['id'] ?? 'local-sale-${DateTime.now().millisecondsSinceEpoch}')
+    await _db!.transaction((txn) async {
+      for (final e in delta.entries) {
+        await adjustProductStock(
+          e.key,
+          e.value,
+          policy: policy,
+          sale: true,
+          executor: txn,
+        );
+      }
+      await addLocalSale(sale, executor: txn);
+    });
+  }
+
+  Future<void> addLocalSale(
+    Map<String, dynamic> sale, {
+    DatabaseExecutor? executor,
+  }) async {
+    if (!isOpen) return;
+    final id =
+        (sale['id'] ?? 'local-sale-${DateTime.now().millisecondsSinceEpoch}')
+            .toString();
+    final createdAt = (sale['createdAt'] ?? DateTime.now().toIso8601String())
         .toString();
-    final createdAt =
-        (sale['createdAt'] ?? DateTime.now().toIso8601String()).toString();
     final payload = {...sale, 'id': id, 'createdAt': createdAt};
-    await _db!.insert(
-      'local_sales',
-      {
-        'id': id,
-        'payload': jsonEncode(payload),
-        'status': (sale['syncStatus'] ?? 'pending').toString() == 'synced'
-            ? 'synced'
-            : 'pending',
-        'created_at': createdAt,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await (executor ?? _db!).insert('local_sales', {
+      'id': id,
+      'payload': jsonEncode(payload),
+      'status': (sale['syncStatus'] ?? 'pending').toString() == 'synced'
+          ? 'synced'
+          : 'pending',
+      'created_at': createdAt,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<void> upsertLocalSaleFromCloud(Map<String, dynamic> sale) async {

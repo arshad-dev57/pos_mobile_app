@@ -1,3 +1,4 @@
+import 'package:intl/intl.dart';
 import 'dart:async';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/master_sqlite_db.dart';
@@ -62,6 +63,7 @@ class PosProductItem {
   String qrCode;
   String image;
   String productType;
+
   /// Restaurant: MENU_ITEM | READY_ITEM | INGREDIENT | MODIFIER
   String itemType;
   String salesUnit;
@@ -72,6 +74,8 @@ class PosProductItem {
   String tags;
   double costPrice;
   double sellingPrice;
+  double wholesalePrice;
+  double minWholesaleQty;
   double landingCost;
   String currency;
   double taxRate;
@@ -160,6 +164,8 @@ class PosProductItem {
     this.tags = '',
     this.costPrice = 0,
     this.sellingPrice = 0,
+    this.wholesalePrice = 0,
+    this.minWholesaleQty = 0,
     this.landingCost = 0,
     this.currency = 'PKR',
     this.taxRate = 0,
@@ -229,7 +235,8 @@ final _products = <PosProductItem>[];
 
 class ProductsScreen extends StatefulWidget {
   final bool embedded;
-  const ProductsScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const ProductsScreen({super.key, this.embedded = true, this.onBack});
 
   @override
   State<ProductsScreen> createState() => _ProductsScreenState();
@@ -255,7 +262,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     'total_qty': 0,
   };
 
-  bool get _wide => MediaQuery.sizeOf(context).width >= 800;
+  bool get _wide => MediaQuery.sizeOf(context).width >= 900;
 
   @override
   void initState() {
@@ -288,7 +295,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final sup = p['supplier'] is Map ? p['supplier'] as Map : null;
     return PosProductItem(
       id: (p['id'] ?? p['_id'] ?? '').toString(),
-      name: (p['name'] ?? 'Product').toString(),
+      name: (p['name'] ?? 'Item').toString(),
       sku: (p['sku'] ?? '').toString(),
       barcode: (p['barcode'] ?? p['barcodeNumber'] ?? '').toString(),
       qrCode: (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
@@ -308,19 +315,31 @@ class _ProductsScreenState extends State<ProductsScreen> {
           0,
       sellingPrice:
           double.tryParse('${p['sellingPrice'] ?? p['price'] ?? 0}') ?? 0,
+      wholesalePrice:
+          double.tryParse(
+            '${p['wholesalePrice'] ?? p['wholesale_price'] ?? 0}',
+          ) ??
+          0,
+      minWholesaleQty:
+          double.tryParse(
+            '${p['minWholesaleQty'] ?? p['min_wholesale_qty'] ?? p['wholesaleMinQty'] ?? 0}',
+          ) ??
+          0,
+      taxRate: double.tryParse('${p['taxRate'] ?? 0}') ?? 0,
       currentStock: MasterSqliteDb.parseStockOf(p),
       minimumStock:
           double.tryParse('${p['minStock'] ?? p['minimumStock'] ?? 5}') ?? 5,
       stockUnit: (p['unit'] ?? p['stockUnit'] ?? p['stockUnitName'] ?? 'Pcs')
           .toString(),
       itemType: (p['itemType'] ?? 'READY_ITEM').toString().toUpperCase(),
-      salesUnit: (p['salesUnitName'] ??
-              p['salesUnit'] ??
-              p['unitName'] ??
-              p['unit'] ??
-              p['stockUnit'] ??
-              'Pcs')
-          .toString(),
+      salesUnit:
+          (p['salesUnitName'] ??
+                  p['salesUnit'] ??
+                  p['unitName'] ??
+                  p['unit'] ??
+                  p['stockUnit'] ??
+                  'Pcs')
+              .toString(),
       showInPos: p['showInPos'] != false,
       trackInventory: p['trackInventory'] != false && p['trackStock'] != false,
       allowFractionalQty: p['allowFractionalQty'] == true,
@@ -406,171 +425,215 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final body = Column(
-      children: [
-        _toolbar(),
-        Expanded(child: _wide ? _tableView() : _cardList()),
-      ],
-    );
-    if (widget.embedded) {
-      return ColoredBox(color: ProdColors.bg, child: body);
-    }
-    return Scaffold(
-      backgroundColor: ProdColors.bg,
-      appBar: AppBar(
-        backgroundColor: ProdColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('Products'),
-      ),
-      body: body,
-    );
+  static const _ink = Color(0xff393c50),
+      _hint = Color(0xff797f95),
+      _blue = Color(0xff146bb5);
+  static const _filters = {
+    'all': 'All',
+    'in_stock': 'In Stock',
+    'low': 'Low Stock',
+    'out': 'Out of Stock',
+  };
+  static final _money = NumberFormat("'Rs '#,##0.00", 'en_US');
+  bool _searching = false;
+
+  void _searchItems(String value) {
+    _search = value.trim().toLowerCase();
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+      if (!mounted) return;
+      if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
+      _loadProducts(reset: true);
+    });
   }
 
-  Widget _toolbar() {
-    final allCount = _stats['all'] ?? _products.length;
-    final inCount = _stats['in_stock'] ?? 0;
-    final lowCount = _stats['low'] ?? 0;
-    final outCount = _stats['out'] ?? 0;
-    final totalQty = _stats['total_qty'] ?? 0;
-    final syncing = MasterSyncService.instance.isSyncing;
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+  Future<void> _chooseStock() async {
+    FocusScope.of(context).unfocus();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text(
-                          'Products',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: ProdColors.ink,
-                          ),
-                        ),
-                        if (syncing) ...[
-                          const SizedBox(width: 8),
-                          const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$allCount items • Total Qty: $totalQty',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: ProdColors.muted,
-                      ),
-                    ),
-                  ],
+              const Text(
+                'Stock filter',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: _ink,
                 ),
               ),
-              OutlinedButton.icon(
-                onPressed: _openScanLookup,
-                icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
-                label: Text(_wide ? 'Scan QR/Barcode' : 'Scan'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: ProdColors.brand,
-                  backgroundColor: ProdColors.pillBg,
-                  side: const BorderSide(color: ProdColors.line),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  minimumSize: const Size(0, 38),
-                  textStyle: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12.5,
+              const SizedBox(height: 8),
+              for (final e in _filters.entries)
+                ListTile(
+                  selected: e.key == _stockFilter,
+                  selectedColor: _blue,
+                  leading: Icon(
+                    e.key == _stockFilter
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
                   ),
-                  shape: const StadiumBorder(),
+                  title: Text(e.value),
+                  trailing: Text('${_stats[e.key] ?? 0}'),
+                  onTap: () => Navigator.pop(ctx, e.key),
                 ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                height: 38,
-                child: ElevatedButton.icon(
-                  onPressed: () => _openProductForm(null),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add Product'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: ProdColors.brand,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    textStyle: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                    ),
-                    shape: const StadiumBorder(),
-                  ),
-                ),
-              ),
             ],
           ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _searchCtrl,
-            decoration: _fieldDeco(
-              hint: 'Search by name, SKU, or barcode...',
-              icon: Icons.search_rounded,
-            ),
-            onChanged: (v) {
-              _search = v.trim().toLowerCase();
-              _searchDebounce?.cancel();
-              _searchDebounce = Timer(const Duration(milliseconds: 200), () {
-                if (mounted) _loadProducts(reset: true);
-              });
+        ),
+      ),
+    );
+    if (!mounted || choice == null || choice == _stockFilter) return;
+    if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
+    _searchDebounce?.cancel();
+    setState(() => _stockFilter = choice);
+    await _loadProducts(reset: true);
+  }
+
+  Widget _panel(Widget child) => Card(
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    Widget total(String label, int value) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
+        Text(
+          '$value',
+          style: const TextStyle(
+            color: _ink,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ],
+    );
+    return Scaffold(
+      backgroundColor: const Color(0xffe5f3ff),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        titleSpacing: 0,
+        centerTitle: false,
+        leading: BackButton(onPressed: widget.onBack),
+        title: _searching
+            ? TextField(
+                controller: _searchCtrl,
+                onChanged: _searchItems,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'Name, SKU or barcode',
+                  hintStyle: TextStyle(fontSize: 14),
+                  border: InputBorder.none,
+                ),
+              )
+            : const Text(
+                'Items',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+        actions: [
+          IconButton(
+            tooltip: _searching ? 'Close search' : 'Search',
+            icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
+            onPressed: () {
+              if (_searching) {
+                _searchCtrl.clear();
+                _searchItems('');
+              }
+              setState(() => _searching = !_searching);
             },
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              _filterChip('All ($allCount)', 'all'),
-              _filterChip('In Stock ($inCount)', 'in_stock'),
-              _filterChip('Low Stock ($lowCount)', 'low'),
-              _filterChip('Out of Stock ($outCount)', 'out'),
-            ],
+          IconButton(
+            tooltip: 'Scan QR / Barcode',
+            icon: const Icon(Icons.qr_code_scanner_rounded, color: _blue),
+            onPressed: _openScanLookup,
           ),
         ],
       ),
-    );
-  }
-
-  Widget _filterChip(String label, String value) {
-    final active = _stockFilter == value;
-    return ChoiceChip(
-      label: Text(label),
-      selected: active,
-      onSelected: (_) {
-        if (_stockFilter == value) return;
-        setState(() => _stockFilter = value);
-        _loadProducts(reset: true);
-      },
-      selectedColor: ProdColors.brand,
-      backgroundColor: ProdColors.pillBg,
-      side: const BorderSide(color: ProdColors.line),
-      shape: const StadiumBorder(),
-      showCheckmark: false,
-      labelStyle: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w700,
-        color: active ? Colors.white : ProdColors.ink,
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : FloatingActionButton.extended(
+              shape: const StadiumBorder(),
+              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xffed1539),
+              onPressed: () => _openProductForm(null),
+              icon: const Icon(Icons.add),
+              label: const Text(
+                'Add Item',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xff89c8ff), Color(0xffe5f3ff)],
+            stops: [0, .12],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(9, 12, 9, 10),
+              child: _panel(
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 7,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      total('Total Items', _stats['all'] ?? 0),
+                      total('Total Qty', _stats['total_qty'] ?? 0),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          backgroundColor: const Color(0xffedf6ff),
+                          foregroundColor: _blue,
+                          minimumSize: const Size(0, 32),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: _chooseStock,
+                        icon: const Icon(Icons.tune, size: 16),
+                        label: Text(
+                          _stockFilter == 'all'
+                              ? 'Stock'
+                              : _filters[_stockFilter]!,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (MasterSyncService.instance.isSyncing ||
+                (_loading && _products.isNotEmpty))
+              const LinearProgressIndicator(minHeight: 2),
+            Expanded(child: _wide ? _tableView() : _cardList()),
+          ],
+        ),
       ),
-      visualDensity: VisualDensity.compact,
     );
   }
 
@@ -585,8 +648,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
             const SizedBox(height: 10),
             Text(
               _products.isEmpty
-                  ? 'No products found'
-                  : 'No products match this search or filter.',
+                  ? 'No items found'
+                  : 'No items match this search or filter.',
               style: const TextStyle(color: ProdColors.muted, fontSize: 13),
             ),
           ],
@@ -608,9 +671,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
       },
       child: ListView.separated(
         controller: _scrollCtrl,
-        padding: const EdgeInsets.all(14),
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
         itemCount: rows.length + (_hasMore ? 1 : 0),
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        separatorBuilder: (_, _) => const SizedBox(height: 11),
         itemBuilder: (_, i) {
           if (i >= rows.length) {
             return Padding(
@@ -620,7 +685,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     ? const CircularProgressIndicator(strokeWidth: 2)
                     : TextButton(
                         onPressed: () => _loadProducts(reset: false),
-                        child: const Text('Load more products'),
+                        child: const Text('Load more items'),
                       ),
               ),
             );
@@ -632,112 +697,202 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   Widget _productCard(PosProductItem p) {
-    final stockColor = p.currentStock <= 0
-        ? ProdColors.red
-        : (p.currentStock <= p.minimumStock
-              ? ProdColors.amber
-              : ProdColors.green);
-    final pastel =
-        ProdColors.pastelPalette[(p.name.isEmpty ? 0 : p.name.codeUnitAt(0)) %
-            ProdColors.pastelPalette.length];
-    return InkWell(
-      borderRadius: BorderRadius.circular(18),
-      onTap: () => _openProductForm(p),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: ProdColors.card,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: ProdColors.line),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 44,
-              height: 44,
-              child: PosImageView(
-                source: p.image,
-                borderRadius: BorderRadius.circular(12),
-                fallback: Container(
-                  width: 44,
-                  height: 44,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: pastel,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.inventory_2_outlined,
-                    color: ProdColors.ink,
-                    size: 21,
-                  ),
+    final out = p.currentStock <= 0;
+    final low = !out && p.currentStock <= 5;
+    final color = out
+        ? const Color(0xffc23853)
+        : low
+        ? const Color(0xffa86400)
+        : const Color(0xff008c69);
+    const detail = TextStyle(fontSize: 12, color: _hint);
+    return _panel(
+      InkWell(
+        onTap: () => _openProductForm(p),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(11, 10, 0, 0),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 11),
+                child: Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: 44,
+                      child: PosImageView(
+                        source: p.image,
+                        borderRadius: BorderRadius.circular(8),
+                        fallback: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: const Color(0xffedf6ff),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(
+                            Icons.inventory_2_outlined,
+                            color: _blue,
+                            size: 21,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            p.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                _money.format(p.sellingPrice),
+                                style: const TextStyle(
+                                  color: _ink,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if (p.wholesalePrice > 0 && p.minWholesaleQty > 0)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xffd2f3ea),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    'WS ${_money.format(p.wholesalePrice)} (${_fmtNum(p.minWholesaleQty)}+)',
+                                    style: const TextStyle(
+                                      color: Color(0xff008c69),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.sizeOf(context).width * .29,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: p.isActive
+                                  ? const Color(0xffd2f3ea)
+                                  : const Color(0xffffe6eb),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                p.isActive ? 'ACTIVE' : 'INACTIVE',
+                                style: TextStyle(
+                                  color: p.isActive
+                                      ? const Color(0xff008c69)
+                                      : const Color(0xffbf3650),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (p.sku.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      MediaQuery.sizeOf(context).width * .27,
+                                ),
+                                child: Text(
+                                  p.sku,
+                                  style: detail,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(height: 6),
+              Row(
                 children: [
-                  Text(
-                    p.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: ProdColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${p.sku}${p.categoryName.isNotEmpty ? ' · ${p.categoryName}' : ''}',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: ProdColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      _badge(_pkr(p.sellingPrice), ProdColors.brand),
-                      _badge(
-                        '${_fmtNum(p.currentStock)} ${p.stockUnit}',
-                        stockColor,
-                      ),
-                      if (p.taxRate > 0)
-                        _badge(
-                          'Tax ${p.taxRate.toStringAsFixed(0)}%',
-                          ProdColors.muted,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (p.categoryName.isNotEmpty || p.taxRate > 0)
+                          Text(
+                            [
+                              if (p.categoryName.isNotEmpty) p.categoryName,
+                              if (p.taxRate > 0) 'Tax ${_fmtNum(p.taxRate)}%',
+                            ].join(' · '),
+                            style: detail,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        Text(
+                          p.trackInventory
+                              ? 'Stock: ${_fmtNum(p.currentStock)} ${p.stockUnit}'
+                              : 'Stock not tracked',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: p.trackInventory ? color : _hint,
+                          ),
                         ),
-                      _badge(
-                        p.isActive ? 'Active' : 'Inactive',
-                        p.isActive ? ProdColors.green : ProdColors.red,
-                      ),
-                    ],
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Edit Item',
+                    icon: const Icon(
+                      Icons.edit_outlined,
+                      size: 20,
+                      color: _hint,
+                    ),
+                    onPressed: () => _openProductForm(p),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete Item',
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 21,
+                      color: _hint,
+                    ),
+                    onPressed: () => _deleteProduct(p),
                   ),
                 ],
               ),
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _iconBtn(
-                  Icons.edit_outlined,
-                  () => _openProductForm(p),
-                  ProdColors.ink,
-                ),
-                _iconBtn(
-                  Icons.delete_outline_rounded,
-                  () => _deleteProduct(p),
-                  ProdColors.red,
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -747,7 +902,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final rows = _visible;
     if (rows.isEmpty) return _empty();
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
+      controller: _scrollCtrl,
+      padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
       child: Container(
         decoration: BoxDecoration(
           color: ProdColors.card,
@@ -764,6 +920,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
               DataColumn(label: Text('Category')),
               DataColumn(label: Text('Supplier')),
               DataColumn(label: Text('Price'), numeric: true),
+              DataColumn(label: Text('Wholesale'), numeric: true),
               DataColumn(label: Text('Tax'), numeric: true),
               DataColumn(label: Text('Stock'), numeric: true),
               DataColumn(label: Text('Status')),
@@ -795,6 +952,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       Text(p.supplierName.isEmpty ? '—' : p.supplierName),
                     ),
                     DataCell(Text(_pkr(p.sellingPrice))),
+                    DataCell(
+                      Text(
+                        p.wholesalePrice > 0 && p.minWholesaleQty > 0
+                            ? '${_pkr(p.wholesalePrice)} (${_fmtNum(p.minWholesaleQty)}+)'
+                            : '—',
+                        style: TextStyle(
+                          color: p.wholesalePrice > 0 && p.minWholesaleQty > 0
+                              ? const Color(0xff008c69)
+                              : ProdColors.muted,
+                          fontWeight: p.wholesalePrice > 0 && p.minWholesaleQty > 0
+                              ? FontWeight.w600
+                              : FontWeight.normal,
+                        ),
+                      ),
+                    ),
                     DataCell(
                       Text(
                         p.taxRate > 0
@@ -935,7 +1107,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
       _openProductForm(_mapRow(found));
     } else {
       _searchCtrl.text = code;
-      setState(() => _search = code.toLowerCase());
+      setState(() {
+        _searching = true;
+        _search = code.toLowerCase();
+      });
       await _loadProducts(reset: true);
       _toast('No exact match — filtered by "$code"');
     }
@@ -948,7 +1123,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
     if (saved == true && mounted) {
       await _loadProducts(reset: true);
-      _toast(existing == null ? 'Product added' : 'Product updated');
+      _toast(existing == null ? 'Item added' : 'Item updated');
     }
   }
 
@@ -958,7 +1133,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Text(
-          'Delete product?',
+          'Delete item?',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
         ),
         content: Text('Delete “${p.name}” (${p.sku})?'),
@@ -972,7 +1147,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
               Navigator.pop(ctx);
               setState(() => _products.remove(p));
               PosDataService.instance.deleteProduct(p.id);
-              _toast('Product deleted');
+              _toast('Item deleted');
             },
             child: const Text(
               'Delete',
@@ -1019,56 +1194,39 @@ class ProductFormPage extends StatefulWidget {
 }
 
 class _ProductFormPageState extends State<ProductFormPage> {
+  static const _ink = Color(0xff393c50);
+  static const _hint = Color(0xff797f95);
+  static const _blue = Color(0xff146bb5);
+  static const _blueTint = Color(0xffedf6ff);
+  static const _bgTop = Color(0xff89c8ff);
+  static const _bgBottom = Color(0xffe5f3ff);
+  static const _line = Color(0xffdce6f2);
+  static const _fieldBg = Color(0xfff7faff);
+  static const _green = Color(0xff008c69);
+  static const _greenBg = Color(0xffd2f3ea);
+  static const _red = Color(0xffed1539);
+  static const _redBg = Color(0xffffebee);
+
+  final _formKey = GlobalKey<FormState>();
+
   late final TextEditingController _nameCtrl;
   late final TextEditingController _skuCtrl;
-  late final TextEditingController _barcodeCtrl;
-  late final TextEditingController _qrCtrl;
   late final TextEditingController _descCtrl;
-  late final TextEditingController _tagsCtrl;
   late final TextEditingController _costCtrl;
   late final TextEditingController _sellCtrl;
-  late final TextEditingController _landingCtrl;
+  late final TextEditingController _wholesalePriceCtrl;
+  late final TextEditingController _wholesaleMinQtyCtrl;
   late final TextEditingController _taxRateCtrl;
   late final TextEditingController _curStockCtrl;
   late final TextEditingController _minStockCtrl;
-  late final TextEditingController _maxStockCtrl;
-  late final TextEditingController _brandCtrl;
-  late final TextEditingController _modelCtrl;
-  late final TextEditingController _suppSkuCtrl;
-  late final TextEditingController _leadCtrl;
-  late final TextEditingController _reorderCtrl;
-  late final TextEditingController _palletCtrl;
-  late final TextEditingController _shelfCtrl;
-  late final TextEditingController _tempMinCtrl;
-  late final TextEditingController _tempMaxCtrl;
-  late final TextEditingController _weightCtrl;
-  late final TextEditingController _lengthCtrl;
-  late final TextEditingController _widthCtrl;
-  late final TextEditingController _heightCtrl;
-  late final TextEditingController _colorCtrl;
-  late final TextEditingController _materialCtrl;
-  late final TextEditingController _finishCtrl;
   late final TextEditingController _expiryCtrl;
-  late final TextEditingController _mfgDateCtrl;
   late final TextEditingController _batchCtrl;
-  late final TextEditingController _shelfLifeCtrl;
-  late final TextEditingController _defBatchQtyCtrl;
-  late final TextEditingController _hsCodeCtrl;
-  late final TextEditingController _freightClassCtrl;
-  late final TextEditingController _stackLimitCtrl;
-  late final TextEditingController _unNumberCtrl;
-  late final TextEditingController _handlingCtrl;
-  late final TextEditingController _warrantyPeriodCtrl;
-  late final TextEditingController _returnDaysCtrl;
-  late final TextEditingController _notesCtrl;
 
   late String _prodType;
   late String _itemType;
   late String _salesUnit;
   late bool _showInPos;
   late bool _allowFractionalQty;
-  late String _currency;
-  late String _taxType;
   late String _stockUnit;
   bool get _isRestaurant => AuthController.instance.isRestaurantPos;
   bool get _isMenuItem =>
@@ -1083,30 +1241,13 @@ class _ProductFormPageState extends State<ProductFormPage> {
   List<Map<String, String>> _categories = [];
   final Map<String, List<Map<String, String>>> _subCategoriesByCatId = {};
   List<Map<String, String>> _suppliers = [];
-  late String _rack;
-  late String _zone;
-  late String _storageCond;
-  late String _weightUnit;
-  late String _dimensionUnit;
-  late String _size;
-  late String _bulkUnit;
-  late String _countryOfOrigin;
-  late String _shippingClass;
-  late String _warrantyUnit;
   late bool _hasExpiry;
-  late bool _isBatch;
-  late bool _isSerial;
   late bool _isExpiryManaged;
-  late bool _isBulkManaged;
-  late bool _hasIndividualTracking;
-  late bool _dangerousGoods;
-  late bool _isReturnable;
-  int _activeTab = 0;
+  late bool _wholesaleEnabled;
   bool _saving = false;
   bool _addingCategory = false;
 
   bool get _isNew => widget.existing == null;
-  bool get _wide => MediaQuery.sizeOf(context).width >= 700;
 
   String _fmtNum(double v) =>
       v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
@@ -1117,18 +1258,22 @@ class _ProductFormPageState extends State<ProductFormPage> {
     final p = widget.existing;
     _nameCtrl = TextEditingController(text: p?.name ?? '');
     _skuCtrl = TextEditingController(text: p?.sku ?? '');
-    _barcodeCtrl = TextEditingController(text: p?.barcode ?? '');
-    _qrCtrl = TextEditingController(text: p?.qrCode ?? '');
     _descCtrl = TextEditingController(text: p?.description ?? '');
-    _tagsCtrl = TextEditingController(text: p?.tags ?? '');
     _costCtrl = TextEditingController(
       text: p != null && p.costPrice > 0 ? _fmtNum(p.costPrice) : '',
     );
     _sellCtrl = TextEditingController(
       text: p != null && p.sellingPrice > 0 ? _fmtNum(p.sellingPrice) : '',
     );
-    _landingCtrl = TextEditingController(
-      text: p != null && p.landingCost > 0 ? _fmtNum(p.landingCost) : '',
+    _wholesaleEnabled =
+        p != null && p.wholesalePrice > 0 && p.minWholesaleQty > 0;
+    _wholesalePriceCtrl = TextEditingController(
+      text: p != null && p.wholesalePrice > 0 ? _fmtNum(p.wholesalePrice) : '',
+    );
+    _wholesaleMinQtyCtrl = TextEditingController(
+      text: p != null && p.minWholesaleQty > 0
+          ? _fmtNum(p.minWholesaleQty)
+          : '6',
     );
     _taxRateCtrl = TextEditingController(
       text: p != null && p.taxRate > 0 ? _fmtNum(p.taxRate) : '0',
@@ -1137,64 +1282,19 @@ class _ProductFormPageState extends State<ProductFormPage> {
     _minStockCtrl = TextEditingController(
       text: p != null ? _fmtNum(p.minimumStock) : '5',
     );
-    _maxStockCtrl = TextEditingController(
-      text: p != null ? _fmtNum(p.maximumStock) : '500',
-    );
-    _brandCtrl = TextEditingController(text: p?.brand ?? '');
-    _modelCtrl = TextEditingController(text: p?.modelNumber ?? '');
-    _suppSkuCtrl = TextEditingController(text: p?.supplierSku ?? '');
-    _leadCtrl = TextEditingController(
-      text: p != null && p.leadTimeDays > 0 ? '${p.leadTimeDays}' : '',
-    );
-    _reorderCtrl = TextEditingController(
-      text: p != null ? _fmtNum(p.reorderPoint) : '10',
-    );
-    _palletCtrl = TextEditingController(text: p?.palletNumber ?? '');
-    _shelfCtrl = TextEditingController(text: p?.shelfNumber ?? '');
-    _tempMinCtrl = TextEditingController(text: p?.tempMin ?? '');
-    _tempMaxCtrl = TextEditingController(text: p?.tempMax ?? '');
-    _weightCtrl = TextEditingController(
-      text: p != null && p.weight > 0 ? _fmtNum(p.weight) : '',
-    );
-    _lengthCtrl = TextEditingController(text: p?.length ?? '');
-    _widthCtrl = TextEditingController(text: p?.width ?? '');
-    _heightCtrl = TextEditingController(text: p?.height ?? '');
-    _colorCtrl = TextEditingController(text: p?.color ?? '');
-    _materialCtrl = TextEditingController(text: p?.material ?? '');
-    _finishCtrl = TextEditingController(text: p?.finish ?? '');
     _expiryCtrl = TextEditingController(text: p?.expiryDate ?? '');
-    _mfgDateCtrl = TextEditingController(text: p?.manufacturingDate ?? '');
     _batchCtrl = TextEditingController(text: p?.batchNumber ?? '');
-    _shelfLifeCtrl = TextEditingController(
-      text: p != null && p.shelfLife > 0 ? '${p.shelfLife}' : '',
-    );
-    _defBatchQtyCtrl = TextEditingController(
-      text: p != null && p.defaultBatchQuantity > 0
-          ? _fmtNum(p.defaultBatchQuantity)
-          : '',
-    );
-    _hsCodeCtrl = TextEditingController(text: p?.hsCode ?? '');
-    _freightClassCtrl = TextEditingController(text: p?.freightClass ?? '');
-    _stackLimitCtrl = TextEditingController(text: p?.stackingLimit ?? '');
-    _unNumberCtrl = TextEditingController(text: p?.unNumber ?? '');
-    _handlingCtrl = TextEditingController(text: p?.handlingInstructions ?? '');
-    _warrantyPeriodCtrl = TextEditingController(text: p?.warrantyPeriod ?? '');
-    _returnDaysCtrl = TextEditingController(
-      text: p != null ? '${p.returnDays}' : '7',
-    );
-    _notesCtrl = TextEditingController(text: p?.notes ?? '');
 
     _prodType = p?.productType ?? 'Finished Good';
-    _itemType = (p?.itemType ??
-            (AuthController.instance.isRestaurantPos
-                ? 'MENU_ITEM'
-                : 'READY_ITEM'))
-        .toUpperCase();
+    _itemType =
+        (p?.itemType ??
+                (AuthController.instance.isRestaurantPos
+                    ? 'MENU_ITEM'
+                    : 'READY_ITEM'))
+            .toUpperCase();
     _salesUnit = p?.salesUnit ?? p?.stockUnit ?? 'Pcs';
     _showInPos = p?.showInPos ?? true;
     _allowFractionalQty = p?.allowFractionalQty ?? false;
-    _currency = p?.currency ?? 'PKR';
-    _taxType = p?.taxType ?? 'Exclusive';
     _stockUnit = p?.stockUnit ?? 'Pcs';
     _categoryId = p?.categoryId ?? '';
     _category = p?.categoryName ?? '';
@@ -1203,25 +1303,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
     _supplierId = p?.supplierId ?? '';
     _supplier = p?.supplierName ?? '';
     _image = p?.image ?? '';
-    _loadLookups();
-    _rack = p?.rackLocation ?? '';
-    _zone = p?.zone ?? '';
-    _storageCond = p?.storageCondition ?? 'Ambient';
-    _weightUnit = p?.weightUnit ?? 'KG';
-    _dimensionUnit = p?.dimensionUnit ?? 'CM';
-    _size = p?.size ?? '';
-    _bulkUnit = p?.bulkUnit ?? 'Box';
-    _countryOfOrigin = p?.countryOfOrigin ?? 'Pakistan';
-    _shippingClass = p?.shippingClass ?? '';
-    _warrantyUnit = p?.warrantyUnit ?? 'Months';
     _hasExpiry = p?.hasExpiry ?? false;
-    _isBatch = p?.isBatchManaged ?? false;
-    _isSerial = p?.isSerialManaged ?? false;
     _isExpiryManaged = p?.isExpiryManaged ?? false;
-    _isBulkManaged = p?.isBulkManaged ?? false;
-    _hasIndividualTracking = p?.hasIndividualTracking ?? false;
-    _dangerousGoods = p?.dangerousGoods ?? false;
-    _isReturnable = p?.isReturnable ?? true;
+    _loadLookups();
   }
 
   @override
@@ -1229,46 +1313,16 @@ class _ProductFormPageState extends State<ProductFormPage> {
     for (final c in [
       _nameCtrl,
       _skuCtrl,
-      _barcodeCtrl,
-      _qrCtrl,
       _descCtrl,
-      _tagsCtrl,
       _costCtrl,
       _sellCtrl,
-      _landingCtrl,
+      _wholesalePriceCtrl,
+      _wholesaleMinQtyCtrl,
       _taxRateCtrl,
       _curStockCtrl,
       _minStockCtrl,
-      _maxStockCtrl,
-      _brandCtrl,
-      _modelCtrl,
-      _suppSkuCtrl,
-      _leadCtrl,
-      _reorderCtrl,
-      _palletCtrl,
-      _shelfCtrl,
-      _tempMinCtrl,
-      _tempMaxCtrl,
-      _weightCtrl,
-      _lengthCtrl,
-      _widthCtrl,
-      _heightCtrl,
-      _colorCtrl,
-      _materialCtrl,
-      _finishCtrl,
       _expiryCtrl,
-      _mfgDateCtrl,
       _batchCtrl,
-      _shelfLifeCtrl,
-      _defBatchQtyCtrl,
-      _hsCodeCtrl,
-      _freightClassCtrl,
-      _stackLimitCtrl,
-      _unNumberCtrl,
-      _handlingCtrl,
-      _warrantyPeriodCtrl,
-      _returnDaysCtrl,
-      _notesCtrl,
     ]) {
       c.dispose();
     }
@@ -1289,25 +1343,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
 
   Future<void> _save() async {
     if (_saving) return;
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      _toast('Please fix the highlighted fields');
+      return;
+    }
     final name = _nameCtrl.text.trim();
     final sku = _skuCtrl.text.trim();
     final cost = double.tryParse(_costCtrl.text.trim()) ?? 0;
     final sell = double.tryParse(_sellCtrl.text.trim()) ?? 0;
-    if (name.isEmpty) {
-      setState(() => _activeTab = 0);
-      _toast('Product name is required');
-      return;
-    }
-    if (sku.isEmpty) {
-      setState(() => _activeTab = 0);
-      _toast('SKU is required');
-      return;
-    }
-    if (sell <= 0) {
-      setState(() => _activeTab = 1);
-      _toast('Selling price must be > 0');
-      return;
-    }
 
     setState(() => _saving = true);
 
@@ -1320,8 +1363,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
         );
     target.name = name;
     target.sku = sku;
-    target.barcode = _barcodeCtrl.text.trim();
-    target.qrCode = _qrCtrl.text.trim();
+    target.barcode = widget.existing?.barcode ?? '';
+    target.qrCode = widget.existing?.qrCode ?? '';
     target.image = _image;
     target.productType = _prodType;
     target.itemType = _isRestaurant ? _itemType.toUpperCase() : 'READY_ITEM';
@@ -1355,72 +1398,29 @@ class _ProductFormPageState extends State<ProductFormPage> {
     }
     target.allowFractionalQty = _allowFractionalQty;
     target.description = _descCtrl.text.trim();
-    target.tags = _tagsCtrl.text.trim();
     target.costPrice = cost;
     target.sellingPrice = sell;
-    target.landingCost = double.tryParse(_landingCtrl.text.trim()) ?? 0;
-    target.currency = _currency;
+    target.wholesalePrice = _wholesaleEnabled
+        ? (double.tryParse(_wholesalePriceCtrl.text.trim()) ?? 0)
+        : 0;
+    target.minWholesaleQty = _wholesaleEnabled
+        ? (double.tryParse(_wholesaleMinQtyCtrl.text.trim()) ?? 0)
+        : 0;
     target.taxRate = double.tryParse(_taxRateCtrl.text.trim()) ?? 0;
-    target.taxType = _taxType;
     if (_isNew) {
       target.currentStock = double.tryParse(_curStockCtrl.text.trim()) ?? 0;
     }
     target.minimumStock = double.tryParse(_minStockCtrl.text.trim()) ?? 0;
-    target.maximumStock = double.tryParse(_maxStockCtrl.text.trim()) ?? 0;
     target.categoryId = _categoryId;
     target.categoryName = _category;
     target.subCategoryId = _subCategoryId;
     target.subCategoryName = _subCategory;
-    target.brand = _brandCtrl.text.trim();
-    target.modelNumber = _modelCtrl.text.trim();
     target.supplierId = _supplierId;
     target.supplierName = _supplier;
-    target.supplierSku = _suppSkuCtrl.text.trim();
-    target.leadTimeDays = int.tryParse(_leadCtrl.text.trim()) ?? 0;
-    target.reorderPoint = double.tryParse(_reorderCtrl.text.trim()) ?? 0;
-    target.rackLocation = _rack;
-    target.zone = _zone;
-    target.palletNumber = _palletCtrl.text.trim();
-    target.shelfNumber = _shelfCtrl.text.trim();
-    target.storageCondition = _storageCond;
-    target.tempMin = _tempMinCtrl.text.trim();
-    target.tempMax = _tempMaxCtrl.text.trim();
-    target.weight = double.tryParse(_weightCtrl.text.trim()) ?? 0;
-    target.weightUnit = _weightUnit;
-    target.dimensionUnit = _dimensionUnit;
-    target.length = _lengthCtrl.text.trim();
-    target.width = _widthCtrl.text.trim();
-    target.height = _heightCtrl.text.trim();
-    target.size = _size;
-    target.color = _colorCtrl.text.trim();
-    target.material = _materialCtrl.text.trim();
-    target.finish = _finishCtrl.text.trim();
     target.hasExpiry = _hasExpiry;
-    target.isBatchManaged = _isBatch;
-    target.isSerialManaged = _isSerial;
-    target.isExpiryManaged = _isExpiryManaged;
-    target.expiryDate = _expiryCtrl.text.trim();
-    target.manufacturingDate = _mfgDateCtrl.text.trim();
-    target.batchNumber = _batchCtrl.text.trim();
-    target.shelfLife = int.tryParse(_shelfLifeCtrl.text.trim()) ?? 0;
-    target.isBulkManaged = _isBulkManaged;
-    target.hasIndividualTracking = _hasIndividualTracking;
-    target.bulkUnit = _bulkUnit;
-    target.defaultBatchQuantity =
-        double.tryParse(_defBatchQtyCtrl.text.trim()) ?? 0;
-    target.hsCode = _hsCodeCtrl.text.trim();
-    target.countryOfOrigin = _countryOfOrigin;
-    target.shippingClass = _shippingClass;
-    target.freightClass = _freightClassCtrl.text.trim();
-    target.stackingLimit = _stackLimitCtrl.text.trim();
-    target.dangerousGoods = _dangerousGoods;
-    target.unNumber = _unNumberCtrl.text.trim();
-    target.handlingInstructions = _handlingCtrl.text.trim();
-    target.warrantyPeriod = _warrantyPeriodCtrl.text.trim();
-    target.warrantyUnit = _warrantyUnit;
-    target.isReturnable = _isReturnable;
-    target.returnDays = int.tryParse(_returnDaysCtrl.text.trim()) ?? 7;
-    target.notes = _notesCtrl.text.trim();
+    target.isExpiryManaged = _hasExpiry ? _isExpiryManaged : false;
+    target.expiryDate = _hasExpiry ? _expiryCtrl.text.trim() : '';
+    target.batchNumber = _hasExpiry ? _batchCtrl.text.trim() : '';
 
     try {
       final res = await PosDataService.instance.saveProduct({
@@ -1439,6 +1439,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
         'trackStock': target.trackInventory,
         'costPrice': target.costPrice,
         'sellingPrice': target.sellingPrice,
+        'wholesalePrice': target.wholesalePrice,
+        'minWholesaleQty': target.minWholesaleQty,
+        'taxRate': target.taxRate,
         'stockQuantity': target.currentStock,
         'minStock': target.minimumStock,
         'unit': target.stockUnit,
@@ -1467,12 +1470,12 @@ class _ProductFormPageState extends State<ProductFormPage> {
         _toast(
           res.message.isNotEmpty
               ? res.message
-              : 'Could not save product — try again',
+              : 'Could not save item — try again',
         );
         return;
       }
       if (_isNew) _products.insert(0, target);
-      _toast(_isNew ? 'Product saved' : 'Product updated');
+      _toast(_isNew ? 'Item saved' : 'Item updated');
       Navigator.of(context).pop(true);
     } catch (err) {
       if (!mounted) return;
@@ -1583,7 +1586,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             style: ElevatedButton.styleFrom(
-              backgroundColor: ProdColors.brand,
+              backgroundColor: _blue,
               foregroundColor: Colors.white,
             ),
             child: const Text('Add & select'),
@@ -1618,10 +1621,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
 
       setState(() {
         if (isSub) {
-          final list =
-              _subCategoriesByCatId.putIfAbsent(_categoryId, () => []);
-          if (!list
-              .any((s) => s['name']!.toLowerCase() == name.toLowerCase())) {
+          final list = _subCategoriesByCatId.putIfAbsent(_categoryId, () => []);
+          if (!list.any(
+            (s) => s['name']!.toLowerCase() == name.toLowerCase(),
+          )) {
             list.add({'id': newId, 'name': name});
           }
           _subCategoryId = newId;
@@ -1647,10 +1650,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
     }
   }
 
-  Future<void> _pickDate(
-    TextEditingController ctrl, {
-    bool autoCalcExpiry = false,
-  }) async {
+  Future<void> _pickDate(TextEditingController ctrl) async {
     final now = DateTime.now();
     final initial = DateTime.tryParse(ctrl.text.trim()) ?? now;
     final picked = await showDatePicker(
@@ -1662,20 +1662,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
     if (picked == null) return;
     final iso =
         '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
-    setState(() {
-      ctrl.text = iso;
-      if (autoCalcExpiry) _autoFillExpiry();
-    });
-  }
-
-  void _autoFillExpiry() {
-    final mfg = DateTime.tryParse(_mfgDateCtrl.text.trim());
-    final days = int.tryParse(_shelfLifeCtrl.text.trim()) ?? 0;
-    if (mfg != null && days > 0) {
-      final exp = mfg.add(Duration(days: days));
-      _expiryCtrl.text =
-          '${exp.year}-${exp.month.toString().padLeft(2, '0')}-${exp.day.toString().padLeft(2, '0')}';
-    }
+    setState(() => ctrl.text = iso);
   }
 
   void _toast(String msg) {
@@ -1707,19 +1694,23 @@ class _ProductFormPageState extends State<ProductFormPage> {
       ..._categories,
       if (_categoryId.isNotEmpty &&
           !_categories.any((c) => c['id'] == _categoryId))
-        {'id': _categoryId, 'name': _category.isEmpty ? _categoryId : _category},
+        {
+          'id': _categoryId,
+          'name': _category.isEmpty ? _categoryId : _category,
+        },
     ]);
     final subsList = _uniqueById([
       ...(_categoryId.isNotEmpty
-          ? (_subCategoriesByCatId[_categoryId] ?? const <Map<String, String>>[])
+          ? (_subCategoriesByCatId[_categoryId] ??
+                const <Map<String, String>>[])
           : const <Map<String, String>>[]),
       if (_subCategoryId.isNotEmpty &&
-          !(_subCategoriesByCatId[_categoryId] ?? const [])
-              .any((s) => s['id'] == _subCategoryId))
+          !(_subCategoriesByCatId[_categoryId] ?? const []).any(
+            (s) => s['id'] == _subCategoryId,
+          ))
         {
           'id': _subCategoryId,
-          'name':
-              _subCategory.isEmpty ? _subCategoryId : _subCategory,
+          'name': _subCategory.isEmpty ? _subCategoryId : _subCategory,
         },
     ]);
     final supplierNames = <String>[];
@@ -1732,1153 +1723,736 @@ class _ProductFormPageState extends State<ProductFormPage> {
     if (_supplier.isNotEmpty && !supplierNames.contains(_supplier)) {
       supplierNames.insert(0, _supplier);
     }
-    const tabLabels = [
-      'Basic Info',
-      'Pricing & Stock',
-      'Category & Supplier',
-      'Warehouse',
-      'Physical',
-      'Expiry & Batch',
-      'Shipping',
-      'Barcode',
-      'Custom',
-    ];
+
+    final costVal = double.tryParse(_costCtrl.text.trim()) ?? 0;
+    final sellVal = double.tryParse(_sellCtrl.text.trim()) ?? 0;
+    final profit = sellVal - costVal;
+    final marginPct = sellVal > 0 ? (profit / sellVal) * 100 : 0.0;
 
     return Scaffold(
-      backgroundColor: ProdColors.bg,
+      backgroundColor: _bgBottom,
       appBar: AppBar(
-        backgroundColor: ProdColors.brand,
-        foregroundColor: Colors.white,
-        title: Text(_isNew ? 'Add Product' : 'Edit Product'),
-      ),
-      body: Column(
-        children: [
-          Container(
-            color: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: SizedBox(
-              height: 40,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                itemCount: tabLabels.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 6),
-                itemBuilder: (_, i) {
-                  final active = _activeTab == i;
-                  return ChoiceChip(
-                    label: Text(tabLabels[i]),
-                    selected: active,
-                    selectedColor: ProdColors.brand,
-                    labelStyle: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: active ? Colors.white : ProdColors.ink,
-                    ),
-                    onSelected: (_) => setState(() => _activeTab = i),
-                  );
-                },
-              ),
-            ),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        foregroundColor: _ink,
+        elevation: 0,
+        titleSpacing: 0,
+        centerTitle: false,
+        title: Text(
+          _isNew ? 'Add Item' : 'Edit Item',
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            color: _ink,
           ),
-          const Divider(height: 1, color: ProdColors.line),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 860),
-                  child: Container(
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: ProdColors.line),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (_activeTab == 0) ...[
-                          _field('Product Name *', _nameCtrl),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
+        ),
+      ),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [_bgTop, _bgBottom],
+          ),
+        ),
+        child: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _sectionCard(
+                    icon: Icons.inventory_2_outlined,
+                    title: 'Basic Information',
+                    subtitle: 'Name, SKU, item type, and product photo',
+                    children: [
+                      _imagePickerCard(),
+                      _field(
+                        'Item Name *',
+                        _nameCtrl,
+                        hint: 'e.g. Chicken Burger, Mineral Water 500ml',
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Item name is required'
+                            : null,
+                      ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: _field(
+                              'SKU *',
+                              _skuCtrl,
+                              hint: 'Unique item code',
+                              validator: (v) => (v == null || v.trim().isEmpty)
+                                  ? 'SKU is required'
+                                  : null,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 24),
+                            child: SizedBox(
+                              height: 46,
+                              child: OutlinedButton.icon(
+                                onPressed: () =>
+                                    setState(() => _skuCtrl.text = _genSku()),
+                                icon: const Icon(
+                                  Icons.autorenew_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('Auto'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: _blue,
+                                  backgroundColor: _blueTint,
+                                  side: const BorderSide(color: _line),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      _dropdown(
+                        'Product Type',
+                        _prodType,
+                        const ['Finished Good', 'Raw Material', 'Service'],
+                        (v) => setState(
+                          () => _prodType = v ?? 'Finished Good',
+                        ),
+                      ),
+                      if (_isRestaurant) ...[
+                        _dropdown(
+                          'Restaurant Item Type',
+                          _itemType,
+                          const [
+                            'MENU_ITEM',
+                            'READY_ITEM',
+                            'INGREDIENT',
+                            'MODIFIER',
+                          ],
+                          (v) => setState(() {
+                            _itemType = (v ?? 'MENU_ITEM').toUpperCase();
+                            if (_itemType == 'INGREDIENT') {
+                              _showInPos = false;
+                            } else if (_itemType == 'MENU_ITEM') {
+                              _showInPos = true;
+                            }
+                          }),
+                          itemLabel: (val) => switch (val) {
+                            'MENU_ITEM' => 'Menu Item (made to order)',
+                            'READY_ITEM' => 'Ready Item (resale / drinks)',
+                            'INGREDIENT' => 'Ingredient (raw material)',
+                            'MODIFIER' => 'Modifier (add-on)',
+                            _ => val,
+                          },
+                        ),
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: _fieldBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: _line),
+                          ),
+                          child: SwitchListTile.adaptive(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                            ),
+                            activeThumbColor: Colors.white,
+                            activeTrackColor: _blue,
+                            title: const Text(
+                              'Show in POS',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: _ink,
+                              ),
+                            ),
+                            subtitle: const Text(
+                              'Hide ingredients from cashier screen',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: _hint,
+                              ),
+                            ),
+                            value: _showInPos && _itemType != 'INGREDIENT',
+                            onChanged: _itemType == 'INGREDIENT'
+                                ? null
+                                : (v) => setState(() => _showInPos = v),
+                          ),
+                        ),
+                      ],
+                      _field(
+                        'Description',
+                        _descCtrl,
+                        lines: 2,
+                        hint: 'Optional notes or short description',
+                        bottomPadding: 0,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  _sectionCard(
+                    icon: Icons.payments_outlined,
+                    title: 'Pricing & Stock',
+                    subtitle: 'Cost, selling price, tax, and inventory levels',
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: _field(
+                              'Cost Price',
+                              _costCtrl,
+                              hint: '0',
+                              keyboard: const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              onChanged: (_) => setState(() {}),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _field(
+                              'Selling Price *',
+                              _sellCtrl,
+                              hint: '0',
+                              keyboard: const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              onChanged: (_) => setState(() {}),
+                              validator: (v) {
+                                final val =
+                                    double.tryParse((v ?? '').trim()) ?? 0;
+                                if (val <= 0) return 'Must be > 0';
+                                return null;
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (sellVal > 0)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: profit >= 0 ? _greenBg : _redBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: profit >= 0
+                                  ? _green.withValues(alpha: 0.3)
+                                  : _red.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Expanded(child: _field('SKU *', _skuCtrl)),
-                              const SizedBox(width: 8),
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: OutlinedButton(
-                                  onPressed: () =>
-                                      setState(() => _skuCtrl.text = _genSku()),
-                                  child: const Text('Auto'),
+                              Text(
+                                'Estimated Profit',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: profit >= 0 ? _green : _red,
+                                ),
+                              ),
+                              Text(
+                                '${_pkr(profit)} (${marginPct.toStringAsFixed(1)}%)',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: profit >= 0 ? _green : _red,
                                 ),
                               ),
                             ],
                           ),
-                          _codeCard(
-                            title: 'Barcode',
-                            subtitle:
-                                'Scan an existing product barcode, or auto-generate from SKU. This number is used on sales.',
-                            fieldLabel: 'Barcode number',
-                            ctrl: _barcodeCtrl,
-                            isQr: false,
+                        ),
+                      _field(
+                        'Tax Rate (%)',
+                        _taxRateCtrl,
+                        hint: '0',
+                        keyboard: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                      ),
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: _fieldBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: _line),
+                        ),
+                        child: SwitchListTile.adaptive(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
                           ),
-                          _codeCard(
-                            title: 'Product QR',
-                            subtitle:
-                                'Scan an existing QR, or auto-generate from SKU. This number is used on sales.',
-                            fieldLabel: 'QR number',
-                            ctrl: _qrCtrl,
-                            isQr: true,
-                          ),
-                          _dropdown(
-                            'Product Type',
-                            _prodType,
-                            const ['Finished Good', 'Raw Material', 'Service'],
-                            (v) => setState(
-                              () => _prodType = v ?? 'Finished Good',
+                          activeThumbColor: Colors.white,
+                          activeTrackColor: _blue,
+                          title: const Text(
+                            'Enable Wholesale Price',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: _ink,
                             ),
                           ),
-                          if (_isRestaurant) ...[
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Padding(
-                                    padding: EdgeInsets.only(bottom: 6),
-                                    child: Text(
-                                      'Item Type (Restaurant)',
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                          subtitle: const Text(
+                            'Apply wholesale rate automatically when sale qty meets minimum',
+                            style: TextStyle(fontSize: 11.5, color: _hint),
+                          ),
+                          value: _wholesaleEnabled,
+                          onChanged: (v) => setState(() {
+                            _wholesaleEnabled = v;
+                            if (v &&
+                                _wholesaleMinQtyCtrl.text.trim().isEmpty) {
+                              _wholesaleMinQtyCtrl.text = '6';
+                            }
+                          }),
+                        ),
+                      ),
+                      if (_wholesaleEnabled) ...[
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: _field(
+                                'Wholesale Price *',
+                                _wholesalePriceCtrl,
+                                hint: '0',
+                                keyboard:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
                                     ),
-                                  ),
-                                  DropdownButtonFormField<String>(
-                                    initialValue: _itemType,
-                                    isDense: true,
-                                    decoration: _boxDeco(),
-                                    items: const [
-                                      DropdownMenuItem(
-                                        value: 'MENU_ITEM',
-                                        child: Text(
-                                          'Menu Item (made to order)',
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 'READY_ITEM',
-                                        child: Text(
-                                          'Ready Item (resale / drinks)',
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 'INGREDIENT',
-                                        child: Text(
-                                          'Ingredient (raw material)',
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 'MODIFIER',
-                                        child: Text('Modifier (add-on)'),
-                                      ),
-                                    ],
-                                    onChanged: (v) => setState(() {
-                                      _itemType =
-                                          (v ?? 'MENU_ITEM').toUpperCase();
-                                      if (_itemType == 'INGREDIENT') {
-                                        _showInPos = false;
-                                      } else if (_itemType == 'MENU_ITEM') {
-                                        _showInPos = true;
-                                      }
-                                    }),
-                                  ),
-                                ],
+                                validator: (v) {
+                                  if (!_wholesaleEnabled) return null;
+                                  final val =
+                                      double.tryParse((v ?? '').trim()) ?? 0;
+                                  if (val <= 0) return 'Must be > 0';
+                                  return null;
+                                },
                               ),
                             ),
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 10),
-                              child: Text(
-                                'Menu Item = made to order (Plate/Pcs). Ready = drinks/resale. Ingredient = hidden from POS.',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: ProdColors.muted,
-                                ),
-                              ),
-                            ),
-                            Material(
-                              color: Colors.transparent,
-                              child: SwitchListTile.adaptive(
-                                contentPadding: EdgeInsets.zero,
-                                title: const Text(
-                                  'Show in POS',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                value:
-                                    _showInPos && _itemType != 'INGREDIENT',
-                                onChanged: _itemType == 'INGREDIENT'
-                                    ? null
-                                    : (v) => setState(() => _showInPos = v),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _field(
+                                'Min Wholesale Qty *',
+                                _wholesaleMinQtyCtrl,
+                                hint: 'e.g. 6',
+                                keyboard:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                validator: (v) {
+                                  if (!_wholesaleEnabled) return null;
+                                  final val =
+                                      double.tryParse((v ?? '').trim()) ?? 0;
+                                  if (val <= 0) return 'Must be > 0';
+                                  return null;
+                                },
                               ),
                             ),
                           ],
-                          _field('Description', _descCtrl, lines: 2),
-                          _field('Tags (comma separated)', _tagsCtrl),
-                          const Padding(
-                            padding: EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              'Product Image',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            margin: const EdgeInsets.only(bottom: 12),
-                            decoration: BoxDecoration(
-                              color: ProdColors.bg,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: ProdColors.line),
-                            ),
-                            child: Row(
-                              children: [
-                                SizedBox(
-                                  width: 60,
-                                  height: 60,
-                                  child: PosImageView(
-                                    source: _image,
-                                    borderRadius: BorderRadius.circular(10),
-                                    fallback: Container(
-                                      decoration: BoxDecoration(
-                                        color: Colors.white,
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: ProdColors.line,
-                                        ),
-                                      ),
-                                      child: const Icon(
-                                        Icons.inventory_2_outlined,
-                                        color: ProdColors.muted,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Wrap(
-                                    spacing: 8,
-                                    runSpacing: 6,
-                                    children: [
-                                      OutlinedButton.icon(
-                                        onPressed: () async {
-                                          final path =
-                                              await PosImageHelper.pickImageWithSheet(
-                                                context,
-                                                hasExisting: _image.isNotEmpty,
-                                              );
-                                          if (path != null && mounted) {
-                                            setState(() => _image = path);
-                                          }
-                                        },
-                                        icon: const Icon(
-                                          Icons.add_a_photo_outlined,
-                                          size: 16,
-                                        ),
-                                        label: Text(
-                                          _image.isEmpty
-                                              ? 'Camera / Gallery'
-                                              : 'Change Photo',
-                                        ),
-                                      ),
-                                      if (_image.isNotEmpty)
-                                        TextButton(
-                                          onPressed: () =>
-                                              setState(() => _image = ''),
-                                          child: const Text(
-                                            'Remove',
-                                            style: TextStyle(
-                                              color: ProdColors.red,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ] else if (_activeTab == 1) ...[
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Cost Price *',
-                                  _costCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Selling Price *',
-                                  _sellCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Landing Cost',
-                                  _landingCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _dropdown(
-                                  'Currency *',
-                                  _currency,
-                                  const ['PKR', 'USD', 'EUR', 'GBP'],
-                                  (v) => setState(() => _currency = v ?? 'PKR'),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Tax Rate (%)',
-                                  _taxRateCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _dropdown(
-                                  'Tax Type',
-                                  _taxType,
-                                  const ['Exclusive', 'Inclusive'],
-                                  (v) => setState(
-                                    () => _taxType = v ?? 'Exclusive',
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (_isMenuItem) ...[
-                            Container(
-                              width: double.infinity,
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF0FDF4),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: const Color(0xFFBBF7D0),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Sold by *',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  const Text(
-                                    'Customer is charged per this unit. Example: Burger → Pcs, Biryani → Plate.',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: ProdColors.muted,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  _dropdown(
-                                    'Sold by',
-                                    _restaurantSoldByUnits.contains(_salesUnit)
-                                        ? _salesUnit
-                                        : 'Pcs',
-                                    _restaurantSoldByUnits,
-                                    (v) => setState(() {
-                                      _salesUnit = v ?? 'Pcs';
-                                      _stockUnit = _salesUnit;
-                                      final u = _salesUnit
-                                          .trim()
-                                          .toUpperCase()
-                                          .replaceAll(RegExp(r'[^A-Z0-9]'), '');
-                                      final weightLike = RegExp(
-                                            r'^(KG|KGS|G|GS|GRAM|GRAMS|KILOGRAM|KILOGRAMS|LTR|L|LITRE|LITER|LITRES|LITERS|ML)$',
-                                          ).hasMatch(u) ||
-                                          u.contains('KILO') ||
-                                          u.contains('GRAM') ||
-                                          u.contains('LITR') ||
-                                          u.contains('MILLI') ||
-                                          u.contains('KARHAI') ||
-                                          u.contains('KARAHI');
-                                      if (weightLike) {
-                                        _allowFractionalQty = true;
-                                      }
-                                    }),
-                                  ),
-                                  Material(
-                                    color: Colors.transparent,
-                                    child: SwitchListTile.adaptive(
-                                      contentPadding: EdgeInsets.zero,
-                                      title: const Text(
-                                        'Allow decimal qty (e.g. 1.5 Kg)',
-                                        style: TextStyle(fontSize: 13),
-                                      ),
-                                      value: _allowFractionalQty,
-                                      onChanged: (v) => setState(
-                                        () => _allowFractionalQty = v,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ] else
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _dropdown(
-                                    'Stock Unit',
-                                    _isRestaurant
-                                        ? (_restaurantSoldByUnits
-                                                .contains(_stockUnit)
-                                            ? _stockUnit
-                                            : 'Pcs')
-                                        : _stockUnit,
-                                    _isRestaurant
-                                        ? _restaurantSoldByUnits
-                                        : const [
-                                            'Pcs',
-                                            'KG',
-                                            'Meter',
-                                            'Box',
-                                          ],
-                                    (v) => setState(
-                                      () => _stockUnit = v ?? 'Pcs',
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _field(
-                                    'Current Stock',
-                                    _curStockCtrl,
-                                    readOnly: !_isNew,
-                                    keyboard:
-                                        const TextInputType.numberWithOptions(
-                                      decimal: true,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          if (_isMenuItem)
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 8),
-                              child: Text(
-                                'Menu items do not track finished stock — recipe ingredients are used at kitchen send.',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: ProdColors.muted,
-                                ),
-                              ),
-                            ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Minimum Stock',
-                                  _minStockCtrl,
-                                  keyboard: TextInputType.number,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Maximum Stock',
-                                  _maxStockCtrl,
-                                  keyboard: TextInputType.number,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ] else if (_activeTab == 2) ...[
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Expanded(
-                                child: _idDropdown(
-                                  'Category *',
-                                  valueId: categories.any(
-                                          (c) => c['id'] == _categoryId)
-                                      ? _categoryId
-                                      : null,
-                                  options: categories,
-                                  hint: 'Select category...',
-                                  onChanged: (id) {
-                                    setState(() {
-                                      _categoryId = id ?? '';
-                                      final match = categories.where(
-                                        (c) => c['id'] == _categoryId,
-                                      );
-                                      _category = match.isNotEmpty
-                                          ? (match.first['name'] ?? '')
-                                          : '';
-                                      _subCategory = '';
-                                      _subCategoryId = '';
-                                    });
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: SizedBox(
-                                  width: 44,
-                                  height: 44,
-                                  child: OutlinedButton(
-                                    onPressed: _addingCategory
-                                        ? null
-                                        : () =>
-                                            _quickAddCategory(isSub: false),
-                                    style: OutlinedButton.styleFrom(
-                                      padding: EdgeInsets.zero,
-                                    ),
-                                    child: _addingCategory
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          )
-                                        : const Icon(Icons.add_rounded),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Expanded(
-                                child: _idDropdown(
-                                  'Sub-Category',
-                                  valueId: subsList.any(
-                                          (s) => s['id'] == _subCategoryId)
-                                      ? _subCategoryId
-                                      : null,
-                                  options: subsList,
-                                  hint: _categoryId.isEmpty
-                                      ? 'Select category first'
-                                      : 'Select sub-category...',
-                                  onChanged: (id) {
-                                    setState(() {
-                                      _subCategoryId = id ?? '';
-                                      final match = subsList.where(
-                                        (s) => s['id'] == _subCategoryId,
-                                      );
-                                      _subCategory = match.isNotEmpty
-                                          ? (match.first['name'] ?? '')
-                                          : '';
-                                    });
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: SizedBox(
-                                  width: 44,
-                                  height: 44,
-                                  child: OutlinedButton(
-                                    onPressed: _categoryId.isEmpty ||
-                                            _addingCategory
-                                        ? null
-                                        : () =>
-                                            _quickAddCategory(isSub: true),
-                                    style: OutlinedButton.styleFrom(
-                                      padding: EdgeInsets.zero,
-                                    ),
-                                    child: _addingCategory
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          )
-                                        : const Icon(Icons.add_rounded),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(child: _field('Brand', _brandCtrl)),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field('Model Number', _modelCtrl),
-                              ),
-                            ],
-                          ),
-                          _dropdown(
-                            'Supplier *',
-                            supplierNames.contains(_supplier)
-                                ? _supplier
-                                : null,
-                            supplierNames,
-                            (v) => setState(() {
-                              _supplier = v ?? '';
-                              final match = _suppliers.where(
-                                (s) => s['name'] == _supplier,
-                              );
-                              _supplierId = match.isNotEmpty
-                                  ? match.first['id']!
-                                  : '';
-                            }),
-                            hint: 'Select supplier...',
-                          ),
-                          _field('Supplier SKU', _suppSkuCtrl),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Lead Time (Days)',
-                                  _leadCtrl,
-                                  keyboard: TextInputType.number,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Reorder Point',
-                                  _reorderCtrl,
-                                  keyboard: TextInputType.number,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ] else if (_activeTab == 3) ...[
-                          // Warehouse Tab
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _dropdown(
-                                  'Rack Location',
-                                  _rack.isEmpty ? null : _rack,
-                                  const ['A1', 'A2', 'B1', 'B2'],
-                                  (v) => setState(() => _rack = v ?? ''),
-                                  hint: 'Select rack...',
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _dropdown(
-                                  'Zone',
-                                  _zone.isEmpty ? null : _zone,
-                                  const ['Zone A', 'Zone B', 'Zone C'],
-                                  (v) => setState(() => _zone = v ?? ''),
-                                  hint: 'Select zone...',
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field('Pallet Number', _palletCtrl),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field('Shelf Number', _shelfCtrl),
-                              ),
-                            ],
-                          ),
-                          _dropdown(
-                            'Storage Condition',
-                            _storageCond,
-                            const ['Ambient', 'Cold', 'Frozen'],
-                            (v) =>
-                                setState(() => _storageCond = v ?? 'Ambient'),
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Temp Min (°C)',
-                                  _tempMinCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Temp Max (°C)',
-                                  _tempMaxCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ] else if (_activeTab == 4) ...[
-                          // Physical Tab
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Weight',
-                                  _weightCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _dropdown(
-                                  'Weight Unit',
-                                  _weightUnit,
-                                  const ['KG', 'LB', 'Gram'],
-                                  (v) =>
-                                      setState(() => _weightUnit = v ?? 'KG'),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _dropdown(
-                                  'Dimension Unit',
-                                  _dimensionUnit,
-                                  const ['CM', 'MM', 'Inch', 'Meter'],
-                                  (v) => setState(
-                                    () => _dimensionUnit = v ?? 'CM',
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Length',
-                                  _lengthCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Width',
-                                  _widthCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Height',
-                                  _heightCtrl,
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                      ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _dropdown(
-                                  'Size',
-                                  _size.isEmpty ? null : _size,
-                                  const ['S', 'M', 'L', 'XL'],
-                                  (v) => setState(() => _size = v ?? ''),
-                                  hint: 'Select size...',
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(child: _field('Color', _colorCtrl)),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field('Material', _materialCtrl),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(child: _field('Finish', _finishCtrl)),
-                            ],
-                          ),
-                        ] else if (_activeTab == 5) ...[
-                          // Expiry & Batch Tab
-                          _groupBox('Tracking Flags', [
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                SizedBox(
-                                  width: _wide ? 240 : double.infinity,
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: const Text(
-                                      'Has Expiry',
-                                      style: TextStyle(fontSize: 13.5),
-                                    ),
-                                    value: _hasExpiry,
-                                    onChanged: (v) =>
-                                        setState(() => _hasExpiry = v ?? false),
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: _wide ? 240 : double.infinity,
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: const Text(
-                                      'Batch Managed',
-                                      style: TextStyle(fontSize: 13.5),
-                                    ),
-                                    value: _isBatch,
-                                    onChanged: (v) =>
-                                        setState(() => _isBatch = v ?? false),
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: _wide ? 240 : double.infinity,
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: const Text(
-                                      'Serial Managed',
-                                      style: TextStyle(fontSize: 13.5),
-                                    ),
-                                    value: _isSerial,
-                                    onChanged: (v) =>
-                                        setState(() => _isSerial = v ?? false),
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: _wide ? 240 : double.infinity,
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: const Text(
-                                      'Expiry Managed',
-                                      style: TextStyle(fontSize: 13.5),
-                                    ),
-                                    value: _isExpiryManaged,
-                                    onChanged: (v) => setState(
-                                      () => _isExpiryManaged = v ?? false,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ]),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _dateField(
-                                  'Expiry Date',
-                                  _expiryCtrl,
-                                  () => _pickDate(_expiryCtrl),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _dateField(
-                                  'Manufacturing Date',
-                                  _mfgDateCtrl,
-                                  () => _pickDate(
-                                    _mfgDateCtrl,
-                                    autoCalcExpiry: true,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field('Batch Number', _batchCtrl),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Shelf Life (Days)',
-                                  _shelfLifeCtrl,
-                                  keyboard: TextInputType.number,
-                                  onChanged: (_) => setState(_autoFillExpiry),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          _groupBox('Bulk Management (Cotton/Fabric)', [
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                SizedBox(
-                                  width: _wide ? 240 : double.infinity,
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: const Text(
-                                      'Bulk Managed',
-                                      style: TextStyle(fontSize: 13.5),
-                                    ),
-                                    value: _isBulkManaged,
-                                    onChanged: (v) => setState(
-                                      () => _isBulkManaged = v ?? false,
-                                    ),
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: _wide ? 240 : double.infinity,
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: const Text(
-                                      'Individual Tracking',
-                                      style: TextStyle(fontSize: 13.5),
-                                    ),
-                                    value: _hasIndividualTracking,
-                                    onChanged: (v) => setState(
-                                      () => _hasIndividualTracking = v ?? false,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _dropdown(
-                                    'Bulk Unit',
-                                    _bulkUnit,
-                                    const ['Bale', 'Box', 'Roll', 'Pallet'],
-                                    (v) =>
-                                        setState(() => _bulkUnit = v ?? 'Box'),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _field(
-                                    'Default Batch Quantity',
-                                    _defBatchQtyCtrl,
-                                    keyboard: TextInputType.number,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ]),
-                        ] else if (_activeTab == 6) ...[
-                          // Shipping Tab
-                          Row(
-                            children: [
-                              Expanded(child: _field('HS Code', _hsCodeCtrl)),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _dropdown(
-                                  'Country of Origin',
-                                  _countryOfOrigin,
-                                  const [
-                                    'Pakistan',
-                                    'China',
-                                    'USA',
-                                    'Turkey',
-                                    'India',
-                                  ],
-                                  (v) => setState(
-                                    () => _countryOfOrigin = v ?? 'Pakistan',
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _dropdown(
-                                  'Shipping Class',
-                                  _shippingClass.isEmpty
-                                      ? null
-                                      : _shippingClass,
-                                  const [
-                                    'Standard',
-                                    'Fragile',
-                                    'Heavy',
-                                    'Express',
-                                  ],
-                                  (v) =>
-                                      setState(() => _shippingClass = v ?? ''),
-                                  hint: 'Select class...',
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field(
-                                  'Freight Class',
-                                  _freightClassCtrl,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _field(
-                                  'Stacking Limit',
-                                  _stackLimitCtrl,
-                                  keyboard: TextInputType.number,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _field('UN Number', _unNumberCtrl),
-                              ),
-                            ],
-                          ),
-                          CheckboxListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text(
-                              'Dangerous Goods',
-                              style: TextStyle(fontSize: 13.5),
-                            ),
-                            value: _dangerousGoods,
-                            onChanged: (v) =>
-                                setState(() => _dangerousGoods = v ?? false),
-                          ),
-                          _field('Handling Instructions', _handlingCtrl),
-                        ] else if (_activeTab == 7) ...[
-                          // Barcode & QR Tab
-                          _barcodeTab(),
-                        ] else ...[
-                          // Custom Tab
-                          _groupBox('Warranty & Return', [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _field(
-                                    'Warranty Period',
-                                    _warrantyPeriodCtrl,
-                                    keyboard: TextInputType.number,
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _dropdown(
-                                    'Warranty Unit',
-                                    _warrantyUnit,
-                                    const ['Days', 'Months', 'Years'],
-                                    (v) => setState(
-                                      () => _warrantyUnit = v ?? 'Months',
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    title: const Text(
-                                      'Is Returnable',
-                                      style: TextStyle(fontSize: 13.5),
-                                    ),
-                                    value: _isReturnable,
-                                    onChanged: (v) => setState(
-                                      () => _isReturnable = v ?? true,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _field(
-                                    'Return Days',
-                                    _returnDaysCtrl,
-                                    keyboard: TextInputType.number,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ]),
-                          _groupBox('Additional Notes', [
-                            _field('Notes', _notesCtrl, lines: 3),
-                          ]),
-                        ],
+                        ),
                       ],
-                    ),
+                      if (_isMenuItem) ...[
+                        Container(
+                          width: double.infinity,
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: _blueTint,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: _line),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Sold by *',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: _ink,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              const Text(
+                                'Customer is charged per this unit (e.g. Burger → Pcs, Biryani → Plate).',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: _hint,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              _dropdown(
+                                'Sold by',
+                                _restaurantSoldByUnits.contains(_salesUnit)
+                                    ? _salesUnit
+                                    : 'Pcs',
+                                _restaurantSoldByUnits,
+                                (v) => setState(() {
+                                  _salesUnit = v ?? 'Pcs';
+                                  _stockUnit = _salesUnit;
+                                  final u = _salesUnit
+                                      .trim()
+                                      .toUpperCase()
+                                      .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+                                  final weightLike =
+                                      RegExp(
+                                        r'^(KG|KGS|G|GS|GRAM|GRAMS|KILOGRAM|KILOGRAMS|LTR|L|LITRE|LITER|LITRES|LITERS|ML)$',
+                                      ).hasMatch(u) ||
+                                      u.contains('KILO') ||
+                                      u.contains('GRAM') ||
+                                      u.contains('LITR') ||
+                                      u.contains('MILLI') ||
+                                      u.contains('KARHAI') ||
+                                      u.contains('KARAHI');
+                                  if (weightLike) {
+                                    _allowFractionalQty = true;
+                                  }
+                                }),
+                              ),
+                              SwitchListTile.adaptive(
+                                contentPadding: EdgeInsets.zero,
+                                activeThumbColor: Colors.white,
+                                activeTrackColor: _blue,
+                                title: const Text(
+                                  'Allow decimal qty (e.g. 1.5 Kg)',
+                                  style: TextStyle(fontSize: 13, color: _ink),
+                                ),
+                                value: _allowFractionalQty,
+                                onChanged: (v) =>
+                                    setState(() => _allowFractionalQty = v),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: _dropdown(
+                                'Stock Unit',
+                                _isRestaurant
+                                    ? (_restaurantSoldByUnits.contains(
+                                            _stockUnit,
+                                          )
+                                          ? _stockUnit
+                                          : 'Pcs')
+                                    : _stockUnit,
+                                _isRestaurant
+                                    ? _restaurantSoldByUnits
+                                    : const ['Pcs', 'KG', 'Meter', 'Box'],
+                                (v) => setState(() => _stockUnit = v ?? 'Pcs'),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _field(
+                                'Current Stock',
+                                _curStockCtrl,
+                                readOnly: !_isNew,
+                                keyboard: const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      _field(
+                        'Minimum Stock (Low-stock Alert)',
+                        _minStockCtrl,
+                        hint: '5',
+                        keyboard: TextInputType.number,
+                        bottomPadding: 0,
+                      ),
+                    ],
                   ),
-                ),
+                  const SizedBox(height: 14),
+                  _sectionCard(
+                    icon: Icons.category_outlined,
+                    title: 'Category & Supplier',
+                    subtitle: 'Classify item and link preferred supplier',
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: _idDropdown(
+                              'Category',
+                              valueId:
+                                  categories.any((c) => c['id'] == _categoryId)
+                                  ? _categoryId
+                                  : null,
+                              options: categories,
+                              hint: 'Select category...',
+                              onChanged: (id) {
+                                setState(() {
+                                  _categoryId = id ?? '';
+                                  final match = categories.where(
+                                    (c) => c['id'] == _categoryId,
+                                  );
+                                  _category = match.isNotEmpty
+                                      ? (match.first['name'] ?? '')
+                                      : '';
+                                  _subCategory = '';
+                                  _subCategoryId = '';
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 24),
+                            child: SizedBox(
+                              width: 46,
+                              height: 46,
+                              child: OutlinedButton(
+                                onPressed: _addingCategory
+                                    ? null
+                                    : () => _quickAddCategory(isSub: false),
+                                style: OutlinedButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                  foregroundColor: _blue,
+                                  backgroundColor: _blueTint,
+                                  side: const BorderSide(
+                                    color: _line,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: _addingCategory
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: _blue,
+                                        ),
+                                      )
+                                    : const Icon(Icons.add_rounded),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: _idDropdown(
+                              'Sub-Category',
+                              valueId:
+                                  subsList.any((s) => s['id'] == _subCategoryId)
+                                  ? _subCategoryId
+                                  : null,
+                              options: subsList,
+                              hint: _categoryId.isEmpty
+                                  ? 'Select category first'
+                                  : 'Select sub-category...',
+                              onChanged: (id) {
+                                setState(() {
+                                  _subCategoryId = id ?? '';
+                                  final match = subsList.where(
+                                    (s) => s['id'] == _subCategoryId,
+                                  );
+                                  _subCategory = match.isNotEmpty
+                                      ? (match.first['name'] ?? '')
+                                      : '';
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 24),
+                            child: SizedBox(
+                              width: 46,
+                              height: 46,
+                              child: OutlinedButton(
+                                onPressed:
+                                    _categoryId.isEmpty || _addingCategory
+                                    ? null
+                                    : () => _quickAddCategory(isSub: true),
+                                style: OutlinedButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                  foregroundColor: _blue,
+                                  backgroundColor: _blueTint,
+                                  side: const BorderSide(
+                                    color: _line,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: _addingCategory
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: _blue,
+                                        ),
+                                      )
+                                    : const Icon(Icons.add_rounded),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      _dropdown(
+                        'Supplier',
+                        supplierNames.contains(_supplier) ? _supplier : null,
+                        supplierNames,
+                        (v) => setState(() {
+                          _supplier = v ?? '';
+                          final match = _suppliers.where(
+                            (s) => s['name'] == _supplier,
+                          );
+                          _supplierId = match.isNotEmpty
+                              ? match.first['id']!
+                              : '';
+                        }),
+                        hint: 'Select supplier (optional)...',
+                        bottomPadding: 0,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  _sectionCard(
+                    icon: Icons.event_available_outlined,
+                    title: 'Expiry & Batch',
+                    subtitle: 'Optional expiry date and batch tracking',
+                    children: [
+                      Container(
+                        decoration: BoxDecoration(
+                          color: _fieldBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: _line),
+                        ),
+                        child: SwitchListTile.adaptive(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                          ),
+                          activeThumbColor: Colors.white,
+                          activeTrackColor: _blue,
+                          title: const Text(
+                            'Track Expiry & Batch',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: _ink,
+                            ),
+                          ),
+                          subtitle: const Text(
+                            'Enable for perishable or batch-tracked items',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: _hint,
+                            ),
+                          ),
+                          value: _hasExpiry,
+                          onChanged: (v) => setState(() {
+                            _hasExpiry = v;
+                            if (!v) _isExpiryManaged = false;
+                          }),
+                        ),
+                      ),
+                      if (_hasExpiry) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: _fieldBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: _line),
+                          ),
+                          child: SwitchListTile.adaptive(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                            ),
+                            activeThumbColor: Colors.white,
+                            activeTrackColor: _blue,
+                            title: const Text(
+                              'Expiry Managed Alerts',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: _ink,
+                              ),
+                            ),
+                            value: _isExpiryManaged,
+                            onChanged: (v) =>
+                                setState(() => _isExpiryManaged = v),
+                          ),
+                        ),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: _dateField(
+                                'Expiry Date',
+                                _expiryCtrl,
+                                () => _pickDate(_expiryCtrl),
+                                bottomPadding: 0,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _field(
+                                'Batch Number',
+                                _batchCtrl,
+                                hint: 'e.g. B-101',
+                                bottomPadding: 0,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
-        ],
+        ),
+      ),
       ),
       bottomNavigationBar: SafeArea(
         child: Container(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
           decoration: const BoxDecoration(
             color: Colors.white,
-            border: Border(top: BorderSide(color: ProdColors.line)),
+            border: Border(top: BorderSide(color: _line)),
           ),
           child: Row(
             children: [
               Expanded(
                 child: OutlinedButton(
-                  onPressed:
-                      _saving ? null : () => Navigator.of(context).pop(false),
+                  onPressed: _saving
+                      ? null
+                      : () => Navigator.of(context).pop(false),
                   style: OutlinedButton.styleFrom(
+                    foregroundColor: _ink,
                     minimumSize: const Size.fromHeight(48),
+                    side: const BorderSide(color: _line),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  child: const Text('Cancel'),
+                  child: const Text(
+                    'Cancel',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                 ),
               ),
               const SizedBox(width: 10),
@@ -2887,10 +2461,11 @@ class _ProductFormPageState extends State<ProductFormPage> {
                 child: ElevatedButton(
                   onPressed: _saving ? null : _save,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: ProdColors.brand,
+                    backgroundColor: _blue,
                     foregroundColor: Colors.white,
-                    disabledBackgroundColor: ProdColors.line,
+                    disabledBackgroundColor: _line,
                     minimumSize: const Size.fromHeight(48),
+                    elevation: 0,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -2905,7 +2480,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
                           ),
                         )
                       : Text(
-                          _isNew ? 'Save Product' : 'Update Product',
+                          _isNew ? 'Save Item' : 'Update Item',
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                 ),
@@ -2917,16 +2492,175 @@ class _ProductFormPageState extends State<ProductFormPage> {
     );
   }
 
+  Widget _sectionCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required List<Widget> children,
+  }) {
+    return Card(
+      margin: EdgeInsets.zero,
+      color: Colors.white,
+      surfaceTintColor: Colors.white,
+      shadowColor: Colors.black38,
+      elevation: 3,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: _blueTint,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: _line),
+                  ),
+                  child: Icon(icon, size: 18, color: _blue),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: _ink,
+                        ),
+                      ),
+                      Text(
+                        subtitle,
+                        style: const TextStyle(fontSize: 11.5, color: _hint),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Divider(height: 1, color: _line),
+            ),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _imagePickerCard() {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.only(bottom: 14),
+      decoration: BoxDecoration(
+        color: _fieldBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _line),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 60,
+            height: 60,
+            child: PosImageView(
+              source: _image,
+              borderRadius: BorderRadius.circular(10),
+              fallback: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _line),
+                ),
+                child: const Icon(Icons.inventory_2_outlined, color: _hint),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Item Photo',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _ink,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final path = await PosImageHelper.pickImageWithSheet(
+                          context,
+                          hasExisting: _image.isNotEmpty,
+                        );
+                        if (path != null && mounted) {
+                          setState(() => _image = path);
+                        }
+                      },
+                      icon: const Icon(Icons.add_a_photo_outlined, size: 16),
+                      label: Text(
+                        _image.isEmpty ? 'Camera / Gallery' : 'Change Photo',
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _blue,
+                        side: const BorderSide(color: _line),
+                        backgroundColor: Colors.white,
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        textStyle: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (_image.isNotEmpty)
+                      TextButton(
+                        onPressed: () => setState(() => _image = ''),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: const Text(
+                          'Remove',
+                          style: TextStyle(color: _red, fontSize: 12),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _field(
     String label,
     TextEditingController ctrl, {
+    String? hint,
     TextInputType? keyboard,
     int lines = 1,
     bool readOnly = false,
     ValueChanged<String>? onChanged,
+    String? Function(String?)? validator,
+    double bottomPadding = 12,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: bottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2940,13 +2674,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
               ),
             ),
           ),
-          TextField(
+          TextFormField(
             controller: ctrl,
             keyboardType: keyboard,
             maxLines: lines,
             readOnly: readOnly,
             onChanged: onChanged,
-            decoration: _boxDeco(),
+            validator: validator,
+            decoration: _boxDeco().copyWith(hintText: hint),
           ),
         ],
       ),
@@ -2956,10 +2691,11 @@ class _ProductFormPageState extends State<ProductFormPage> {
   Widget _dateField(
     String label,
     TextEditingController ctrl,
-    VoidCallback onPick,
-  ) {
+    VoidCallback onPick, {
+    double bottomPadding = 12,
+  }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: bottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2990,373 +2726,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
     );
   }
 
-  Widget _groupBox(String title, List<Widget> children) {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: ProdColors.bg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ProdColors.line),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w800,
-                color: ProdColors.ink,
-              ),
-            ),
-            const SizedBox(height: 8),
-            ...children,
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _codeCard({
-    required String title,
-    required String subtitle,
-    required String fieldLabel,
-    required TextEditingController ctrl,
-    required bool isQr,
-  }) {
-    final val = ctrl.text.trim();
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: ProdColors.bg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ProdColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: ProdColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final scanned = await BarcodeScannerPage.scan(
-                    context,
-                    title: isQr ? 'Scan Product QR' : 'Scan Product Barcode',
-                    subtitle: isQr
-                        ? 'Point camera at the product QR code'
-                        : 'Point camera at the product barcode',
-                  );
-                  if (scanned == null || scanned.isEmpty || !mounted) return;
-                  setState(() => ctrl.text = scanned);
-                },
-                icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
-                label: const Text('Scan'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: ProdColors.brand,
-                  side: const BorderSide(color: ProdColors.brand),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(0, 34),
-                  textStyle: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              OutlinedButton.icon(
-                onPressed: () {
-                  if (_skuCtrl.text.trim().isEmpty) {
-                    _skuCtrl.text = _genSku();
-                  }
-                  setState(() {
-                    ctrl.text = '${isQr ? 'QR' : 'BC'}-${_skuCtrl.text.trim()}';
-                  });
-                },
-                icon: const Icon(Icons.autorenew_rounded, size: 16),
-                label: const Text('Auto'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: ProdColors.brand,
-                  side: const BorderSide(color: ProdColors.brand),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(0, 34),
-                  textStyle: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: ctrl,
-            onChanged: (_) => setState(() {}),
-            decoration: _boxDeco().copyWith(
-              labelText: fieldLabel,
-              hintText: isQr
-                  ? 'Scan or auto-generate a QR number'
-                  : 'Scan or auto-generate a barcode',
-            ),
-          ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: ProdColors.line),
-            ),
-            child: Column(
-              children: [
-                if (val.isNotEmpty) ...[
-                  Text(
-                    val,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Ready for POS / sales scanning',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: ProdColors.green,
-                    ),
-                  ),
-                ] else
-                  Text(
-                    isQr
-                        ? 'Scan a QR or auto-generate from SKU'
-                        : 'Scan a barcode or auto-generate from SKU',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: ProdColors.muted,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _barcodeTab() {
-    final bc = _barcodeCtrl.text.trim().isNotEmpty
-        ? _barcodeCtrl.text.trim()
-        : _skuCtrl.text.trim();
-    final qr = _qrCtrl.text.trim();
-    final sku = _skuCtrl.text.trim();
-
-    final barcodePanel = _codePanel(
-      heading: 'BARCODE',
-      code: bc,
-      formatLabel: 'CODE128',
-      emptyLabel: 'No barcode assigned',
-      codeRowLabel: 'Barcode No.',
-      sku: sku,
-      onAuto: () {
-        if (_skuCtrl.text.trim().isEmpty) _skuCtrl.text = _genSku();
-        setState(() => _barcodeCtrl.text = 'BC-${_skuCtrl.text.trim()}');
-      },
-      onPrint: () => _toast(
-        bc.isEmpty ? 'No barcode to print' : 'Barcode $bc sent to printer',
-      ),
-    );
-
-    final qrPanel = _codePanel(
-      heading: 'QR CODE',
-      code: qr,
-      formatLabel: 'QR Code',
-      emptyLabel: 'No QR code assigned',
-      codeRowLabel: 'QR Code',
-      sku: sku,
-      onAuto: () {
-        if (_skuCtrl.text.trim().isEmpty) _skuCtrl.text = _genSku();
-        setState(() => _qrCtrl.text = 'QR-${_skuCtrl.text.trim()}');
-      },
-      onPrint: () =>
-          _toast(qr.isEmpty ? 'No QR code to print' : 'QR $qr sent to printer'),
-    );
-
-    if (_wide) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(child: barcodePanel),
-          const SizedBox(width: 16),
-          Expanded(child: qrPanel),
-        ],
-      );
-    }
-    return Column(
-      children: [barcodePanel, const SizedBox(height: 16), qrPanel],
-    );
-  }
-
-  Widget _codePanel({
-    required String heading,
-    required String code,
-    required String formatLabel,
-    required String emptyLabel,
-    required String codeRowLabel,
-    required String sku,
-    required VoidCallback onAuto,
-    required VoidCallback onPrint,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: ProdColors.bg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ProdColors.line),
-      ),
-      child: Column(
-        children: [
-          Text(
-            heading,
-            style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              color: ProdColors.muted,
-              letterSpacing: 0.8,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            constraints: const BoxConstraints(minHeight: 110),
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: ProdColors.line),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (code.isNotEmpty) ...[
-                  Text(
-                    code,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    formatLabel,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: ProdColors.muted,
-                    ),
-                  ),
-                ] else
-                  Text(
-                    emptyLabel,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      color: ProdColors.muted,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          _kvRow(codeRowLabel, code.isEmpty ? '—' : code, mono: true),
-          _kvRow('Format', formatLabel),
-          _kvRow('SKU', sku.isEmpty ? '—' : sku, mono: true),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              OutlinedButton.icon(
-                onPressed: onAuto,
-                icon: const Icon(Icons.autorenew_rounded, size: 16),
-                label: const Text('Auto generate'),
-              ),
-              OutlinedButton.icon(
-                onPressed: onPrint,
-                icon: const Icon(Icons.print_outlined, size: 16),
-                label: const Text('Print'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _kvRow(String k, String v, {bool mono = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            k,
-            style: const TextStyle(fontSize: 12.5, color: ProdColors.muted),
-          ),
-          Text(
-            v,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontFamily: mono ? 'monospace' : null,
-              fontWeight: FontWeight.w600,
-              color: ProdColors.ink,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _dropdown(
     String label,
     String? value,
     List<String> items,
     ValueChanged<String?> onChanged, {
     String? hint,
+    String Function(String)? itemLabel,
+    double bottomPadding = 12,
   }) {
     final unique = <String>[];
     for (final item in items) {
@@ -3364,10 +2741,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
       if (v.isEmpty || unique.contains(v)) continue;
       unique.add(v);
     }
-    final safeValue =
-        (value != null && unique.contains(value)) ? value : null;
+    final safeValue = (value != null && unique.contains(value)) ? value : null;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: bottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -3394,7 +2770,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
               for (final item in unique)
                 DropdownMenuItem(
                   value: item,
-                  child: Text(item, overflow: TextOverflow.ellipsis),
+                  child: Text(
+                    itemLabel != null ? itemLabel(item) : item,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
             ],
             onChanged: onChanged,
@@ -3414,8 +2793,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
   }) {
     final safeValue =
         (valueId != null && options.any((o) => o['id'] == valueId))
-            ? valueId
-            : null;
+        ? valueId
+        : null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
@@ -3460,20 +2839,29 @@ class _ProductFormPageState extends State<ProductFormPage> {
   InputDecoration _boxDeco() {
     return InputDecoration(
       filled: true,
-      fillColor: ProdColors.bg,
+      fillColor: _fieldBg,
       isDense: true,
+      hintStyle: const TextStyle(color: _hint, fontSize: 13.5),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: ProdColors.line),
+        borderSide: const BorderSide(color: _line),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: ProdColors.line),
+        borderSide: const BorderSide(color: _line),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: ProdColors.brand),
+        borderSide: const BorderSide(color: _blue, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: _red),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: _red, width: 1.5),
       ),
     );
   }

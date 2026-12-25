@@ -1511,40 +1511,44 @@ class _RestaurantModuleScreenState extends State<RestaurantModuleScreen> {
                       itemBuilder: (_, i) {
                         final m = selected[i];
                         final q = _draftQty[m.id] ?? 0;
-                        return ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(m.name,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700, fontSize: 13)),
-                          subtitle: Text(_pkr(m.price * q),
-                              style: const TextStyle(fontSize: 12)),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(
-                                    Icons.remove_circle_outline,
-                                    size: 20),
-                                onPressed: () => setState(() {
-                                  if (q <= 1) {
-                                    _draftQty.remove(m.id);
-                                  } else {
-                                    _draftQty[m.id] = q - 1;
-                                  }
-                                }),
-                              ),
-                              Text('$q',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w800)),
-                              IconButton(
-                                icon: const Icon(
-                                    Icons.add_circle_outline,
-                                    size: 20),
-                                onPressed: () =>
-                                    setState(() => _draftQty[m.id] = q + 1),
-                              ),
-                            ],
+                        return Material(
+
+                          type: MaterialType.transparency,
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(m.name,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700, fontSize: 13)),
+                            subtitle: Text(_pkr(m.price * q),
+                                style: const TextStyle(fontSize: 12)),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(
+                                      Icons.remove_circle_outline,
+                                      size: 20),
+                                  onPressed: () => setState(() {
+                                    if (q <= 1) {
+                                      _draftQty.remove(m.id);
+                                    } else {
+                                      _draftQty[m.id] = q - 1;
+                                    }
+                                  }),
+                                ),
+                                Text('$q',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800)),
+                                IconButton(
+                                  icon: const Icon(
+                                      Icons.add_circle_outline,
+                                      size: 20),
+                                  onPressed: () =>
+                                      setState(() => _draftQty[m.id] = q + 1),
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       },

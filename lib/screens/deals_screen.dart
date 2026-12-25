@@ -628,7 +628,7 @@ class _DealEditorState extends State<_DealEditor> {
               ),
               const SizedBox(height: 20),
               Text(
-                context.t('Products in this deal'),
+                context.t('Items in this deal'),
                 style: const TextStyle(
                   fontWeight: FontWeight.w800,
                   fontSize: 14,

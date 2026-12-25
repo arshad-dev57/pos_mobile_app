@@ -314,9 +314,8 @@ class LocalDb {
     return false;
   }
 
-  /// Atomically allocate next invoice serial from pos settings.
-  Future<String> allocateInvoiceNumber() async {
-    final settings = await getPosSettings();
+  /// Preview only. The serial advances when the sale is saved.
+  static String previewInvoiceNumber(Map<String, dynamic> settings) {
     final prefix = (settings['invoicePrefix'] ?? 'INV').toString().trim().isEmpty
         ? 'INV'
         : (settings['invoicePrefix'] ?? 'INV').toString().trim();
@@ -324,12 +323,17 @@ class LocalDb {
         .clamp(1, 999999999);
     final pad =
         (int.tryParse('${settings['invoicePad'] ?? 6}') ?? 6).clamp(1, 12);
-    final invoiceNumber = '$prefix${next.toString().padLeft(pad, '0')}';
+    return '$prefix${next.toString().padLeft(pad, '0')}';
+  }
+
+  Future<String> allocateInvoiceNumber() async {
+    final settings = await getPosSettings();
+    final invoiceNumber = previewInvoiceNumber(settings);
+    final next = (int.tryParse('${settings['invoiceNext'] ?? 1}') ?? 1)
+        .clamp(1, 999999999);
     await savePosSettings({
       ...settings,
-      'invoicePrefix': prefix,
       'invoiceNext': next + 1,
-      'invoicePad': pad,
     });
     return invoiceNumber;
   }
