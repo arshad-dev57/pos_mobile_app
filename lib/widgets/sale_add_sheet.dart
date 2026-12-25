@@ -1,3 +1,5 @@
+import 'item_options.dart';
+import 'pos_image.dart';
 import 'package:flutter/material.dart';
 import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 
@@ -25,8 +27,18 @@ class _SaleAddSheetState extends State<SaleAddSheet> {
   final form = GlobalKey<FormState>();
   bool get item => widget.taxEnabled != null;
   late String category = widget.initialCategory ?? '';
-  String name = '', description = '';
+  String name = '', description = '', image = '';
   double price = 0, tax = 0;
+  final options = ItemOptions();
+  final priceController = TextEditingController();
+
+  @override
+  void dispose() {
+    options.dispose();
+    priceController.dispose();
+    super.dispose();
+  }
+
   bool busy = false;
   String? error;
 
@@ -41,7 +53,9 @@ class _SaleAddSheetState extends State<SaleAddSheet> {
       await widget.onSave({
         'name': name,
         if (item) ...{
+          if (image.isNotEmpty) ...{'image': image, 'mainImage': image},
           if (category.isNotEmpty) 'categoryId': category,
+          ...options.fields,
           'sellingPrice': price,
           if (taxable) 'taxRate': tax,
         } else
@@ -75,10 +89,11 @@ class _SaleAddSheetState extends State<SaleAddSheet> {
   );
 
   Widget amount({bool rate = false}) => TextFormField(
+    controller: rate ? null : priceController,
     initialValue: rate ? '0' : null,
     keyboardType: const TextInputType.numberWithOptions(decimal: true),
     decoration: field(
-      rate ? 'Tax rate (%)' : 'Selling price (Rs)',
+      rate ? 'Tax rate (%)' : 'Selling price (Rs) / ${options.sale}',
       rate ? Icons.percent : Icons.payments_outlined,
     ),
     validator: (input) {
@@ -183,6 +198,32 @@ class _SaleAddSheetState extends State<SaleAddSheet> {
                     ),
                     const SizedBox(height: 16),
                     if (item) ...[
+                      TextButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                final selected =
+                                    await PosImageHelper.pickImageWithSheet(
+                                      context,
+                                      hasExisting: image.isNotEmpty,
+                                    );
+                                if (mounted && selected != null) {
+                                  setState(() => image = selected);
+                                }
+                              },
+                        icon: image.isEmpty
+                            ? const Icon(Icons.add_a_photo_outlined)
+                            : SizedBox.square(
+                                dimension: 40,
+                                child: PosImageView(
+                                  source: image,
+                                  fallback: const Icon(Icons.image),
+                                ),
+                              ),
+                        label: Text(
+                          image.isEmpty ? 'Add photo' : 'Change photo',
+                        ),
+                      ),
                       DropdownButtonFormField<String>(
                         initialValue: category,
                         isExpanded: true,
@@ -205,6 +246,12 @@ class _SaleAddSheetState extends State<SaleAddSheet> {
                         onChanged: (v) => category = v ?? '',
                       ),
                       const SizedBox(height: 16),
+                      ItemCodes(options),
+                      ItemUnits(
+                        options,
+                        priceController,
+                        onChanged: () => setState(() {}),
+                      ),
                       amount(),
                       if (taxable) ...[
                         const SizedBox(height: 16),

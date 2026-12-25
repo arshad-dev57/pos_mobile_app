@@ -802,7 +802,7 @@ class AuthController extends ChangeNotifier {
     return '';
   }
 
-  /// Splash / login / session restore: push sales/shifts/stock queues only.
+  /// Splash / login / session restore: push non-sale queues only.
   /// Never pulls inventory — products load only via Settings → Load MJ menu.
   Future<void> _syncCatalogAfterLogin(
     String token, {

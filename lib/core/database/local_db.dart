@@ -1,3 +1,4 @@
+import '../../models/sales_overview.dart';
 import 'dart:convert';
 import 'dart:io';
 import '../../models/pos_deal.dart';
@@ -44,6 +45,7 @@ class LocalDb {
     final targetDir = _companyDir(next);
     if (_activeCompanyId == next && _dbPath == targetDir) return true;
 
+    _salesOverview = null;
     _activeCompanyId = next;
     _dbPath = targetDir;
     final dir = Directory(_dbPath);
@@ -76,7 +78,7 @@ class LocalDb {
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    final file = File(p.join(_dbPath, filename));
+    final file = File(p.join(dir.path, filename));
     try {
       await file.writeAsString(jsonEncode(data));
     } catch (err) {
@@ -231,6 +233,41 @@ class LocalDb {
       'queuedAt': DateTime.now().toIso8601String(),
     });
     await saveCustomerQueue(queue);
+  }
+
+  // Company-scoped dashboard snapshot. No invoice data goes into the sync queue.
+  SalesOverview? _salesOverview;
+  SalesOverview? get currentSalesOverview => _salesOverview;
+
+  Future<SalesOverview?> getSalesOverview() async {
+    if (_salesOverview != null) return _salesOverview;
+    final company = activeCompanyId;
+    final data = await readJson<Map<String, dynamic>>('sales_overview.json', const {});
+    if (company != activeCompanyId || data.isEmpty) return null;
+    try {
+      return _salesOverview ??= SalesOverview.fromJson(data);
+    } catch (error) {
+      debugPrint('Invalid sales overview: $error');
+      return null;
+    }
+  }
+
+  Future<int?> getSalesTotalPaisa() async =>
+      (await getSalesOverview())?.totalPaisa ?? await legacySalesTotalPaisa();
+
+  Future<int?> legacySalesTotalPaisa() =>
+      readJson<int?>('sales_total_paisa.json', null);
+
+  Future<void> saveSalesOverview(SalesOverview overview) async {
+    if (_dbPath.isEmpty || activeCompanyId.isEmpty) {
+      throw StateError('No active company for sales overview');
+    }
+    _salesOverview = overview;
+    final path = p.join(_dbPath, 'sales_overview.json');
+    // A failed write must leave the previous offline snapshot readable.
+    final temp = File('$path.tmp');
+    await temp.writeAsString(jsonEncode(overview.toJson()), flush: true);
+    await temp.rename(path);
   }
 
   Future<List<Map<String, dynamic>>> getSalesQueue() =>
@@ -479,7 +516,6 @@ class LocalDb {
 
   Future<int> getPendingSyncCount() async {
     final lists = await Future.wait([
-      getSalesQueue(),
       getReturnsQueue(),
       _readMapList('queue_shifts.json'),
       _readMapList('queue_stock.json'),

@@ -3,9 +3,9 @@ import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 import 'package:bisonstechs_pos_mobile/screens/company_select_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/open_shif_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/pos_homepage_screen.dart';
+import 'package:bisonstechs_pos_mobile/widgets/brand_art.dart';
 import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_screenutil/flutter_screenutil.dart';
 
 class SignInPage extends StatefulWidget {
   const SignInPage({super.key});
@@ -15,9 +15,15 @@ class SignInPage extends StatefulWidget {
 }
 
 class _SignInPageState extends State<SignInPage> {
-  static const Color primary = Color(0xFF4048F5);
-  static const Color fieldBg = Color(0xFFF3F3F5);
-  static const Color hintColor = Color(0xFF8E8E93);
+  static const _bg = Color(0xFFF1F5F9);
+  static const _accent = Color(0xFF2563EB);
+  static const _ink = Color(0xFF0F172A);
+  static const _muted = Color(0xFF64748B);
+  static const _line = Color(0xFFE2E8F0);
+  static const _field = Color(0xFFF8FAFC);
+  static const _danger = Color(0xFFDC2626);
+  static const _dangerBg = Color(0xFFFEF2F2);
+  static const _dangerBorder = Color(0xFFFECACA);
 
   final _auth = AuthController.instance;
   final _emailCtrl = TextEditingController();
@@ -77,449 +83,469 @@ class _SignInPageState extends State<SignInPage> {
     super.dispose();
   }
 
-  InputDecoration _decoration(
-    String hint, {
+  InputDecoration _fieldDecoration(
+    String hint,
+    IconData icon, {
     Widget? suffix,
-    required double radius,
-    required double fontSize,
-    required double vPad,
   }) {
-    OutlineInputBorder border([Color? c]) => OutlineInputBorder(
-          borderRadius: BorderRadius.circular(radius),
-          borderSide: c == null
-              ? BorderSide.none
-              : BorderSide(color: c, width: 1.2),
-        );
+    OutlineInputBorder border(Color color, double width) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(color: color, width: width),
+    );
     return InputDecoration(
-      hintText: hint,
-      hintStyle: TextStyle(color: hintColor, fontSize: fontSize),
-      filled: true,
-      fillColor: fieldBg,
+      hintText: context.t(hint),
+      hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14.5),
+      prefixIcon: Icon(icon, color: _muted, size: 20),
       suffixIcon: suffix,
-      contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: vPad),
-      border: border(),
-      enabledBorder: border(),
-      focusedBorder: border(primary),
+      filled: true,
+      fillColor: _field,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+      enabledBorder: border(_line, 1),
+      focusedBorder: border(_accent, 1.6),
     );
   }
 
-  Widget _label(String text, double fontSize) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w500,
-            color: Colors.black,
-          ),
+  Widget _fieldLabel(String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 7),
+    child: Text(
+      context.t(text),
+      style: const TextStyle(
+        color: _ink,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+
+  Widget _formCard(bool compact) => Container(
+    padding: EdgeInsets.all(compact ? 20 : 28),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: _line),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x0A0F172A),
+          blurRadius: 20,
+          offset: Offset(0, 6),
         ),
-      );
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: LocaleController.instance,
-      builder: (context, _) => _buildLogin(context),
-    );
-  }
-
-  Widget _buildLogin(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFFAFAFA),
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFFE6E7FB), Color(0xFFFAFAFA), Color(0xFFFAFAFA)],
-            stops: [0.0, 0.35, 1.0],
+      ],
+    ),
+    child: AutofillGroup(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            context.t('Welcome back'),
+            style: TextStyle(
+              color: _ink,
+              fontWeight: FontWeight.w700,
+              fontSize: compact ? 21 : 24,
+              letterSpacing: -0.5,
+            ),
           ),
-        ),
-        child: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              final height = constraints.maxHeight;
-              final isTablet = width >= 600;
-              final isLargeTablet = width >= 900;
-
-              // Tablet: form screen ke zyada hisse pe failaao
-              final maxContentWidth = isLargeTablet
-                  ? (width * 0.72).clamp(640.0, 760.0)
-                  : isTablet
-                      ? (width * 0.78).clamp(520.0, 680.0)
-                      : width;
-
-              final horizontalPad = isTablet ? 28.0 : 20.0;
-              final cardPadH = isTablet ? 48.0 : 0.0;
-              final cardPadV = isTablet ? 40.0 : 0.0;
-              final logoSize =
-                  isLargeTablet ? 120.0 : isTablet ? 104.0 : 80.0;
-              final titleSize = isLargeTablet
-                  ? 38.0
-                  : isTablet
-                      ? 34.0
-                      : 28.sp.clamp(26, 32).toDouble();
-              final bodySize = isLargeTablet
-                  ? 16.0
-                  : isTablet
-                      ? 15.0
-                      : 14.sp.clamp(13, 15).toDouble();
-              final labelSize = isLargeTablet
-                  ? 17.0
-                  : isTablet
-                      ? 16.0
-                      : 15.sp.clamp(14, 16).toDouble();
-              final fieldFont = isLargeTablet
-                  ? 17.0
-                  : isTablet
-                      ? 16.0
-                      : 15.sp.clamp(14, 16).toDouble();
-              final smallSize = isLargeTablet
-                  ? 15.0
-                  : isTablet
-                      ? 14.0
-                      : 13.sp.clamp(12, 14).toDouble();
-              final buttonFont = isLargeTablet
-                  ? 18.0
-                  : isTablet
-                      ? 17.0
-                      : 16.sp.clamp(15, 17).toDouble();
-              final fieldRadius = isTablet ? 16.0 : 14.0;
-              final fieldVPad = isLargeTablet
-                  ? 22.0
-                  : isTablet
-                      ? 20.0
-                      : 18.0;
-              final buttonHeight = isLargeTablet
-                  ? 60.0
-                  : isTablet
-                      ? 56.0
-                      : 52.h.clamp(50, 56).toDouble();
-              final sectionGap =
-                  isLargeTablet ? 26.0 : isTablet ? 22.0 : 18.0;
-
-              final formBody = Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+          const SizedBox(height: 5),
+          Text(
+            context.t('Sign in to continue to POS'),
+            style: const TextStyle(
+              color: _muted,
+              fontSize: 14,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 22),
+          _fieldLabel('Email address'),
+          TextField(
+            key: const Key('signin-email'),
+            controller: _emailCtrl,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autofillHints: const [AutofillHints.username, AutofillHints.email],
+            autocorrect: false,
+            style: const TextStyle(color: _ink, fontSize: 14.5),
+            onChanged: (_) => _auth.clearError(),
+            decoration: _fieldDecoration(
+              'Email address',
+              Icons.mail_outline_rounded,
+            ),
+          ),
+          const SizedBox(height: 16),
+          _fieldLabel('Password'),
+          TextField(
+            key: const Key('signin-password'),
+            controller: _passCtrl,
+            obscureText: _obscure,
+            autocorrect: false,
+            enableSuggestions: false,
+            autofillHints: const [AutofillHints.password],
+            textInputAction: TextInputAction.done,
+            style: const TextStyle(color: _ink, fontSize: 14.5),
+            onSubmitted: (_) {
+              if (!_auth.isLoading) _handleSignIn();
+            },
+            onChanged: (_) => _auth.clearError(),
+            decoration: _fieldDecoration(
+              'Password',
+              Icons.lock_outline_rounded,
+              suffix: IconButton(
+                tooltip: context.t(
+                  _obscure ? 'Show password' : 'Hide password',
+                ),
+                onPressed: () => setState(() => _obscure = !_obscure),
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  color: _muted,
+                  size: 20,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => setState(() => _remember = !_remember),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Checkbox(
+                      value: _remember,
+                      activeColor: _accent,
+                      side: const BorderSide(color: Color(0xFFCBD5E1), width: 1.4),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onChanged: (v) => setState(() => _remember = v ?? false),
+                    ),
+                    Flexible(
+                      child: Text(
+                        context.t('Remember me'),
+                        style: const TextStyle(
+                          color: _muted,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          ListenableBuilder(
+            listenable: _auth,
+            builder: (context, _) {
+              final error = _auth.errorMessage;
+              final loading = _auth.isLoading;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: isTablet ? 48 : 44,
-                        height: isTablet ? 48 : 44,
+                  if (error != null && error.isNotEmpty)
+                    Semantics(
+                      liveRegion: true,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
                         decoration: BoxDecoration(
-                          color: isTablet
-                              ? const Color(0xFFF5F5F7)
-                              : Colors.white,
-                          shape: BoxShape.circle,
+                          color: _dangerBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: _dangerBorder),
                         ),
-                        child: IconButton(
-                          padding: EdgeInsets.zero,
-                          onPressed: () => Navigator.maybePop(context),
-                          icon: Icon(
-                            Icons.chevron_left,
-                            size: isTablet ? 28 : 26,
-                            color: const Color(0xFF555555),
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
-                      const LanguagePicker(compact: true),
-                    ],
-                  ),
-
-                  SizedBox(height: sectionGap),
-
-                  Center(
-                    child: Container(
-                      width: logoSize,
-                      height: logoSize,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius:
-                            BorderRadius.circular(logoSize * 0.26),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.95),
-                          width: 3,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: primary.withValues(alpha: 0.2),
-                            blurRadius: 18,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Padding(
-                        padding: EdgeInsets.all(logoSize * 0.06),
-                        child: Image.asset(
-                          'assets/images/bisonstechs_logo.png',
-                          fit: BoxFit.contain,
-                          filterQuality: FilterQuality.high,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  SizedBox(height: sectionGap),
-
-                  Center(
-                    child: Text(
-                      context.t('Sign in'),
-                      style: TextStyle(
-                        fontSize: titleSize,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.black,
-                        letterSpacing: -0.3,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Center(
-                    child: Text(
-                      context.t(
-                        'Sign in to manage sales, inventory\nand customers with Bisonstechs POS',
-                      ),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: bodySize,
-                        height: 1.55,
-                        color: const Color(0xFF6B6B70),
-                      ),
-                    ),
-                  ),
-
-                  SizedBox(height: sectionGap + 6),
-
-                  _label(context.t('Email*'), labelSize),
-                  TextField(
-                    key: const Key('signin-email'),
-                    controller: _emailCtrl,
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.next,
-                    onChanged: (_) => _auth.clearError(),
-                    style: TextStyle(fontSize: fieldFont),
-                    decoration: _decoration(
-                      context.t('Email'),
-                      radius: fieldRadius,
-                      fontSize: fieldFont,
-                      vPad: fieldVPad,
-                    ),
-                  ),
-
-                  SizedBox(height: sectionGap - 2),
-
-                  _label(context.t('Password*'), labelSize),
-                  TextField(
-                    key: const Key('signin-password'),
-                    controller: _passCtrl,
-                    obscureText: _obscure,
-                    textInputAction: TextInputAction.done,
-                    onChanged: (_) => _auth.clearError(),
-                    onSubmitted: (_) {
-                      if (!_auth.isLoading) _handleSignIn();
-                    },
-                    style: TextStyle(fontSize: fieldFont),
-                    decoration: _decoration(
-                      '********',
-                      radius: fieldRadius,
-                      fontSize: fieldFont,
-                      vPad: fieldVPad,
-                      suffix: IconButton(
-                        onPressed: () =>
-                            setState(() => _obscure = !_obscure),
-                        icon: Icon(
-                          _obscure
-                              ? Icons.visibility_off_outlined
-                              : Icons.visibility_outlined,
-                          color: const Color(0xFF444444),
-                          size: isTablet ? 24 : 22,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 10),
-
-                  Row(
-                    children: [
-                      InkWell(
-                        onTap: () =>
-                            setState(() => _remember = !_remember),
                         child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            SizedBox(
-                              width: isTablet ? 26 : 24,
-                              height: isTablet ? 26 : 24,
-                              child: Checkbox(
-                                value: _remember,
-                                activeColor: primary,
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                side: const BorderSide(
-                                  color: Color(0xFF777777),
-                                  width: 1.2,
-                                ),
-                                onChanged: (v) => setState(
-                                  () => _remember = v ?? false,
-                                ),
-                              ),
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              color: _danger,
+                              size: 18,
                             ),
                             const SizedBox(width: 8),
-                            Text(
-                              context.t('Remember me'),
-                              style: TextStyle(
-                                fontSize: smallSize,
-                                color: const Color(0xFF6B6B70),
+                            Expanded(
+                              child: Text(
+                                error,
+                                style: const TextStyle(
+                                  color: _danger,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.35,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                    ],
+                    ),
+                  FilledButton(
+                    key: const Key('signin-submit'),
+                    onPressed: loading ? null : _handleSignIn,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _accent,
+                      disabledBackgroundColor: _accent.withValues(alpha: 0.7),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(50),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: loading
+                        ? const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 2.3,
+                            ),
+                          )
+                        : Text(
+                            context.t('Sign in'),
+                            style: const TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                   ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    ),
+  );
 
-                  SizedBox(height: sectionGap + 6),
+  Widget _mobileBrandHeader(bool compact) => Row(
+    mainAxisAlignment: MainAxisAlignment.center,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      BisonMark(compact ? 42 : 48),
+      const SizedBox(width: 12),
+      Flexible(
+        child: Text(
+          'Bisonstechs POS',
+          textDirection: TextDirection.ltr,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: _ink,
+            fontSize: compact ? 20 : 22,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.5,
+          ),
+        ),
+      ),
+    ],
+  );
 
-                  ListenableBuilder(
-                    listenable: _auth,
-                    builder: (context, _) {
-                      final err = _auth.errorMessage;
-                      final loading = _auth.isLoading;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _topBar(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 10),
+    child: Row(
+      children: [
+        if (Navigator.canPop(context))
+          const BackButton(color: _ink),
+        const Spacer(),
+        const LanguagePicker(
+          compact: true,
+          foreground: _ink,
+          background: Colors.white,
+        ),
+      ],
+    ),
+  );
+
+  Widget _formPane(BuildContext context, {required bool showBrandHeader}) {
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final compact = bounds.maxWidth < 380;
+          return SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: bounds.maxHeight),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  _topBar(context),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 420),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (err != null && err.isNotEmpty) ...[
+                          if (showBrandHeader) ...[
+                            _mobileBrandHeader(compact),
+                            SizedBox(height: compact ? 20 : 24),
+                          ],
+                          _formCard(compact),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 20, bottom: 14),
+                    child: Text(
+                      '© Bisonstechs. All rights reserved.',
+                      style: TextStyle(color: _muted, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: LocaleController.instance,
+    builder: (context, _) {
+      final mq = MediaQuery.of(context);
+      final isExpanded = mq.size.width >= 960;
+      return MediaQuery(
+        data: mq.copyWith(textScaler: mq.textScaler.clamp(maxScaleFactor: 1.2)),
+        child: Scaffold(
+          backgroundColor: _bg,
+          body: isExpanded
+              ? Row(
+                  children: [
+                    const Expanded(flex: 5, child: _LoginHeroPanel()),
+                    Expanded(
+                      flex: 6,
+                      child: _formPane(context, showBrandHeader: false),
+                    ),
+                  ],
+                )
+              : _formPane(context, showBrandHeader: true),
+        ),
+      );
+    },
+  );
+}
+
+class _LoginHeroPanel extends StatelessWidget {
+  const _LoginHeroPanel();
+
+  static const _points = [
+    'Fast billing and receipt printing',
+    'Offline-ready with cloud inventory sync',
+    'Shift and cash drawer tracking',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF0B1B4D), Color(0xFF1D4ED8)],
+        ),
+      ),
+      child: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, c) => SingleChildScrollView(
+            padding: const EdgeInsets.all(48),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: c.maxHeight - 96),
+              child: IntrinsicHeight(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const BisonMark(44),
+                        const SizedBox(width: 12),
+                        const Text(
+                          'Bisonstechs POS',
+                          textDirection: TextDirection.ltr,
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.4,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    const Text(
+                      'Simple, reliable\npoint of sale.',
+                      style: TextStyle(
+                        fontSize: 38,
+                        height: 1.15,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -1,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Sign in to your terminal to manage sales, inventory, and daily shifts in one place.',
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.6,
+                        color: Colors.white.withValues(alpha: 0.8),
+                      ),
+                    ),
+                    const SizedBox(height: 28),
+                    for (final p in _points)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: Row(
+                          children: [
                             Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
-                              ),
+                              width: 22,
+                              height: 22,
                               decoration: BoxDecoration(
-                                color: const Color(0xFFFEE2E2),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: const Color(0xFFFCA5A5),
-                                ),
+                                color: Colors.white.withValues(alpha: 0.18),
+                                shape: BoxShape.circle,
                               ),
+                              child: const Icon(
+                                Icons.check_rounded,
+                                size: 14,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
                               child: Text(
-                                err,
-                                style: TextStyle(
-                                  color: const Color(0xFFB91C1C),
-                                  fontSize: smallSize,
+                                p,
+                                style: const TextStyle(
+                                  fontSize: 14.5,
+                                  color: Colors.white,
                                   fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
-                            SizedBox(height: sectionGap),
                           ],
-                          SizedBox(
-                            width: double.infinity,
-                            height: buttonHeight,
-                            child: ElevatedButton(
-                              key: const Key('signin-submit'),
-                              onPressed: loading ? null : _handleSignIn,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: primary,
-                                foregroundColor: Colors.white,
-                                disabledBackgroundColor:
-                                    primary.withValues(alpha: 0.65),
-                                disabledForegroundColor: Colors.white,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                              ),
-                              child: loading
-                                  ? Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Text(
-                                          'Signing in…',
-                                          style: TextStyle(
-                                            fontSize: buttonFont,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  : Text(
-                                      context.t('Sign in'),
-                                      style: TextStyle(
-                                        fontSize: buttonFont,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ],
-              );
-
-              final panel = isTablet
-                  ? Container(
-                      width: double.infinity,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: cardPadH,
-                        vertical: cardPadV,
+                        ),
                       ),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(28),
-                        border: Border.all(color: Colors.white),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.06),
-                            blurRadius: 30,
-                            offset: const Offset(0, 14),
-                          ),
-                        ],
+                    const Spacer(),
+                    Text(
+                      '© Bisonstechs. All rights reserved.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.white.withValues(alpha: 0.6),
                       ),
-                      child: formBody,
-                    )
-                  : formBody;
-
-              // Poora block center me — empty gap / stuck footer nahi
-              return Center(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: horizontalPad,
-                    vertical: isTablet ? 40 : 16,
-                  ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: maxContentWidth,
-                      minHeight: isTablet ? 0 : height - 32,
                     ),
-                    child: isTablet
-                        ? panel
-                        : Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [panel],
-                          ),
-                  ),
+                  ],
                 ),
-              );
-            },
+              ),
+            ),
           ),
         ),
       ),

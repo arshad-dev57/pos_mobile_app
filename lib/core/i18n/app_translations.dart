@@ -144,6 +144,8 @@ class AppTranslations {
     'Log in': 'لاگ ان',
     'Logout': 'لاگ آؤٹ',
     'Remember me': 'مجھے یاد رکھیں',
+    'Show password': 'پاس ورڈ دکھائیں',
+    'Hide password': 'پاس ورڈ چھپائیں',
     'Email address': 'ای میل ایڈریس',
     'Enter email': 'ای میل درج کریں',
     'Enter password': 'پاس ورڈ درج کریں',

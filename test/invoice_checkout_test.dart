@@ -32,11 +32,13 @@ void main() {
       addTearDown(tester.view.reset);
       final draft = InvoiceDraft(credit: true, discount: 0);
       bool? saved;
+      double? editedPrice;
       await tester.pumpWidget(
         MaterialApp(
           home: InvoiceCheckoutScreen(
             draft: draft,
             subtotal: 400,
+            onPrice: (i, price) => editedPrice = price,
             invoiceNumber: 'INV000001',
             flags: const {'shipping': true, 'adjustment': true},
             items: const [
@@ -57,6 +59,20 @@ void main() {
           ),
         ),
       );
+      await tester.tap(find.text('2 × Rs 200.00'));
+      await tester.pumpAndSettle();
+      final priceField = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextFormField),
+      );
+      await tester.enterText(priceField, '-1');
+      await tester.tap(find.text('Update price'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a valid price'), findsOneWidget);
+      await tester.enterText(priceField, '179.50');
+      await tester.tap(find.text('Update price'));
+      await tester.pumpAndSettle();
+      expect(editedPrice, 179.5);
       expect(find.text('Packaging'), findsNothing);
       expect(find.text('Shipping'), findsOneWidget);
       final fields = find.byType(TextFormField);

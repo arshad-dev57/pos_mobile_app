@@ -107,6 +107,7 @@ class PosImageHelper {
         s.startsWith('/') && File(s).existsSync()) {
       return s;
     }
+    if (s.contains('/bisonstechs_pos/media/')) return '';
     if (s.startsWith('/')) {
       final base = AppConfig.resolveApiUrl();
       if (base.isNotEmpty) return '$base$s';

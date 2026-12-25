@@ -1,3 +1,4 @@
+import '../widgets/pos_section_page.dart';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/print_preference_service.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/pos_stock_policy.dart';
@@ -14,23 +15,22 @@ import 'package:share_plus/share_plus.dart';
 
 // ── Colors aligned with desktop POS Settings + Flutter POS shell ─────
 class SetColors {
-  static const brand = Color(0xFF111111);
-  static const bg = Color(0xFFF7F7F8);
-  static const card = Colors.white;
-  static const line = Color(0xFFEAEAEE);
-  static const ink = Color(0xFF111111);
-  static const muted = Color(0xFF8E8E93);
-  static const green = Color(0xFF111111);
-  static const greenBg = Color(0xFFC9F2A8);
-  static const blue = Color(0xFF111111);
-  static const blueBg = Color(0xFFBCE3F7);
-  static const orange = Color(0xFF111111);
-  static const orangeBg = Color(0xFFFDF196);
-  static const teal = Color(0xFF2C2C2E);
+  static const brand = PosSectionPage.blue;
+  static const bg = Color(0xfff5f9fe);
+  static const line = PosSectionPage.line;
+  static const ink = PosSectionPage.ink;
+  static const muted = PosSectionPage.muted;
+  static const green = Color(0xff08765d);
+  static const greenBg = Color(0xffdcf6eb);
+  static const blue = PosSectionPage.blue;
+  static const blueBg = Color(0xffe3f2ff);
+  static const orange = Color(0xff995308);
+  static const orangeBg = Color(0xfffff2db);
+  static const teal = Color(0xff007d82);
   static const amber = Color(0xFFB45309);
-  static const red = Color(0xFFEF4444);
-  static const redBg = Color(0xFFF9B994);
-  static const pillBg = Color(0xFFF1F1F4);
+  static const red = Color(0xffc13346);
+  static const redBg = Color(0xffffe9e9);
+  static const pillBg = Color(0xffedf5fc);
 }
 
 class _SettingsSectionMeta {
@@ -51,7 +51,7 @@ const _sections = [
   _SettingsSectionMeta(
     'stock',
     'Stock',
-    'Negative stock sales',
+    'Barcode, QR and negative stock sales',
     Icons.inventory_2_outlined,
   ),
   _SettingsSectionMeta(
@@ -89,7 +89,8 @@ const _sections = [
 // ── Settings Screen ──────────────────────────────────────────────────
 class SettingsScreen extends StatefulWidget {
   final bool embedded;
-  const SettingsScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const SettingsScreen({super.key, this.onBack, this.embedded = true});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -105,8 +106,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _savingPrintMode = false;
   bool _printModeLoaded = false;
   String? _syncedPrintMode;
-  String _salesLayout = 'sales_tax';
+  String _salesLayout = 'classic_sale';
   bool _enableWhatsApp = false;
+  bool? _itemCodes;
   bool? _allowNegativeStock;
   bool _savingStock = false;
 
@@ -146,6 +148,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final pos = await PosDataService.instance.getPosSettings();
     if (!mounted) return;
     setState(() {
+      _itemCodes = pos['itemCodesEnabled'] == true;
       _allowNegativeStock = PosStockPolicy.fromSettings(pos).allowNegative;
       _salePrintMode = pos['salePrintMode'] == 'report' ? 'report' : 'receipt';
       _syncedPrintMode = pos['syncedPrintMode']?.toString();
@@ -162,10 +165,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _connectionStatus = online ? 'Online' : 'Offline';
       _pendingSync = pending;
       _postSalePrintFlow = printFlow;
-      final rawLayout = (pos['salesPrintLayout'] ?? 'sales_tax').toString();
+      final rawLayout = (pos['salesPrintLayout'] ?? 'classic_sale').toString();
       _salesLayout = SalePrintService.layouts.any((l) => l.$1 == rawLayout)
           ? rawLayout
-          : 'sales_tax';
+          : 'classic_sale';
       _enableWhatsApp = pos['enableWhatsApp'] == true;
 
       if (receipt != null) {
@@ -274,7 +277,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncedPrintMode = mode;
       });
       _toast(mode == 'report'
-          ? 'A4 invoice saved for this company'
+          ? 'Invoice saved for this company'
           : 'Thermal receipt saved for this company');
     } catch (err) {
       if (mounted) {
@@ -361,8 +364,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _wipeDailySales({required bool todayOnly}) async {
     final title = todayOnly ? 'Wipe today’s sales?' : 'Wipe all sales?';
     final body = todayOnly
-        ? 'This clears today’s sales from Sales / Dashboard on this device so totals go back to 0. Push to Cloud first if you still need them on the server.'
-        : 'This deletes ALL local sales on this device. Sales page and dashboard will start from zero. Push to Cloud first if needed.';
+        ? 'This deletes today’s local sales history only. Cloud invoices remain unchanged.'
+        : 'This deletes all local sales history, including old unsent invoices. Cloud invoices remain unchanged.';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -386,7 +389,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await PosDataService.instance.wipeLocalSales(todayOnly: todayOnly);
     final h = result['history'] ?? 0;
     final q = result['queue'] ?? 0;
-    _toast('All sales wiped — start from 0 (removed $h + queue $q)');
+    _toast('Local sales cleared (removed $h + queue $q)');
   }
 
   Future<void> _clearLocalCatalog() async {
@@ -498,7 +501,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _selectedDriveBackup = '';
   final List<String> _driveBackups = [];
 
-  bool get _wide => MediaQuery.sizeOf(context).width >= 800;
 
   @override
   void dispose() {
@@ -587,7 +589,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await _confirmCloudSync(
       title: 'Push to Cloud?',
       body:
-          'Upload pending sales, returns, accounts, shifts, stock movements and parties.\n\n'
+          'Upload pending returns, accounts, shifts, stock movements and parties.\n\n'
           'Inventory and categories are not uploaded.',
       confirmLabel: 'Push',
     );
@@ -615,7 +617,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncLogs.insert(
           0,
           pending == 0
-              ? 'Pushed sales, returns, accounts, shifts and parties (inventory skipped).'
+              ? 'Pushed returns, accounts, shifts and parties (inventory skipped).'
               : 'Push incomplete — $pending still pending${detail.isEmpty ? '' : ': $detail'}',
         );
       });
@@ -639,7 +641,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await _confirmCloudSync(
       title: 'Get from Cloud?',
       body:
-          'Download sales, returns, accounts, customers, suppliers, categories and products with stock and units.',
+          'Download returns, accounts, customers, suppliers, categories and products with stock and units.',
       confirmLabel: 'Get',
     );
     if (!confirmed || !mounted) return;
@@ -655,7 +657,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final offline = msg.toLowerCase().contains('offline');
       final customers = result['customers'] ?? 0;
       final suppliers = result['suppliers'] ?? 0;
-      final sales = result['sales'] ?? 0;
       final returns = result['returns'] ?? 0;
       final accounts = result['accounts'] ?? 0;
       final categories = result['categories'] ?? 0;
@@ -668,13 +669,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _syncLogs.insert(
           0,
           ok
-              ? 'Get complete — $sales sales, $returns returns, $accounts accounts, $customers customers, $suppliers suppliers, $categories categories, $products products.'
+              ? 'Get complete — $returns returns, $accounts accounts, $customers customers, $suppliers suppliers, $categories categories, $products products.'
               : 'Get issue — ${msg.isNotEmpty ? msg : 'little/no cloud data'}',
         );
       });
       _toast(
         ok
-            ? 'Updated from cloud — $products products, $categories categories, $sales sales'
+            ? 'Updated from cloud — $products products, $categories categories'
             : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
         isError: !ok,
       );
@@ -808,55 +809,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final body = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _header(),
-        Expanded(child: _wide ? _wideBody() : _mobileBody()),
-      ],
-    );
-
-    if (widget.embedded) {
-      return ColoredBox(color: SetColors.bg, child: body);
-    }
-    return Scaffold(
-      backgroundColor: SetColors.bg,
-      appBar: AppBar(
-        backgroundColor: SetColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('POS Settings'),
-      ),
-      body: body,
+    return PosSectionPage(
+      title: 'Settings',
+      onBack: widget.onBack,
+      child: LayoutBuilder(builder: (_, size) => size.maxWidth >= 760 ? _wideBody() : _mobileBody()),
     );
   }
 
-  Widget _header() {
-    return Container(
-      width: double.infinity,
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'POS Settings',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: SetColors.brand,
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Choose a section — each setting card has its own Save button.',
-            style: TextStyle(fontSize: 13, color: SetColors.muted),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ── Wide / Tablet Layout: Left nav + Right main content ────────────
   Widget _wideBody() {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -870,9 +829,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: SetColors.line),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: ListView(
+            shrinkWrap: true,
             children: [
               const Padding(
                 padding: EdgeInsets.fromLTRB(10, 6, 10, 8),
@@ -892,6 +850,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         Expanded(
           child: SingleChildScrollView(
+            key: ValueKey(_section),
             padding: const EdgeInsets.fromLTRB(0, 14, 14, 24),
             child: _sectionContent(),
           ),
@@ -961,33 +920,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
       children: [
         Container(
           color: Colors.white,
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          padding: const EdgeInsets.only(bottom: 6),
           child: SizedBox(
-            height: 38,
+            height: 48,
             child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               scrollDirection: Axis.horizontal,
               itemCount: _sections.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (_, i) {
                 final s = _sections[i];
                 final active = _section == s.key;
-                return ChoiceChip(
-                  avatar: Icon(s.icon,
-                      size: 16,
-                      color: active ? Colors.white : SetColors.muted),
-                  label: Text(s.title),
-                  selected: active,
-                  selectedColor: SetColors.brand,
-                  backgroundColor: SetColors.pillBg,
-                  side: const BorderSide(color: SetColors.line),
-                  shape: const StadiumBorder(),
-                  showCheckmark: false,
-                  labelStyle: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: active ? Colors.white : SetColors.ink,
-                  ),
-                  onSelected: (_) => setState(() => _section = s.key),
+                return PosFilterChip(
+                  icon: s.icon, label: s.title, selected: active,
+                  onTap: () => setState(() => _section = s.key),
                 );
               },
             ),
@@ -996,6 +942,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const Divider(height: 1, color: SetColors.line),
         Expanded(
           child: SingleChildScrollView(
+            key: ValueKey(_section),
             padding: const EdgeInsets.all(14),
             child: _sectionContent(),
           ),
@@ -1064,11 +1011,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tag: 'Company',
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
-          badgeText: _salePrintMode == 'report' ? 'A4 INVOICE' : 'RECEIPT',
+          badgeText: _salePrintMode == 'report' ? 'INVOICE' : 'RECEIPT',
           badgeOn: true,
           subtitle: tokenFlow
               ? 'Token is selected above. Choose Bill to use this format after checkout.'
-              : 'Choose a thermal receipt or an A4 invoice. The format syncs at sign-in.',
+              : 'Choose a thermal receipt or an invoice. The format syncs at sign-in.',
           children: [
             if (_savingPrintMode || !_printModeLoaded)
               const LinearProgressIndicator(),
@@ -1086,7 +1033,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Expanded(
                   child: _flowChoiceChip(
                     key: const Key('sale-print-report'),
-                    label: 'A4 Invoice',
+                    label: 'Invoice',
                     selected: _salePrintMode == 'report',
                     onTap: () => _saveSalePrintMode('report'),
                   ),
@@ -1176,14 +1123,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       children: [
         _sectionHead(
           'Reports',
-          'Choose the layout for A4 invoices.',
+          'Choose the layout for invoices.',
         ),
         _settingsCard(
           title: 'Sales report format',
           tag: 'This device',
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
-          subtitle: 'Select a layout for A4 printing and PDF sharing.',
+          subtitle: 'Choose a layout for saved sales. New Sale uses Classic Sale Invoice.',
           children: [
             for (final layout in SalePrintService.layouts)
               Padding(
@@ -1264,11 +1211,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _saveItemCodes(bool enabled) async {
+    if (_savingStock || enabled == _itemCodes) return;
+    setState(() => _savingStock = true);
+    try {
+      await PrintPreferenceService.instance.saveItemCodes(
+          AuthController.instance.session?.accessToken ?? '', enabled);
+      if (mounted) setState(() => _itemCodes = enabled);
+    } catch (e) {
+      if (mounted) _toast(e is StateError ? e.message : 'Could not save item scanning');
+    } finally {
+      if (mounted) setState(() => _savingStock = false);
+    }
+  }
+
   Widget _stockSection() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _sectionHead('Stock', 'Applies to this company on this device.'),
+        _sectionHead('Stock', 'Item scanning syncs at sign-in. Negative stock applies on this device.'),
+        Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: SetColors.line),
+          ),
+          child: SwitchListTile(
+            key: const Key('settings-item-codes'),
+            activeThumbColor: const Color(0xFF0075CE),
+            title: const Text('Barcode & QR code', style: TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: const Text('Scan or enter codes when adding or editing items.'),
+            value: _itemCodes ?? false,
+            onChanged: _savingStock || _itemCodes == null ? null : _saveItemCodes,
+          ),
+        ),
+        const SizedBox(height: 12),
         Material(
           color: Colors.white,
           shape: RoundedRectangleBorder(
@@ -1413,7 +1390,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       children: [
         _sectionHead(
           'Cloud sync',
-          'Offline first — Push uploads pending records, Get downloads latest catalog.',
+          'Sales use the company API directly and are excluded from sync.',
         ),
         _settingsCard(
           title: 'Wipe sales',
@@ -1421,16 +1398,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.orange,
           tagBg: SetColors.orangeBg,
           subtitle:
-              'Delete all local sales so Sales / Dashboard start from zero.',
+              'Clear legacy sales history on this device.',
           children: [
             _btn(
-              'Wipe all sales (start from 0)',
+              'Wipe local sales',
               SetColors.red,
               () => _wipeDailySales(todayOnly: false),
             ),
             const SizedBox(height: 8),
             const Text(
-              'Tip: Push to Cloud first if you still need these sales on the server.',
+              'The Sales page shows cloud invoices only. Clearing local data does not affect it.',
               style: TextStyle(fontSize: 12, color: SetColors.muted),
             ),
           ],
@@ -1464,7 +1441,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
           subtitle:
-              'Also on Dashboard. Push = sales, returns, accounts, shifts and parties. Get = the same from cloud, plus categories and products with stock and units.',
+              'Push uploads returns, accounts, shifts, stock movements and parties. Get refreshes returns, accounts, parties and the catalog.',
           children: [
             Wrap(
               spacing: 10,
@@ -1697,13 +1674,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     color: SetColors.muted)),
             const SizedBox(height: 6),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               initialValue:
                   _selectedDriveBackup.isEmpty ? null : _selectedDriveBackup,
-              hint: const Text('— Select a Drive backup —'),
+              hint: const Text('Select a backup', maxLines: 1, overflow: TextOverflow.ellipsis),
               decoration: _deco(),
               items: [
                 for (final b in _driveBackups)
-                  DropdownMenuItem(value: b, child: Text(b)),
+                  DropdownMenuItem(value: b, child: Text(b, maxLines: 1, overflow: TextOverflow.ellipsis)),
               ],
               onChanged: (v) =>
                   setState(() => _selectedDriveBackup = v ?? ''),
@@ -1728,19 +1706,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _sectionHead(String title, String subtitle) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title,
-              style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  color: SetColors.ink)),
-          const SizedBox(height: 2),
-          Text(subtitle,
-              style: const TextStyle(fontSize: 12.5, color: SetColors.muted)),
-        ],
-      ),
+      child: Row(children: [
+        Icon(_sections.firstWhere((s) => s.key == _section).icon, color: SetColors.brand, size: 22),
+        const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start,children: [
+          Text(title,style: const TextStyle(fontSize: 17,fontWeight:FontWeight.w700,color:SetColors.ink)),
+          const SizedBox(height:3),
+          Text(subtitle,style:const TextStyle(fontSize:13,color:SetColors.ink)),
+        ])),
+      ]),
     );
   }
 
@@ -1758,11 +1732,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: SetColors.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: SetColors.line),
-      ),
+      decoration: PosSectionPage.panel,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1981,7 +1951,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }) {
     final canTap = enabled && !loading;
     return SizedBox(
-      height: 36,
+      width: double.infinity,
       child: ElevatedButton(
         onPressed: canTap ? onPressed : null,
         style: ElevatedButton.styleFrom(
@@ -1993,7 +1963,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           textStyle:
               const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-          shape: const StadiumBorder(),
+          minimumSize: const Size(0, 44),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
         ),
         child: loading
             ? Row(
@@ -2008,10 +1979,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(label),
+                  Flexible(child: Text(label)),
                 ],
               )
-            : Text(label),
+            : Text(label,textAlign: TextAlign.center),
       ),
     );
   }

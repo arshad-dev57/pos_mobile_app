@@ -74,7 +74,7 @@ class _CartCustomerSearchState extends State<CartCustomerSearch> {
     widget.onRecord?.call(row);
     widget.onBalance?.call(
       double.tryParse(
-        '${row['accountBalance'] ?? row['receivableAmount'] ?? row['openingReceivable'] ?? ''}',
+        '${row['accountBalance'] ?? row['outstandingBalance'] ?? row['receivableAmount'] ?? row['openingReceivable'] ?? ''}',
       ),
     );
     widget.onSelected(name.isEmpty ? 'Customer' : name, id.isEmpty ? null : id);

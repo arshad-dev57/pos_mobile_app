@@ -1,23 +1,22 @@
+import '../widgets/pos_section_page.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
 class ExpiryColors {
-  static const brand = Color(0xFF111111);
-  static const bg = Color(0xFFF7F7F8);
+  static const bg = PosSectionPage.sky;
   static const card = Colors.white;
-  static const line = Color(0xFFEAEAEE);
-  static const ink = Color(0xFF111111);
-  static const muted = Color(0xFF8E8E93);
-  static const green = Color(0xFF111111);
-  static const greenBg = Color(0xFFC9F2A8);
-  static const greenBorder = Color(0xFFEAEAEE);
-  static const orange = Color(0xFF111111);
-  static const orangeBg = Color(0xFFFDF196);
-  static const orangeBorder = Color(0xFFEAEAEE);
-  static const red = Color(0xFF111111);
-  static const redBg = Color(0xFFF9B994);
-  static const redBorder = Color(0xFFEAEAEE);
-  static const pillBg = Color(0xFFF1F1F4);
+  static const line = PosSectionPage.line;
+  static const ink = PosSectionPage.ink;
+  static const muted = PosSectionPage.muted;
+  static const green = Color(0xff08765d);
+  static const greenBg = Color(0xffdcf6eb);
+  static const greenBorder = Color(0xffbee9d8);
+  static const orange = Color(0xff995308);
+  static const orangeBg = Color(0xfffff2db);
+  static const orangeBorder = Color(0xffffdca3);
+  static const red = Color(0xffbb303e);
+  static const redBg = Color(0xffffeaea);
+  static const redBorder = Color(0xffffcfcf);
 }
 
 // ── Expiry state enum ────────────────────────────────────────────────
@@ -62,9 +61,6 @@ class ExpiryProduct {
   });
 }
 
-// ── Sample data (mirrors desktop products) ───────────────────────────
-final _expiryProducts = <ExpiryProduct>[];
-
 // ── Helpers ──────────────────────────────────────────────────────────
 const _nearDays = 30;
 
@@ -108,8 +104,18 @@ ExpiryStatus? _getExpiryStatus(ExpiryProduct p) {
 
 String _formatDate(DateTime d) {
   const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
   return '${months[d.month - 1]} ${d.day}, ${d.year}';
 }
@@ -120,13 +126,16 @@ String _fmtNum(double v) =>
 // ── Expiry Tracking Screen ───────────────────────────────────────────
 class ExpiryScreen extends StatefulWidget {
   final bool embedded;
-  const ExpiryScreen({super.key, this.embedded = true});
+  final VoidCallback? onBack;
+  const ExpiryScreen({super.key, this.onBack, this.embedded = true});
 
   @override
   State<ExpiryScreen> createState() => _ExpiryScreenState();
 }
 
 class _ExpiryScreenState extends State<ExpiryScreen> {
+  List<ExpiryProduct> _expiryProducts = const [];
+  bool _loading = true;
   String _filter = 'near'; // near | expired | all
 
   bool get _wide => MediaQuery.sizeOf(context).width >= 800;
@@ -138,36 +147,65 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
   }
 
   Future<void> _loadExpiryProducts() async {
-    final rows = await PosDataService.instance.loadProducts();
-    if (!mounted || rows.isEmpty) return;
-    final mapped = rows
-        .map((p) => ExpiryProduct(
+    if (!_loading) setState(() => _loading = true);
+    try {
+      final rows = <Map<String, dynamic>>[];
+      const limit = 400;
+      final seen = <String>{};
+      while (mounted) {
+        final batch = await PosDataService.instance.loadProducts(
+          limit: limit,
+          offset: rows.length,
+        );
+        if (batch.isEmpty ||
+            !seen.add("${batch.first['id'] ?? batch.first['_id']}")) {
+          break;
+        }
+        rows.addAll(batch);
+        if (batch.length < limit) break;
+      }
+      if (!mounted) return;
+      final mapped = rows
+          .map(
+            (p) => ExpiryProduct(
               id: (p['id'] ?? p['_id'] ?? '').toString(),
               name: (p['name'] ?? 'Product').toString(),
               sku: (p['sku'] ?? '').toString(),
               batchNumber: (p['batchNumber'] ?? '').toString(),
               currentStock:
-                  double.tryParse('${p['stockQuantity'] ?? p['quantity'] ?? 0}') ??
-                      0,
+                  double.tryParse(
+                    '${p['stockQuantity'] ?? p['quantity'] ?? 0}',
+                  ) ??
+                  0,
               stockUnit: (p['unit'] ?? p['stockUnit'] ?? 'Pcs').toString(),
               hasExpiry: p['hasExpiry'] == true,
               isExpiryManaged: p['isExpiryManaged'] == true,
               expiryDate: (p['expiryDate'] ?? '').toString(),
-            ))
-        .where((p) => p.hasExpiry || p.isExpiryManaged || p.expiryDate.isNotEmpty)
-        .toList();
-    if (mapped.isEmpty) return;
-    setState(() {
-      _expiryProducts
-        ..clear()
-        ..addAll(mapped);
-    });
+            ),
+          )
+          .where(
+            (p) => p.hasExpiry || p.isExpiryManaged || p.expiryDate.isNotEmpty,
+          )
+          .toList();
+      setState(() => _expiryProducts = mapped);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not load expiry dates. Please refresh.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   List<_ExpiryRow> get _trackedProducts {
     return _expiryProducts
-        .where((p) =>
-            (p.hasExpiry || p.isExpiryManaged || p.expiryDate.isNotEmpty))
+        .where(
+          (p) => (p.hasExpiry || p.isExpiryManaged || p.expiryDate.isNotEmpty),
+        )
         .map((p) => _ExpiryRow(product: p, status: _getExpiryStatus(p)))
         .where((r) => r.status != null)
         .toList();
@@ -180,314 +218,169 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
     if (_filter == 'near') {
       shown = all.where((r) => r.status!.state == ExpiryState.near).toList();
     } else if (_filter == 'expired') {
-      shown =
-          all.where((r) => r.status!.state == ExpiryState.expired).toList();
+      shown = all.where((r) => r.status!.state == ExpiryState.expired).toList();
     } else {
       shown = all;
     }
 
-    shown.sort((a, b) =>
-        (a.status!.daysLeft).compareTo(b.status!.daysLeft));
+    shown.sort((a, b) => (a.status!.daysLeft).compareTo(b.status!.daysLeft));
     return shown;
-  }
-
-  void _refresh() {
-    setState(() {});
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Expiry data refreshed'),
-        behavior: SnackBarBehavior.floating,
-        duration: Duration(milliseconds: 1200),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final body = Column(
-      children: [
-        _header(),
-        Expanded(child: _body()),
-      ],
-    );
-
-    if (widget.embedded) {
-      return ColoredBox(color: ExpiryColors.bg, child: body);
-    }
-    return Scaffold(
-      backgroundColor: ExpiryColors.bg,
-      appBar: AppBar(
-        backgroundColor: ExpiryColors.brand,
-        foregroundColor: Colors.white,
-        title: const Text('Expiry Tracking'),
-      ),
-      body: body,
-    );
-  }
-
-  // ── Header with title + refresh ────────────────────────────────────
-  Widget _header() {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Expiry Tracking',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: ExpiryColors.brand,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Items that are expired or nearing expiry (next 30 days).',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: ExpiryColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              _refreshButton(),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _summaryCards(),
-          const SizedBox(height: 12),
-          _filterBar(),
-        ],
-      ),
-    );
-  }
-
-  Widget _refreshButton() {
-    return OutlinedButton.icon(
-      onPressed: _refresh,
-      icon: const Icon(Icons.refresh_rounded, size: 18),
-      label: const Text('Refresh'),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: ExpiryColors.ink,
-        backgroundColor: ExpiryColors.pillBg,
-        side: const BorderSide(color: ExpiryColors.line),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-        shape: const StadiumBorder(),
-      ),
-    );
-  }
-
-  // ── Summary cards (Tracked / Near Expiry / Expired) ────────────────
-  Widget _summaryCards() {
     final all = _trackedProducts;
-    final nearCount =
-        all.where((r) => r.status!.state == ExpiryState.near).length;
-    final expiredCount =
-        all.where((r) => r.status!.state == ExpiryState.expired).length;
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // On mobile use a horizontal scrollable row or wrap
-        if (constraints.maxWidth < 500) {
-          return Row(
-            children: [
-              Expanded(
-                child: _summaryCard(
-                  'Tracked',
-                  '${all.length}',
-                  ExpiryColors.ink,
-                  ExpiryColors.card,
-                  ExpiryColors.line,
+    final rows = _filteredProducts;
+    final near = all.where((r) => r.status!.state == ExpiryState.near).length;
+    final expired = all
+        .where((r) => r.status!.state == ExpiryState.expired)
+        .length;
+    return PosSectionPage(
+      title: 'Expiry Tracking',
+      onBack: widget.onBack,
+      actions: [
+        IconButton(
+          tooltip: 'Refresh',
+          onPressed: _loading ? null : _loadExpiryProducts,
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      ],
+      child: Column(
+        children: [
+          Container(
+            decoration: PosSectionPage.panel,
+            margin: const EdgeInsets.fromLTRB(10, 12, 10, 0),
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                _summary(
+                  'all',
+                  'All Tracked',
+                  all.length,
+                  PosSectionPage.blue,
+                  PosSectionPage.sky,
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _summaryCard(
+                const SizedBox(width: 6),
+                _summary(
+                  'near',
                   'Near Expiry',
-                  '$nearCount',
+                  near,
                   ExpiryColors.orange,
                   ExpiryColors.orangeBg,
-                  ExpiryColors.orangeBorder,
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _summaryCard(
+                const SizedBox(width: 6),
+                _summary(
+                  'expired',
                   'Expired',
-                  '$expiredCount',
+                  expired,
                   ExpiryColors.red,
                   ExpiryColors.redBg,
-                  ExpiryColors.redBorder,
                 ),
-              ),
-            ],
-          );
-        }
-        return Row(
-          children: [
-            Expanded(
-              child: _summaryCard(
-                'Tracked',
-                '${all.length}',
-                ExpiryColors.ink,
-                ExpiryColors.card,
-                ExpiryColors.line,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _summaryCard(
-                'Near Expiry',
-                '$nearCount',
-                ExpiryColors.orange,
-                ExpiryColors.orangeBg,
-                ExpiryColors.orangeBorder,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _summaryCard(
-                'Expired',
-                '$expiredCount',
-                ExpiryColors.red,
-                ExpiryColors.redBg,
-                ExpiryColors.redBorder,
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _summaryCard(
-    String title,
-    String value,
-    Color textColor,
-    Color bgColor,
-    Color borderColor,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title.toUpperCase(),
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: textColor.withValues(alpha: 0.7),
-              letterSpacing: 0.5,
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w800,
-              color: textColor,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.calendar_month_outlined,
+                  size: 17,
+                  color: PosSectionPage.blue,
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    switch (_filter) {
+                      'near' => 'Expiring in the next $_nearDays days',
+                      'expired' => 'Past the expiry date',
+                      _ => 'All items with an expiry date',
+                    },
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: ExpiryColors.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ),
+          ),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : rows.isEmpty
+                ? PosEmptyState(
+                    icon: Icons.event_available_outlined,
+                    title: switch (_filter) {
+                      'expired' => 'No expired items',
+                      'near' => 'No upcoming expiries',
+                      _ => 'No expiry dates yet',
+                    },
+                    message: all.isEmpty
+                        ? 'Add an expiry date to a product to track it here.'
+                        : 'Choose All Tracked to see every dated item.',
+                  )
+                : _wide
+                ? _tableView(rows)
+                : RefreshIndicator(
+                    onRefresh: _loadExpiryProducts,
+                    child: _cardList(rows),
+                  ),
           ),
         ],
       ),
     );
   }
 
-  // ── Filter buttons (Near Expiry / Expired / All Tracked) ───────────
-  Widget _filterBar() {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        _filterChip('Near Expiry', 'near'),
-        _filterChip('Expired', 'expired'),
-        _filterChip('All Tracked', 'all'),
-      ],
-    );
-  }
-
-  Widget _filterChip(String label, String value) {
-    final active = _filter == value;
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: () => setState(() => _filter = value),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: BoxDecoration(
-          color: active ? ExpiryColors.brand : ExpiryColors.pillBg,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: active ? ExpiryColors.brand : ExpiryColors.line,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            color: active ? Colors.white : ExpiryColors.ink,
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ── Body: table on wide, cards on mobile ───────────────────────────
-  Widget _body() {
-    final rows = _filteredProducts;
-    if (rows.isEmpty) return _empty();
-
-    return _wide ? _tableView(rows) : _cardList(rows);
-  }
-
-  Widget _empty() {
-    final filterLabel = _filter == 'all'
-        ? 'expiry-tracked'
-        : _filter == 'near'
-            ? 'near-expiry'
-            : 'expired';
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.event_available_rounded,
-                size: 48, color: ExpiryColors.line),
-            const SizedBox(height: 10),
-            Text(
-              'No $filterLabel products',
-              style: const TextStyle(color: ExpiryColors.muted, fontSize: 14),
+  Widget _summary(String key, String label, int count, Color tone, Color tint) {
+    final active = _filter == key;
+    return Expanded(
+      child: Semantics(
+        selected: active,
+        button: true,
+        child: Material(
+          color: active ? tone : tint,
+          borderRadius: BorderRadius.circular(8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => setState(() => _filter = key),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 5),
+              child: Column(
+                children: [
+                  Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: 22,
+                      color: active ? Colors.white : tone,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: active ? Colors.white : tone,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  // ── Mobile: card list ──────────────────────────────────────────────
   Widget _cardList(List<_ExpiryRow> rows) {
     return ListView.separated(
-      padding: const EdgeInsets.all(14),
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(10),
       itemCount: rows.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, i) => _expiryCard(rows[i]),
@@ -498,16 +391,13 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
     final p = row.product;
     final s = row.status!;
     final badgeColors = _badgeStyle(s.state);
-    final daysLabel =
-        s.daysLeft < 0 ? '${s.daysLeft.abs()}d ago' : '${s.daysLeft}d';
+    final daysLabel = s.daysLeft < 0
+        ? '${s.daysLeft.abs()}d ago'
+        : '${s.daysLeft}d';
 
     return Container(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: ExpiryColors.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: ExpiryColors.line),
-      ),
+      decoration: PosSectionPage.panel,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -527,8 +417,8 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
                   s.state == ExpiryState.expired
                       ? Icons.error_outline_rounded
                       : s.state == ExpiryState.near
-                          ? Icons.warning_amber_rounded
-                          : Icons.check_circle_outline_rounded,
+                      ? Icons.warning_amber_rounded
+                      : Icons.check_circle_outline_rounded,
                   color: badgeColors.text,
                   size: 22,
                 ),
@@ -540,7 +430,7 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
                   children: [
                     Text(
                       p.name,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 14,
@@ -565,22 +455,21 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
           const SizedBox(height: 10),
           const Divider(height: 1, color: ExpiryColors.line),
           const SizedBox(height: 10),
-          // Info row
-          Row(
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _infoChip(
                 Icons.inventory_2_outlined,
                 '${_fmtNum(p.currentStock)} ${p.stockUnit}',
               ),
-              const SizedBox(width: 12),
-              _infoChip(
-                Icons.calendar_today_outlined,
-                _formatDate(s.date),
-              ),
-              const Spacer(),
+              _infoChip(Icons.calendar_today_outlined, _formatDate(s.date)),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: ExpiryColors.bg,
                   borderRadius: BorderRadius.circular(8),
@@ -588,8 +477,11 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.timelapse_rounded,
-                        size: 14, color: badgeColors.text),
+                    Icon(
+                      Icons.timelapse_rounded,
+                      size: 14,
+                      color: badgeColors.text,
+                    ),
                     const SizedBox(width: 4),
                     Text(
                       daysLabel,
@@ -619,12 +511,14 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
       children: [
         Icon(icon, size: 14, color: ExpiryColors.muted),
         const SizedBox(width: 4),
-        Text(
-          text,
-          style: const TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: ExpiryColors.muted,
+        Flexible(
+          child: Text(
+            text,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: ExpiryColors.muted,
+            ),
           ),
         ),
       ],
@@ -675,8 +569,9 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
                           children: [
                             Text(
                               row.product.name,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                             Text(
                               'SKU: ${row.product.sku}',
@@ -688,11 +583,18 @@ class _ExpiryScreenState extends State<ExpiryScreen> {
                           ],
                         ),
                       ),
-                      DataCell(Text(row.product.batchNumber.isEmpty
-                          ? '—'
-                          : row.product.batchNumber)),
-                      DataCell(Text(
-                          '${_fmtNum(row.product.currentStock)} ${row.product.stockUnit}')),
+                      DataCell(
+                        Text(
+                          row.product.batchNumber.isEmpty
+                              ? '—'
+                              : row.product.batchNumber,
+                        ),
+                      ),
+                      DataCell(
+                        Text(
+                          '${_fmtNum(row.product.currentStock)} ${row.product.stockUnit}',
+                        ),
+                      ),
                       DataCell(Text(_formatDate(row.status!.date))),
                       DataCell(
                         Text(

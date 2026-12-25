@@ -1,3 +1,4 @@
+import 'sale_pdf_document.dart';
 import 'classic_sale_invoice.dart';
 import 'dart:typed_data';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
@@ -30,8 +31,8 @@ class SalePrintService {
 
   Future<String> salesLayout() async {
     final pos = await PosDataService.instance.getPosSettings();
-    final raw = (pos['salesPrintLayout'] ?? 'sales_tax').toString();
-    return layouts.any((l) => l.$1 == raw) ? raw : 'sales_tax';
+    final raw = (pos['salesPrintLayout'] ?? 'classic_sale').toString();
+    return layouts.any((l) => l.$1 == raw) ? raw : 'classic_sale';
   }
 
   ReceiptSaleData saleFromMap(Map<String, dynamic> sale) {
@@ -56,9 +57,14 @@ class SalePrintService {
     );
     final subtotal = _num(sale['subtotal'], total);
     final details = ReceiptSaleData.detailsFrom(sale);
+    final customer = sale['customer'];
+    final phone = (sale['customerPhone'] ?? '').toString().trim();
+    final contact = customer is Map ? customer['phone'] : null;
     return ReceiptSaleData(
       invoiceDetails: details,
-      customerPhone: (sale['customerPhone'] ?? '').toString(),
+      customerPhone: phone.isNotEmpty
+          ? phone
+          : (contact ?? '').toString().trim(),
       invoiceNumber:
           (sale['invoiceNumber'] ?? sale['orderNumber'] ?? sale['id'] ?? 'INV')
               .toString(),
@@ -108,10 +114,16 @@ class SalePrintService {
     await printA4Reports(sales);
   }
 
+  Future<Uint8List> buildNewSaleInvoice(ReceiptSaleData sale) async {
+    final document = await salePdfDocument();
+    document.addPage(classicSaleInvoice(sale));
+    return document.save();
+  }
+
   Future<Uint8List> buildInvoices(List<ReceiptSaleData> sales) async {
     final layout = await salesLayout();
     final company = WhatsAppShareService.instance.companyName();
-    final doc = pw.Document();
+    final doc = await salePdfDocument();
     for (final sale in sales) {
       doc.addPage(
         layout == 'classic_sale'

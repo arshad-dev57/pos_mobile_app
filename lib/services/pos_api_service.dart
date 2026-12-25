@@ -15,6 +15,11 @@ class PosApiService {
   String setActiveCompanyId(String? companyId) =>
       _api.setActiveCompanyId(companyId);
 
+  Future<ApiResponse<dynamic>> uploadProductPhoto(
+      String token, String company, String id, String image) =>
+      _api.authRequest(token, 'PUT', '/api/pos/products/${Uri.encodeComponent(id)}/image',
+          companyIdOverride: company, body: {'imageBase64': image});
+
   String get activeCompanyId => _api.activeCompanyId;
 
   String _qs(Map<String, dynamic> query) {
@@ -569,6 +574,11 @@ class PosApiService {
   }) =>
       _api.authRequest(token, 'GET', '/api/pos/audit-logs${_qs(query)}');
 
+  Future<ApiResponse<dynamic>> saveItemCodes(String token, String company, bool enabled) =>
+      _api.authRequest(token, 'PUT', '/api/pos/item-codes',
+          companyIdOverride: company, body: {'itemCodesEnabled': enabled},
+          timeout: const Duration(seconds: 12));
+
   Future<ApiResponse<dynamic>> saveCharges(
     String token, String companyId, Map<String,bool> flags,
   ) => _api.authRequest(token, 'PUT', '/api/pos/additional-charges',
@@ -811,6 +821,20 @@ class PosApiService {
       );
 
   // ─── Connectivity Probe ────────────────────────────────────────────────────
+  /// The device can reach localhost even in airplane mode. Check the public
+  /// backend without credentials and bypass any cached response.
+  Future<bool> salesReachable() async {
+    final uri = Uri.parse(AppConfig.defaultApiUrl).replace(
+      queryParameters: {'probe': DateTime.now().microsecondsSinceEpoch.toString()},
+    );
+    try {
+      final response = await http.get(uri).timeout(const Duration(seconds: 4));
+      return response.statusCode == 200 && response.body.contains('API is running');
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> checkConnectivity(String token) async {
     final base = AppConfig.resolveApiUrl();
     for (final path in ['/', '/api/health/prisma']) {

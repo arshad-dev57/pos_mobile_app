@@ -1,3 +1,4 @@
+import '../widgets/pos_section_page.dart';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
@@ -30,15 +31,11 @@ class NotificationsScreen extends StatefulWidget {
 }
 
 class _NotificationsScreenState extends State<NotificationsScreen> {
-  static const _brand = Color(0xFF111111);
-  static const _bg = Color(0xFFF7F7F8);
-  static const _line = Color(0xFFEAEAEE);
-  static const _ink = Color(0xFF111111);
-  static const _muted = Color(0xFF8E8E93);
-  static const _pillBg = Color(0xFFF1F1F4);
-  static const _pBlue = Color(0xFFBCE3F7);
-  static const _pYellow = Color(0xFFFDF196);
-  static const _pCoral = Color(0xFFF9B994);
+  static const _ink = PosSectionPage.ink;
+  static const _muted = PosSectionPage.muted;
+  static const _pBlue = PosSectionPage.sky;
+  static const _pYellow = Color(0xfffff1d9);
+  static const _pCoral = Color(0xffffe8eb);
 
   String _filter = 'all'; // all | stock | expiry | system
   bool _loading = true;
@@ -91,23 +88,26 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           final rawList = res.data is List
               ? res.data as List
               : (res.data is Map && (res.data as Map)['notifications'] is List
-                  ? (res.data as Map)['notifications'] as List
-                  : (res.data is Map && (res.data as Map)['data'] is List
-                      ? (res.data as Map)['data'] as List
-                      : const []));
+                    ? (res.data as Map)['notifications'] as List
+                    : (res.data is Map && (res.data as Map)['data'] is List
+                          ? (res.data as Map)['data'] as List
+                          : const []));
           for (final item in rawList.whereType<Map>()) {
             final id = (item['id'] ?? item['_id'] ?? '').toString();
             final title = (item['title'] ?? 'Notification').toString();
             final body = (item['message'] ?? item['body'] ?? '').toString();
             if (id.isEmpty && title.isEmpty) continue;
-            list.add(_NotifEntry(
-              id: id.isEmpty ? title : 'srv_$id',
-              category: 'system',
-              title: title,
-              body: body,
-              time: DateTime.tryParse(
-                  (item['createdAt'] ?? item['date'] ?? '').toString()),
-            ));
+            list.add(
+              _NotifEntry(
+                id: id.isEmpty ? title : 'srv_$id',
+                category: 'system',
+                title: title,
+                body: body,
+                time: DateTime.tryParse(
+                  (item['createdAt'] ?? item['date'] ?? '').toString(),
+                ),
+              ),
+            );
           }
         }
       }
@@ -145,43 +145,30 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   @override
   Widget build(BuildContext context) {
     final visible = _filtered;
-    final unreadCount =
-        _entries.where((e) => !_readIds.contains(e.id)).length;
+    final unreadCount = _entries.where((e) => !_readIds.contains(e.id)).length;
 
-    return Scaffold(
-      backgroundColor: _bg,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: _ink,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        surfaceTintColor: Colors.transparent,
-        title: Text(
-          unreadCount > 0 ? 'Notifications ($unreadCount)' : 'Notifications',
-          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
-        ),
-        actions: [
-          if (unreadCount > 0)
-            TextButton(
-              onPressed: _markAllRead,
-              child: const Text(
-                'Mark all read',
-                style: TextStyle(color: _ink, fontWeight: FontWeight.w700),
-              ),
-            ),
+    return PosSectionPage(
+      title: 'Notifications',
+      actions: [
+        if (unreadCount > 0)
           IconButton(
-            tooltip: 'Check alerts now',
-            onPressed: _loading ? null : () => _load(triggerPush: true),
-            icon: const Icon(Icons.refresh_rounded),
+            tooltip: 'Mark all read',
+            onPressed: _markAllRead,
+            icon: const Icon(Icons.done_all_rounded),
           ),
-        ],
-      ),
-      body: Column(
+        IconButton(
+          tooltip: 'Check alerts now',
+          onPressed: _loading ? null : () => _load(triggerPush: true),
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      ],
+      child: Column(
         children: [
           Container(
             color: Colors.white,
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            padding: const EdgeInsets.only(bottom: 6),
             child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
@@ -205,59 +192,51 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               ),
             ),
           ),
-          const Divider(height: 1, color: _line),
+          if (unreadCount > 0 && !_loading)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '$unreadCount unread',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: _ink,
+                  ),
+                ),
+              ),
+            ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : visible.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: const [
-                            Icon(Icons.notifications_off_outlined,
-                                size: 48, color: _line),
-                            SizedBox(height: 10),
-                            Text(
-                              'No notifications right now',
-                              style: TextStyle(color: _muted, fontSize: 13.5),
-                            ),
-                          ],
-                        ),
-                      )
-                    : RefreshIndicator(
-                        onRefresh: () => _load(triggerPush: true),
-                        child: ListView.separated(
-                          padding: const EdgeInsets.all(14),
-                          itemCount: visible.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 10),
-                          itemBuilder: (_, i) => _card(visible[i]),
-                        ),
-                      ),
+                ? const PosEmptyState(
+                    icon: Icons.notifications_none_rounded,
+                    title: 'No notifications right now',
+                    message: 'Refresh to check for new alerts.',
+                  )
+                : RefreshIndicator(
+                    onRefresh: () => _load(triggerPush: true),
+                    child: ListView.separated(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(10, 12, 10, 24),
+                      itemCount: visible.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 10),
+                      itemBuilder: (_, i) => _card(visible[i]),
+                    ),
+                  ),
           ),
         ],
       ),
     );
   }
 
-  Widget _chip(String key, String label) {
-    final active = _filter == key;
-    return ChoiceChip(
-      label: Text(label),
-      selected: active,
-      onSelected: (_) => setState(() => _filter = key),
-      selectedColor: _brand,
-      showCheckmark: false,
-      shape: const StadiumBorder(),
-      labelStyle: TextStyle(
-        color: active ? Colors.white : _ink,
-        fontWeight: FontWeight.w700,
-        fontSize: 12.5,
-      ),
-      backgroundColor: _pillBg,
-      side: BorderSide(color: active ? _brand : _line),
-    );
-  }
+  Widget _chip(String key, String label) => PosFilterChip(
+    label: label,
+    selected: _filter == key,
+    onTap: () => setState(() => _filter = key),
+  );
 
   Widget _card(_NotifEntry n) {
     final read = _readIds.contains(n.id);
@@ -274,74 +253,88 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       circleBg = _pBlue;
     }
 
-    return InkWell(
-      onTap: () => _markRead(n.id),
-      borderRadius: BorderRadius.circular(18),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: read ? _line : _ink,
-            width: read ? 1 : 1.3,
-          ),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: circleBg,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, color: _ink, size: 20),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+    final time = n.time?.toLocal();
+    return DecoratedBox(
+      decoration: PosSectionPage.panel,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => _markRead(n.id),
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: circleBg,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    icon,
+                    color: n.isCritical
+                        ? const Color(0xffbb303e)
+                        : n.category == 'system'
+                        ? PosSectionPage.blue
+                        : const Color(0xff995308),
+                    size: 21,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          n.title,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight:
-                                read ? FontWeight.w600 : FontWeight.w800,
-                            color: _ink,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              n.title,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: read
+                                    ? FontWeight.w600
+                                    : FontWeight.w800,
+                                color: _ink,
+                              ),
+                            ),
                           ),
-                        ),
+                          if (!read)
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: PosSectionPage.blue,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                        ],
                       ),
-                      if (!read)
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: const BoxDecoration(
-                            color: _ink,
-                            shape: BoxShape.circle,
-                          ),
+                      if (n.body.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          n.body,
+                          style: const TextStyle(fontSize: 12.5, color: _muted),
                         ),
+                      ],
+                      if (time != null) ...[
+                        const SizedBox(height: 7),
+                        Text(
+                          '${MaterialLocalizations.of(context).formatShortDate(time)} · ${TimeOfDay.fromDateTime(time).format(context)}',
+                          style: const TextStyle(fontSize: 11.5, color: _muted),
+                        ),
+                      ],
                     ],
                   ),
-                  if (n.body.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      n.body,
-                      style: const TextStyle(fontSize: 12.5, color: _muted),
-                    ),
-                  ],
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
-

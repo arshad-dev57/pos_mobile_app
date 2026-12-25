@@ -1,3 +1,4 @@
+import 'widgets/brand_art.dart';
 import 'dart:async';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
@@ -38,10 +39,7 @@ class MyApp extends StatelessWidget {
               return MaterialApp(
                 debugShowCheckedModeBanner: false,
                 locale: locale.locale,
-                supportedLocales: const [
-                  Locale('en'),
-                  Locale('ur'),
-                ],
+                supportedLocales: const [Locale('en'), Locale('ur')],
                 localizationsDelegates: const [
                   GlobalMaterialLocalizations.delegate,
                   GlobalWidgetsLocalizations.delegate,
@@ -53,10 +51,7 @@ class MyApp extends StatelessWidget {
                     child: appChild ?? const SizedBox.shrink(),
                   );
                 },
-                theme: ThemeData(
-                  useMaterial3: true,
-                  fontFamily: 'Roboto',
-                ),
+                theme: ThemeData(useMaterial3: true, fontFamily: 'Roboto'),
                 home: child,
               );
             },
@@ -108,9 +103,9 @@ class _AuthGateState extends State<_AuthGate> {
         break;
     }
 
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => target),
-    );
+    Navigator.of(
+      context,
+    ).pushReplacement(MaterialPageRoute(builder: (_) => target));
   }
 
   @override
@@ -124,48 +119,81 @@ class SplashScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduced = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
-      backgroundColor: Colors.white,
-      body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Image.asset(
-                    'assets/images/bisonstechs_logo.png',
-                    width: 120,
-                    height: 120,
-                    excludeFromSemantics: true,
-                  ),
-                  const SizedBox(height: 20),
-                  TweenAnimationBuilder<double>(
-                    tween: Tween(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
-                    duration: const Duration(milliseconds: 900),
-                    curve: Curves.easeOutCubic,
-                    builder: (context, value, child) => Transform.translate(
-                      offset: Offset(0, 18 * (1 - value)),
-                      child: Opacity(opacity: value, child: child),
-                    ),
-                    child: const Text(
-                      'Bisonstechs POS',
-                      textDirection: TextDirection.ltr,
-                      style: TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF4048F5),
+      body: TweenAnimationBuilder<double>(
+        tween: Tween(begin: reduced ? 1 : 0, end: 1),
+        duration: const Duration(milliseconds: 1350),
+        builder: (context, t, child) {
+          final reveal = Curves.easeOutCubic.transform(
+            ((t - .18) / .62).clamp(0, 1),
+          );
+          final orbit = Curves.easeInOutCubic.transform(t);
+          return DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: RadialGradient(
+                radius: .96,
+                colors: [Colors.white, Color(0xFFF4FBFF), Color(0xFFE5F3FF)],
+              ),
+            ),
+            child: CustomPaint(
+              painter: CircuitArt(progress: t),
+              child: SafeArea(
+                child: Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Transform.scale(
+                            scale: .90 + .10 * Curves.easeOutBack.transform(t),
+                            child: CustomPaint(
+                              painter: MarkOrbit(orbit),
+                              child: const Padding(
+                                padding: EdgeInsets.all(22),
+                                child: BisonMark(158),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 26),
+                          Transform.translate(
+                            offset: Offset(0, 14 * (1 - reveal)),
+                            child: Opacity(
+                              opacity: reveal,
+                              child: const Text(
+                                'Bisonstechs POS',
+                                textDirection: TextDirection.ltr,
+                                style: TextStyle(
+                                  fontSize: 30,
+                                  letterSpacing: -1,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF062650),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          Container(
+                            width: 64 * orbit,
+                            height: 3,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(3),
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFF005BC2), Color(0xFF00DDF3)],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

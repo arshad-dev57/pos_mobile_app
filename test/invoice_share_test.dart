@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pdf/widgets.dart' as pw;
+import 'package:bisonstechs_pos_mobile/services/sale_pdf_document.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -41,12 +41,49 @@ void main() {
       'Two Thousand Two Hundred Twenty Rupees only',
     );
     expect(invoiceAmountWords(1.5), 'One Rupee and Fifty Paisa only');
-    final doc = pw.Document()..addPage(classicSaleInvoice(sale));
-    final pdf = await doc.save();
+    final pdf = await SalePrintService.instance.buildNewSaleInvoice(sale);
     expect(String.fromCharCodes(pdf.take(4)), '%PDF');
     const output = String.fromEnvironment('INVOICE_TEST_OUTPUT');
     if (output.isNotEmpty) await File(output).writeAsBytes(pdf);
   });
+  test(
+    'New Sale report spans pages with delivery details and charges',
+    () async {
+      final invoice = SalePrintService.instance.saleFromMap({
+        'invoiceNumber': 'LONG-22',
+        'subtotal': 6500,
+        'grandTotal': 6550,
+        'paidAmount': 6000,
+        'deviceInfo': {
+          'additionalCharges': {'shipping': 50},
+          'invoiceDetails': {
+            'transport': {
+              'Rider Name': 'Sample Rider',
+              'Delivery Location': 'Main Road',
+            },
+            'previousBalance': 100,
+            'earnedPoints': 12,
+            'availablePoints': 28,
+          },
+        },
+        'items': List.generate(
+          65,
+          (i) => {
+            'name': 'Product number ${i + 1}',
+            'quantity': 2,
+            'unitPrice': 50,
+          },
+        ),
+      });
+      final pdf = await SalePrintService.instance.buildNewSaleInvoice(invoice);
+      expect(
+        RegExp(r'/Type\s*/Page\b').allMatches(String.fromCharCodes(pdf)).length,
+        greaterThan(1),
+      );
+      const output = String.fromEnvironment('LONG_INVOICE_TEST_OUTPUT');
+      if (output.isNotEmpty) await File(output).writeAsBytes(pdf);
+    },
+  );
   test('WhatsApp gets a normalized number and the exact PDF', () async {
     final dir = await Directory.systemTemp.createTemp('invoice-share-');
     final messenger =
@@ -73,7 +110,9 @@ void main() {
       calls.add(call);
       return true;
     });
-    final pdf = await (pw.Document()..addPage(classicSaleInvoice(sale))).save();
+    final pdf =
+        await ((await salePdfDocument())..addPage(classicSaleInvoice(sale)))
+            .save();
     await InvoiceShareService.share(
       pdf,
       'INV/101',

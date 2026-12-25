@@ -1,3 +1,4 @@
+import '../core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/price_list_export_service.dart';
 import 'package:bisonstechs_pos_mobile/services/whatsapp_share_service.dart';
@@ -27,7 +28,10 @@ class PriceListScreen extends StatefulWidget {
 class _PriceListScreenState extends State<PriceListScreen> {
   final _searchCtrl = TextEditingController();
   final Set<String> _selected = {};
+  static const _listFile = 'price_list_ids.json';
+  List<PriceListItem> _catalog = const [];
   List<PriceListItem> _items = const [];
+  String? _company;
   List<Map<String, dynamic>> _categories = const [];
   String _search = '';
   String _categoryId = 'all';
@@ -61,7 +65,7 @@ class _PriceListScreenState extends State<PriceListScreen> {
   }
 
   Future<List<Map<String, dynamic>>> _loadAllProducts() async {
-    final out = <Map<String, dynamic>>[];
+    final out = <String, Map<String, dynamic>>{};
     var offset = 0;
     const limit = 400;
     while (true) {
@@ -69,11 +73,15 @@ class _PriceListScreenState extends State<PriceListScreen> {
         limit: limit,
         offset: offset,
       );
-      out.addAll(batch);
-      if (batch.length < limit) break;
+      final before = out.length;
+      for (final row in batch) {
+        final id = (row['id'] ?? row['_id'] ?? '').toString();
+        if (id.isNotEmpty) out[id] = row;
+      }
+      if (batch.length < limit || out.length == before) break;
       offset += batch.length;
     }
-    return out;
+    return out.values.toList();
   }
 
   String _categoryName(
@@ -98,6 +106,9 @@ class _PriceListScreenState extends State<PriceListScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
+      final db = LocalDb.instance;
+      final company = db.activeCompanyId;
+      final ids = (await db.readJson<List>(_listFile, const [])).toSet();
       final products = await _loadAllProducts();
       final cats = await PosDataService.instance.loadCategories();
       final names = <String, String>{
@@ -144,10 +155,12 @@ class _PriceListScreenState extends State<PriceListScreen> {
       final wa = await WhatsAppShareService.instance.isEnabled();
       if (!mounted) return;
       setState(() {
-        _items = items;
+        _company = company;
+        _catalog = items;
+        _items = items.where((item) => ids.contains(item.id)).toList();
         _categories = cats;
         _whatsAppOn = wa;
-        _selected.removeWhere((id) => items.every((p) => p.id != id));
+        _selected.retainAll(_items.map((p) => p.id));
         _loading = false;
       });
     } catch (err) {
@@ -156,6 +169,125 @@ class _PriceListScreenState extends State<PriceListScreen> {
       _toast('Could not load price list: $err');
     }
   }
+
+  Future<void> _editList() async {
+    final ids = _items.map((item) => item.id).toSet();
+    var query = '';
+    final save = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, update) {
+            final rows = _catalog
+                .where((p) => _matchesSearch(p, query))
+                .toList();
+            return Scaffold(
+              appBar: AppBar(title: const Text('Add Items')),
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: TextField(
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.search),
+                          hintText: 'Name, SKU, barcode or category',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) =>
+                            update(() => query = v.trim().toLowerCase()),
+                      ),
+                    ),
+                    const Text('Uncheck an item to remove it from Prices.'),
+                    Expanded(
+                      child: rows.isEmpty
+                          ? Center(
+                              child: Text(
+                                _catalog.isEmpty
+                                    ? 'No products in your catalog.'
+                                    : 'No matching items.',
+                              ),
+                            )
+                          : ListView.builder(
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              itemCount: rows.length,
+                              itemBuilder: (_, i) {
+                                final p = rows[i];
+                                return CheckboxListTile(
+                                  key: ValueKey(p.id),
+                                  activeColor: _blue,
+                                  title: Text(p.name),
+                                  subtitle: Text(
+                                    [
+                                      if (p.sku.isNotEmpty) p.sku,
+                                      '${_pkr(p.sellingPrice)} / ${p.unit}',
+                                    ].join(' · '),
+                                  ),
+                                  value: ids.contains(p.id),
+                                  onChanged: (checked) => update(() {
+                                    if (checked == true) {
+                                      ids.add(p.id);
+                                    } else {
+                                      ids.remove(p.id);
+                                    }
+                                  }),
+                                );
+                              },
+                            ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _blue,
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: Text('Save list (${ids.length})'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    if (!mounted || save != true) return;
+    final db = LocalDb.instance;
+    if (_company != db.activeCompanyId) return _load();
+    setState(() => _loading = true);
+    try {
+      await db.writeJson(_listFile, ids.toList());
+      final saved = await db.readJson<List>(_listFile, const []);
+      if (!mounted) return;
+      if (saved.length != ids.length || !ids.containsAll(saved)) {
+        _toast('Could not save the price list.');
+        return;
+      }
+      setState(() {
+        _items = _catalog.where((p) => ids.contains(p.id)).toList();
+        _selected.retainAll(ids);
+        _page = 1;
+        _categoryId = 'all';
+        _searchCtrl.clear();
+        _search = '';
+        _searching = false;
+      });
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  bool _matchesSearch(PriceListItem p, String q) =>
+      q.isEmpty ||
+      p.name.toLowerCase().contains(q) ||
+      p.sku.toLowerCase().contains(q) ||
+      p.barcode.toLowerCase().contains(q) ||
+      p.category.toLowerCase().contains(q);
 
   bool _isUncategorized(PriceListItem p) =>
       p.categoryId.isEmpty &&
@@ -206,12 +338,7 @@ class _PriceListScreenState extends State<PriceListScreen> {
   List<PriceListItem> get _filtered {
     final q = _search.trim().toLowerCase();
     return _items.where((p) {
-      if (!_matchesCategory(p)) return false;
-      if (q.isEmpty) return true;
-      return p.name.toLowerCase().contains(q) ||
-          p.sku.toLowerCase().contains(q) ||
-          p.barcode.toLowerCase().contains(q) ||
-          p.category.toLowerCase().contains(q);
+      return _matchesCategory(p) && _matchesSearch(p, q);
     }).toList();
   }
 
@@ -549,17 +676,35 @@ class _PriceListScreenState extends State<PriceListScreen> {
                             ? null
                             : (v) => _toggleSelectAll(filtered, v),
                       ),
-                      const Text(
-                        'Select all',
-                        style: TextStyle(
-                          color: _ink,
-                          fontWeight: FontWeight.w600,
+                      const Expanded(
+                        child: Text(
+                          'Select all',
+                          style: TextStyle(
+                            color: _ink,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                      const Spacer(),
-                      TextButton(
-                        onPressed: () => setState(_selected.clear),
-                        child: const Text('Clear'),
+                      if (_selected.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Clear selection',
+                          onPressed: () => setState(_selected.clear),
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                      Flexible(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _blue,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          onPressed: _loading ? null : _editList,
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Add Items'),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -571,10 +716,12 @@ class _PriceListScreenState extends State<PriceListScreen> {
               child: _loading && _items.isEmpty
                   ? const Center(child: CircularProgressIndicator())
                   : pageRows.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Text(
-                        'No items found.',
-                        style: TextStyle(color: _hint),
+                        _items.isEmpty
+                            ? 'Tap Add Items to build your price list.'
+                            : 'No items found.',
+                        style: const TextStyle(color: _hint),
                       ),
                     )
                   : RefreshIndicator(
@@ -588,7 +735,9 @@ class _PriceListScreenState extends State<PriceListScreen> {
                           if (i == pageRows.length) {
                             return Padding(
                               padding: const EdgeInsets.only(top: 4),
-                              child: Row(
+                              child: Wrap(
+                                alignment: WrapAlignment.spaceEvenly,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   Text(
                                     'Showing ${start + 1} to $end of ${filtered.length}',
@@ -597,7 +746,6 @@ class _PriceListScreenState extends State<PriceListScreen> {
                                       color: _hint,
                                     ),
                                   ),
-                                  const Spacer(),
                                   TextButton(
                                     onPressed: page <= 1
                                         ? null

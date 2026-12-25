@@ -1,3 +1,7 @@
+import '../models/sales_overview.dart';
+import '../core/database/local_db.dart';
+import '../widgets/sales_total.dart';
+import 'dart:async';
 import 'package:intl/intl.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../services/invoice_share_service.dart';
@@ -11,7 +15,6 @@ import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/sale_print_service.dart';
 import 'package:bisonstechs_pos_mobile/services/whatsapp_share_service.dart';
-import 'package:bisonstechs_pos_mobile/widgets/whatsapp_share_sheet.dart';
 
 class SalesColors {
   static const brand = Color(0xFF111111);
@@ -207,9 +210,15 @@ class _SaleRow {
     }).toList();
 
     final custMap = r['customer'] is Map ? r['customer'] as Map : null;
+    final shift = r['shift'];
+    final cashierMap = shift is Map ? shift['cashier'] : null;
     final userMap = r['user'] is Map
         ? r['user'] as Map
-        : (r['cashier'] is Map ? r['cashier'] as Map : null);
+        : (r['cashier'] is Map
+              ? r['cashier'] as Map
+              : cashierMap is Map
+              ? cashierMap
+              : null);
     final cashierFirst = (userMap?['firstName'] ?? '').toString().trim();
     final cashierLast = (userMap?['lastName'] ?? '').toString().trim();
     final cashierFull = '$cashierFirst $cashierLast'.trim();
@@ -235,7 +244,7 @@ class _SaleRow {
       id: (r['id'] ?? r['_id'] ?? inv).toString(),
       invoiceNumber: inv,
       createdAt: DateTime.tryParse(
-        (r['createdAt'] ?? r['date'] ?? '').toString(),
+        (r['createdAt'] ?? r['orderDate'] ?? r['date'] ?? '').toString(),
       ),
       customerName: (r['customerName'] ?? custMap?['name'] ?? 'Walk-in')
           .toString(),
@@ -270,13 +279,83 @@ class _CashierStat {
 class SalesScreen extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
-  const SalesScreen({super.key, this.embedded = true, this.onBack});
+  final Future<List<Map<String, dynamic>>> Function()? loadCloudSales;
+  final Future<bool> Function()? checkOnline;
+  const SalesScreen({
+    super.key,
+    this.embedded = true,
+    this.onBack,
+    this.loadCloudSales,
+    this.checkOnline,
+  });
 
   @override
   State<SalesScreen> createState() => _SalesScreenState();
 }
 
-class _SalesScreenState extends State<SalesScreen> {
+class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
+  Timer? _monitor;
+  bool _checking = false;
+  bool _offline = false;
+
+  void _watchNetwork() {
+    _monitor?.cancel();
+    _monitor = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _checkNetwork(),
+    );
+  }
+
+  Future<bool> _online() async {
+    try {
+      return await (widget.checkOnline ??
+          PosApiService.instance.salesReachable)();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _showOffline() {
+    ++_request;
+    setState(() {
+      _offline = true;
+      _loading = false;
+      _allSales = const [];
+      _selectedIds.clear();
+      _salesError = 'Offline. Connect to the internet to view sales.';
+    });
+  }
+
+  Future<void> _checkNetwork() async {
+    if (_checking || !mounted) return;
+    _checking = true;
+    final request = _request;
+    final online = await _online();
+    _checking = false;
+    if (!mounted || request != _request) return;
+    if (!online && !_offline) {
+      _showOffline();
+    } else if (online && _offline) {
+      await _loadSales();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _watchNetwork();
+      unawaited(_loadSales());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _monitor?.cancel();
+      ++_request;
+      setState(() {
+        _allSales = const [];
+        _selectedIds.clear();
+      });
+    }
+  }
+
   final _searchCtrl = TextEditingController();
   String _search = '';
   DateTime? _dateFrom = BusinessDay.periodStart();
@@ -295,7 +374,8 @@ class _SalesScreenState extends State<SalesScreen> {
   @override
   void initState() {
     super.initState();
-    // Local register only — cloud sales come via Dashboard → Get from Cloud.
+    WidgetsBinding.instance.addObserver(this);
+    _watchNetwork();
     _loadSales();
     _loadWhatsAppFlag();
   }
@@ -307,28 +387,77 @@ class _SalesScreenState extends State<SalesScreen> {
 
   @override
   void dispose() {
+    _monitor?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _applyRows(List<Map<String, dynamic>> rows) async {
-    if (!mounted) return;
-    setState(() {
-      _allSales = rows.map(_SaleRow.fromMap).toList();
-      final valid = _allSales.map((s) => s.id).toSet();
-      _selectedIds.removeWhere((id) => !valid.contains(id));
-    });
-  }
+  int? _totalPaisa;
+  bool get _hasTotal => !_loading && _salesError == null && _totalPaisa != null;
+
+  String? _salesError;
+  int _request = 0;
 
   Future<void> _loadSales() async {
-    setState(() => _loading = true);
+    final request = ++_request;
+    final db = LocalDb.instance;
+    final company = db.activeCompanyId;
+    setState(() {
+      _loading = true;
+      _totalPaisa = null;
+      _offline = false;
+      _allSales = const [];
+      _selectedIds.clear();
+      _salesError = null;
+    });
     try {
-      // Local SQLite / queue only — no listSales API on this page.
-      final rows = await PosDataService.instance.loadSales(syncRemote: false);
-      await _applyRows(rows);
-      await _loadWhatsAppFlag();
+      final online = await _online();
+      if (!mounted || request != _request) return;
+      if (!online) {
+        _showOffline();
+        return;
+      }
+      final rows =
+          await (widget.loadCloudSales ?? PosDataService.instance.cloudSales)();
+      if (!mounted || request != _request) return;
+      if (company != db.activeCompanyId) {
+        throw StateError('Company changed. Refresh Sales.');
+      }
+      final sales = rows.map(_SaleRow.fromMap).toList();
+      final overview = SalesOverview.fromSales(
+        sales.map(
+          (sale) =>
+              (date: sale.createdAt, amount: sale.total, units: sale.qtyTotal),
+        ),
+      );
+      if (company.isNotEmpty) {
+        try {
+          await db.saveSalesOverview(overview);
+        } catch (error) {
+          debugPrint('Dashboard sales total could not be saved: $error');
+          if (mounted) _toast('Could not save sales for offline use.');
+        }
+      }
+      if (!mounted || request != _request || company != db.activeCompanyId) {
+        return;
+      }
+      setState(() {
+        _allSales = sales;
+        _totalPaisa = overview.totalPaisa;
+      });
+      unawaited(_loadWhatsAppFlag());
+    } catch (error) {
+      if (!mounted || request != _request) return;
+      setState(() {
+        _allSales = [];
+        _selectedIds.clear();
+        _salesError = error is StateError
+            ? error.message
+            : 'Could not load cloud sales.';
+      });
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _request) setState(() => _loading = false);
     }
   }
 
@@ -342,31 +471,6 @@ class _SalesScreenState extends State<SalesScreen> {
       return;
     }
     await SalePrintService.instance.printSales(rows.map((s) => s.raw).toList());
-  }
-
-  Future<void> _whatsAppSelected({_SaleRow? single}) async {
-    final rows = single != null ? [single] : _selectedSales;
-    if (rows.isEmpty) {
-      _toast('Select sales first');
-      return;
-    }
-    final maps = rows.map((s) => s.raw).toList();
-    final phone =
-        (rows.first.raw['customerPhone'] ??
-                (rows.first.raw['customer'] is Map
-                    ? (rows.first.raw['customer'] as Map)['phone']
-                    : '') ??
-                '')
-            .toString();
-    await showWhatsAppShareSheet(
-      context: context,
-      title: rows.length == 1
-          ? 'Send sale on WhatsApp'
-          : 'Send sales on WhatsApp',
-      phone: phone,
-      message: WhatsAppShareService.instance.saleMessage(maps),
-      note: 'WhatsApp chat will open with the selected sale details.',
-    );
   }
 
   List<_SaleRow> get _filtered {
@@ -500,7 +604,7 @@ class _SalesScreenState extends State<SalesScreen> {
             ),
             SizedBox(height: 2),
             Text(
-              'Local invoices — use Dashboard Get from Cloud for remote sales',
+              'Cloud sales for the active company',
               style: TextStyle(fontSize: 12.5, color: SalesColors.muted),
             ),
           ],
@@ -516,13 +620,18 @@ class _SalesScreenState extends State<SalesScreen> {
               icon: const Icon(Icons.print_rounded, size: 17),
               label: const Text('Print'),
             ),
+            OutlinedButton.icon(
+              onPressed: () => _sharePdf(_selectedSales),
+              icon: const Icon(Icons.share_outlined, size: 17),
+              label: const Text('Share PDF'),
+            ),
             if (_whatsAppOn)
               FilledButton.icon(
                 key: const Key('sales-whatsapp'),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF128C7E),
                 ),
-                onPressed: () => _whatsAppSelected(),
+                onPressed: () => _sharePdf(_selectedSales, whatsapp: true),
                 icon: const Icon(Icons.chat_rounded, size: 17),
                 label: const Text('WhatsApp'),
               ),
@@ -549,6 +658,10 @@ class _SalesScreenState extends State<SalesScreen> {
         ),
         const SizedBox(height: 14),
 
+        if (_hasTotal) ...[
+          SalesTotal(paisa: _totalPaisa),
+          const SizedBox(height: 12),
+        ],
         // 5 KPI cards (Invoices, Gross sales, Est. profit, Credit sales, Cashiers)
         LayoutBuilder(
           builder: (context, c) {
@@ -557,7 +670,7 @@ class _SalesScreenState extends State<SalesScreen> {
             final w = (c.maxWidth - gap * (cols - 1)) / cols;
             final kpis = [
               ('Invoices', '$totalInvoices', SalesColors.ink),
-              ('Gross sales', _pkr(grossSales), SalesColors.brand),
+              ('Filtered sales', _pkr(grossSales), SalesColors.brand),
               (
                 'Est. profit',
                 _pkr(estProfit),
@@ -692,6 +805,8 @@ class _SalesScreenState extends State<SalesScreen> {
                   padding: EdgeInsets.symmetric(vertical: 32),
                   child: Center(child: CircularProgressIndicator()),
                 )
+              else if (_salesError != null)
+                Center(child: Text(_salesError!))
               else if (pageRows.isEmpty)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 36),
@@ -1206,7 +1321,19 @@ class _SalesScreenState extends State<SalesScreen> {
     });
   }
 
-  Future<void> _sharePdf(List<_SaleRow> rows, {bool register = false}) async {
+  bool _sharingPdf = false;
+
+  Future<void> _sharePdf(
+    List<_SaleRow> rows, {
+    bool register = false,
+    bool whatsapp = false,
+  }) async {
+    if (_sharingPdf) return;
+    if (rows.isEmpty) {
+      _toast('Select sales first');
+      return;
+    }
+    _sharingPdf = true;
     final box = context.findRenderObject() as RenderBox;
     final origin = box.localToGlobal(Offset.zero) & box.size;
     try {
@@ -1256,19 +1383,24 @@ class _SalesScreenState extends State<SalesScreen> {
         }
       } else {
         final service = SalePrintService.instance;
-        final bytes = await service.buildInvoices([
-          service.saleFromMap(rows.single.raw),
-        ]);
-        if (mounted) {
-          await InvoiceShareService.share(
-            bytes,
-            rows.single.invoiceNumber,
-            origin,
-          );
-        }
+        final invoices = rows
+            .map((row) => service.saleFromMap(row.raw))
+            .toList();
+        final bytes = await service.buildInvoices(invoices);
+        if (!mounted) return;
+        // A batch can contain different customers. Always let the user pick its recipient.
+        final single = invoices.length == 1 ? invoices.single : null;
+        await InvoiceShareService.share(
+          bytes,
+          single?.invoiceNumber ?? 'Sales-${invoices.length}',
+          origin,
+          whatsappPhone: whatsapp ? (single?.customerPhone ?? '') : null,
+        );
       }
     } catch (e) {
       if (mounted) _toast('Unable to share PDF. Please try again.');
+    } finally {
+      _sharingPdf = false;
     }
   }
 
@@ -1357,6 +1489,8 @@ class _SalesScreenState extends State<SalesScreen> {
         title: selecting
             ? Text(
                 '${_selectedIds.length} selected',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 16),
               )
             : _searching
@@ -1385,10 +1519,15 @@ class _SalesScreenState extends State<SalesScreen> {
                   onPressed: _printSelected,
                   icon: const Icon(Icons.print_outlined),
                 ),
+                IconButton(
+                  tooltip: 'Share selected PDF',
+                  onPressed: () => _sharePdf(_selectedSales),
+                  icon: const Icon(Icons.share_outlined),
+                ),
                 if (_whatsAppOn)
                   IconButton(
                     tooltip: 'WhatsApp',
-                    onPressed: () => _whatsAppSelected(),
+                    onPressed: () => _sharePdf(_selectedSales, whatsapp: true),
                     icon: const Icon(Icons.chat_outlined),
                   ),
               ]
@@ -1450,81 +1589,88 @@ class _SalesScreenState extends State<SalesScreen> {
             itemCount: rows.isEmpty || _loading ? 2 : rows.length + 1,
             itemBuilder: (_, i) {
               if (i == 0) {
-                return _panel(
-                  InkWell(
-                    onTap: summary,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            alignment: WrapAlignment.spaceBetween,
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_hasTotal) SalesTotal(paisa: _totalPaisa),
+                    _panel(
+                      InkWell(
+                        onTap: summary,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Total Sale',
-                                    style: TextStyle(
-                                      color: _hint,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  Text(
-                                    _money.format(gross),
-                                    style: const TextStyle(
-                                      color: _ink,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 15,
-                                    ),
-                                  ),
-                                ],
-                              ),
                               Wrap(
-                                spacing: 6,
+                                spacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                alignment: WrapAlignment.spaceBetween,
                                 children: [
-                                  filter(
-                                    Icons.calendar_today_outlined,
-                                    _period == 'Custom range'
-                                        ? 'Dates'
-                                        : _period,
-                                    true,
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Filtered sales',
+                                        style: TextStyle(
+                                          color: _hint,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                      Text(
+                                        _money.format(gross),
+                                        style: const TextStyle(
+                                          color: _ink,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  filter(
-                                    Icons.tune,
-                                    _status == 'All' ? 'Status' : _status,
-                                    false,
+                                  Wrap(
+                                    spacing: 6,
+                                    children: [
+                                      filter(
+                                        Icons.calendar_today_outlined,
+                                        _period == 'Custom range'
+                                            ? 'Dates'
+                                            : _period,
+                                        true,
+                                      ),
+                                      filter(
+                                        Icons.tune,
+                                        _status == 'All' ? 'Status' : _status,
+                                        false,
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
+                              if (_period == 'Custom range')
+                                Text(
+                                  '${_day.format(_dateFrom!)} – ${_day.format(BusinessDay.periodStart(_dateTo!))}',
+                                  style: const TextStyle(
+                                    color: _hint,
+                                    fontSize: 12,
+                                  ),
+                                ),
                             ],
                           ),
-                          if (_period == 'Custom range')
-                            Text(
-                              '${_day.format(_dateFrom!)} – ${_day.format(BusinessDay.periodStart(_dateTo!))}',
-                              style: const TextStyle(
-                                color: _hint,
-                                fontSize: 12,
-                              ),
-                            ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 );
               }
               if (_loading) {
                 return const Center(child: CircularProgressIndicator());
               }
               if (rows.isEmpty) {
-                return const Center(
-                  child: Text('No sales match these filters.'),
+                return Center(
+                  child: Text(_salesError ?? 'No sales match these filters.'),
                 );
               }
               return _mobileSaleCard(rows[i - 1]);
@@ -1672,7 +1818,7 @@ class _SalesScreenState extends State<SalesScreen> {
                       onSelected: (action) {
                         if (action == 'details') _openSaleDetail(s);
                         if (action == 'select') toggle();
-                        if (action == 'chat') _whatsAppSelected(single: s);
+                        if (action == 'chat') _sharePdf([s], whatsapp: true);
                       },
                       itemBuilder: (_) => [
                         const PopupMenuItem(
@@ -1923,14 +2069,19 @@ class _SalesScreenState extends State<SalesScreen> {
                       label: const Text('Print'),
                     ),
                   ),
+                  IconButton(
+                    tooltip: 'Share PDF',
+                    icon: const Icon(Icons.share_outlined),
+                    onPressed: () => _sharePdf([s]),
+                  ),
                   if (_whatsAppOn) ...[
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 4),
                     Expanded(
                       child: FilledButton.icon(
                         style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFF128C7E),
                         ),
-                        onPressed: () => _whatsAppSelected(single: s),
+                        onPressed: () => _sharePdf([s], whatsapp: true),
                         icon: const Icon(Icons.chat_rounded, size: 17),
                         label: const Text('WhatsApp'),
                       ),

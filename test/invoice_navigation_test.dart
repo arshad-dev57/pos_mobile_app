@@ -30,9 +30,7 @@ void main() {
     await dir.delete(recursive: true);
   });
   for (final width in [360.0, 1024.0]) {
-    testWidgets('Invoice goes directly from Browse to Sale at $width', (
-      tester,
-    ) async {
+    testWidgets('Invoice opens from View Sale at $width', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 800);
       addTearDown(tester.view.reset);
@@ -53,13 +51,24 @@ void main() {
         const MaterialApp(home: SellScreen(embedded: false)),
       );
       await waitFor('Tea');
+      await tester.tap(find.byTooltip('List view'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.add_circle_outline), findsWidgets);
+      await tester.tap(find.byTooltip('Card view'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('List view'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Tea'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('View Sale ('));
       await waitFor('Sale');
       expect(find.textContaining('#1  Tea'), findsOneWidget);
       await tester.tap(find.text('Add Items'));
       await tester.pumpAndSettle();
       await waitFor('Cake');
       await tester.tap(find.text('Cake'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('View Sale ('));
       await waitFor('Sale');
       expect(find.textContaining('#1  Tea'), findsOneWidget);
       expect(find.textContaining('#2  Cake'), findsOneWidget);

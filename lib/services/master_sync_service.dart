@@ -352,6 +352,7 @@ Map<String, dynamic>? mapLiveProduct(
     'name': (p['name'] ?? '').toString(),
     'sku': (p['sku'] ?? '').toString(),
     'barcode': (p['barcodeNumber'] ?? p['barcode'] ?? '').toString(),
+    'qrCode': (p['qrCode'] ?? p['qr_code'] ?? '').toString(),
     'barcodeNumber': (p['barcodeNumber'] ?? p['barcode'] ?? '').toString(),
     'categoryId': categoryId,
     'categoryName': categoryName,

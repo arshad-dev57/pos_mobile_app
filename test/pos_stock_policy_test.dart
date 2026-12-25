@@ -25,7 +25,7 @@ void main() {
   );
 
   test(
-    'Stock preference survives a local sale and stays scoped to its company',
+    'Stock preference survives a rejected offline sale and stays scoped to its company',
     () async {
       final dir = await Directory.systemTemp.createTemp('sale-stock-');
       const channel = MethodChannel('plugins.flutter.io/path_provider');
@@ -48,8 +48,8 @@ void main() {
           {'productId': 'test-item', 'quantity': 5, 'unitPrice': 10},
         ],
       }, stockPolicy: await read());
-      expect(result.success, isTrue);
-      expect(await db.getSalesQueue(), hasLength(1));
+      expect(result.success, isFalse);
+      expect(await db.getSalesQueue(), isEmpty);
       await db.setCompanyScope('store-b');
       expect((await read()).allowNegative, isFalse);
       await db.setCompanyScope('store-a');

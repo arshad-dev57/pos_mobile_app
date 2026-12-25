@@ -39,6 +39,11 @@ void main() {
           data: {
             'salePrintMode': remote[company],
             if (mode == null)
+              'itemUnits': [
+                {'code': company, 'name': 'Test unit'},
+              ],
+            if (mode == null) 'itemCodesEnabled': company == 'a',
+            if (mode == null)
               'additionalCharges': {
                 'shipping': company == 'a',
                 'packaging': false,
@@ -54,11 +59,19 @@ void main() {
       await db.savePosSettings({});
       await service.sync('token');
       expect(await printer.salePrintMode(), 'report');
+      expect(
+        (await db.getPosSettings())['itemCodesEnabled'],
+        db.activeCompanyId == 'a',
+      );
       expect(PrintPreferenceService.flags(await db.getPosSettings()), {
         'shipping': true,
         'packaging': false,
         'adjustment': true,
       });
+      expect(
+        (await db.readJson<List>('item_units.json', [])).first['code'],
+        'a',
+      );
       final bytes = await printer.buildInvoices([
         printer.saleFromMap({
           'invoiceNumber': 'INV01',
@@ -92,9 +105,15 @@ void main() {
       );
       expect(await printer.salePrintMode(), 'report');
       offline = false;
+      expect((await db.getPosSettings())['itemCodesEnabled'], isTrue);
       await db.setCompanyScope('b');
       await service.sync('token');
       expect(await printer.salePrintMode(), 'receipt');
+      expect((await db.getPosSettings())['itemCodesEnabled'], isFalse);
+      expect(
+        (await db.readJson<List>('item_units.json', [])).first['code'],
+        'b',
+      );
       expect(
         PrintPreferenceService.flags(await db.getPosSettings())['shipping'],
         false,

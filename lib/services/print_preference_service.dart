@@ -31,6 +31,14 @@ class PrintPreferenceService {
             : response.message,
       );
     }
+    final units = response.data['itemUnits'];
+    if (mode == null && units is List && company == _db.activeCompanyId) {
+      await _db.writeJson('item_units.json', units);
+    }
+    final codes = response.data['itemCodesEnabled'];
+    if (mode == null && codes is bool && company == _db.activeCompanyId) {
+      await _cacheCodes(company, codes);
+    }
     final flags = (response.data as Map)['additionalCharges'];
     if (mode == null && flags is Map && _db.activeCompanyId == company) {
       await cacheCharges(company, flags);
@@ -58,6 +66,41 @@ class PrintPreferenceService {
       throw StateError(
         'Print format saved online. Sign in again to refresh this device.',
       );
+    }
+  }
+
+  Future<void> _cacheCodes(String company, bool enabled) async {
+    final settings = await _db.getPosSettings();
+    if (_db.activeCompanyId != company ||
+        settings['itemCodesEnabled'] == enabled) {
+      return;
+    }
+    await _db.savePosSettings({...settings, 'itemCodesEnabled': enabled});
+  }
+
+  Future<void> saveItemCodes(String token, bool enabled) async {
+    final company = _db.activeCompanyId;
+    if (company.isEmpty || company == '_default' || token.isEmpty) {
+      throw StateError('Sign in to a company first.');
+    }
+    final response = await PosApiService.instance.saveItemCodes(
+      token,
+      company,
+      enabled,
+    );
+    if (!response.success ||
+        response.data is! Map ||
+        response.data['itemCodesEnabled'] != enabled) {
+      throw StateError(
+        response.message.isEmpty
+            ? 'Could not save item scanning'
+            : response.message,
+      );
+    }
+    await _cacheCodes(company, enabled);
+    if ((await _db.getPosSettings())['itemCodesEnabled'] != enabled ||
+        company != _db.activeCompanyId) {
+      throw StateError('Saved online. Sign in again to refresh.');
     }
   }
 

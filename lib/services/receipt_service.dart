@@ -1,3 +1,4 @@
+import 'sale_pdf_document.dart';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -671,7 +672,7 @@ class ReceiptService {
           ),
         );
 
-    final doc = pw.Document();
+    final doc = await salePdfDocument();
     doc.addPage(
       pw.Page(
         pageFormat: pageFormat,
@@ -869,7 +870,7 @@ class ReceiptService {
     String money(double v) => v.toStringAsFixed(0);
     final groupTotal = sale.items.fold<double>(0, (s, i) => s + i.total);
 
-    final doc = pw.Document();
+    final doc = await salePdfDocument();
     doc.addPage(
       pw.Page(
         pageFormat: pageFormat,

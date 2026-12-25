@@ -81,7 +81,7 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
   final date = sale.createdAt.toLocal();
   final details = sale.invoiceDetails;
   final transport = details['transport'];
-  final previous = double.tryParse('${details['previousBalance']}');
+  final previous = double.tryParse('${details['previousBalance']}') ?? 0.0;
   final due = (sale.total - sale.amountPaid).clamp(0.0, double.infinity);
   final qty = sale.items.fold<double>(0, (sum, item) => sum + item.qty);
   final earned =
@@ -91,7 +91,7 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
   pw.Widget text(
     String value, {
     bool bold = false,
-    double size = 10,
+    double size = 11,
     bool right = false,
   }) => pw.Text(
     value,
@@ -112,21 +112,21 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
         ? pw.CrossAxisAlignment.end
         : pw.CrossAxisAlignment.start,
     children: [
-      text(title, bold: true, size: 11),
+      text(title, bold: true, size: 11.5),
       for (final (index, line) in rows.indexed) ...[
-        pw.SizedBox(height: 7),
+        pw.SizedBox(height: 8),
         text(line, right: right, bold: boldFirst && index == 0),
       ],
     ],
   );
   const widths = {
     0: pw.FlexColumnWidth(.42),
-    1: pw.FlexColumnWidth(3.3),
+    1: pw.FlexColumnWidth(3.18),
     2: pw.FlexColumnWidth(.8),
     3: pw.FlexColumnWidth(.9),
     4: pw.FlexColumnWidth(1.32),
     5: pw.FlexColumnWidth(1.17),
-    6: pw.FlexColumnWidth(1.55),
+    6: pw.FlexColumnWidth(1.67),
   };
   pw.TableRow row(
     List<String> cells, {
@@ -143,7 +143,7 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
             cell,
             bold: bold || header || index == 1,
             right: index >= 2,
-            size: 9.5,
+            size: 10.7,
           ),
         ),
     ],
@@ -158,18 +158,27 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
     child: pw.Row(
       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
       children: [
-        text(label, bold: bold),
+        pw.Expanded(child: text(label, bold: bold)),
         text(
-          value == null ? '-' : '${points ? '' : 'Rs '}${_money(value)}',
+          '${points ? '' : 'Rs '}${_money(value ?? 0)}',
           bold: bold,
           right: true,
         ),
+        if (points) ...[
+          pw.SizedBox(width: 4),
+          pw.SvgImage(
+            width: 11,
+            height: 11,
+            svg:
+                '<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="10" fill="#383838"/><path fill="white" d="M10 4 L12 8 L16 8 L13 11 L14 15 L10 13 L6 15 L7 11 L4 8 L8 8 Z"/></svg>',
+          ),
+        ],
       ],
     ),
   );
   return pw.MultiPage(
     pageFormat: PdfPageFormat.a4,
-    margin: const pw.EdgeInsets.fromLTRB(39, 46, 39, 36),
+    margin: const pw.EdgeInsets.fromLTRB(55, 45, 55, 36),
     build: (_) => [
       pw.Container(height: 1.7, color: PdfColors.black),
       pw.SizedBox(height: 7),
@@ -179,7 +188,7 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
           pw.Expanded(
-            flex: 34,
+            flex: 36,
             child: block('Bill To', [
               sale.customerName.toUpperCase(),
               "Contact No. : ${sale.customerPhone.isEmpty ? '-' : sale.customerPhone}",
@@ -187,7 +196,7 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
           ),
           pw.SizedBox(width: 12),
           pw.Expanded(
-            flex: 40,
+            flex: 38,
             child: block('Transportation Details', [
               for (final key in [
                 'Transport Name',
@@ -240,78 +249,88 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
             ]),
         ],
       ),
-      pw.SizedBox(height: sale.items.length < 6 ? 90 : 18),
-      pw.Table(
-        columnWidths: widths,
-        border: const pw.TableBorder(top: rule, bottom: rule),
-        children: [
-          row([
-            '',
-            'Total',
-            _qty(qty),
-            '',
-            '',
-            '',
-            'Rs ${_money(sale.subtotal)}',
-          ], bold: true),
-        ],
-      ),
-      pw.SizedBox(height: 20),
-      pw.Row(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.Expanded(
-            flex: 52,
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
+      pw.SizedBox(height: sale.items.length < 6 ? 100 : 18),
+      // Keep the total row with the payment summary across page breaks.
+      pw.Container(
+        child: pw.Column(
+          children: [
+            pw.Table(
+              columnWidths: widths,
+              border: const pw.TableBorder(top: rule, bottom: rule),
               children: [
-                block('Invoice Amount In Words', [
-                  invoiceAmountWords(sale.total),
-                ]),
-                pw.SizedBox(height: 16),
-                block('Payment mode', [sale.paymentMethod]),
+                row([
+                  '',
+                  'Total',
+                  _qty(qty),
+                  '',
+                  '',
+                  '',
+                  'Rs ${_money(sale.subtotal)}',
+                ], bold: true),
               ],
             ),
-          ),
-          pw.SizedBox(width: 18),
-          pw.Expanded(
-            flex: 48,
-            child: pw.Column(
+            pw.SizedBox(height: 20),
+            pw.Row(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                text('Amounts', bold: true, size: 12),
-                pw.SizedBox(height: 6),
-                amount('Sub Total', sale.subtotal),
-                if (sale.discount > 0) amount('Discount', -sale.discount),
-                if (sale.tax > 0) amount('Tax', sale.tax),
-                for (final entry in sale.charges.entries)
-                  amount(
-                    entry.key[0].toUpperCase() + entry.key.substring(1),
-                    entry.value,
+                pw.Expanded(
+                  flex: 52,
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      text('Invoice Amount In Words', bold: true, size: 11.5),
+                      pw.SizedBox(height: 8),
+                      text(invoiceAmountWords(sale.total), size: 10.4),
+                      pw.SizedBox(height: 16),
+                      block('Payment mode', [sale.paymentMethod]),
+                    ],
                   ),
-                pw.Divider(height: 3),
-                amount('Total', sale.total, bold: true),
-                amount('Received', sale.amountPaid),
-                if (sale.change > 0) amount('Change', sale.change),
-                pw.Divider(height: 3),
-                amount('Balance', due),
-                pw.Divider(height: 3),
-                pw.SizedBox(height: 8),
-                amount('Previous Balance', previous),
-                amount(
-                  'Current Balance',
-                  previous == null ? null : previous + due,
                 ),
-                amount('Earned Points', num.tryParse('$earned'), points: true),
-                amount(
-                  'Available Points',
-                  num.tryParse("${details['availablePoints']}"),
-                  points: true,
+                pw.SizedBox(width: 18),
+                pw.Expanded(
+                  flex: 48,
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      text('Amounts', bold: true, size: 12),
+                      pw.SizedBox(height: 6),
+                      amount('Sub Total', sale.subtotal),
+                      if (sale.discount > 0) amount('Discount', -sale.discount),
+                      if (sale.tax > 0) amount('Tax', sale.tax),
+                      for (final entry in sale.charges.entries.where(
+                        (e) => e.value != 0,
+                      ))
+                        amount(
+                          entry.key[0].toUpperCase() + entry.key.substring(1),
+                          entry.value,
+                        ),
+                      pw.Divider(height: 3),
+                      amount('Total', sale.total, bold: true),
+                      amount('Received', sale.amountPaid),
+                      if (sale.change > 0) amount('Change', sale.change),
+                      pw.Divider(height: 3),
+                      amount('Balance', due),
+                      pw.Divider(height: 3),
+                      pw.SizedBox(height: 8),
+                      amount('Previous Balance', previous),
+                      amount('Current Balance', previous + due),
+                      amount(
+                        'Earned Points',
+                        num.tryParse('$earned'),
+                        points: true,
+                      ),
+                      amount(
+                        'Available Points',
+                        num.tryParse("${details['availablePoints']}"),
+                        points: true,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
       if (sale.note.isNotEmpty) text('Note: ${sale.note}'),
     ],

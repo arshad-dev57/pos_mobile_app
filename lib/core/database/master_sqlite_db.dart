@@ -55,7 +55,7 @@ class MasterSqliteDb {
 
     _db = await openDatabase(
       dbPath,
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE IF NOT EXISTS categories (
@@ -95,6 +95,7 @@ class MasterSqliteDb {
             name TEXT NOT NULL,
             sku TEXT,
             barcode TEXT,
+            qr_code TEXT,
             category_id TEXT,
             subcategory_id TEXT,
             selling_price REAL NOT NULL DEFAULT 0,
@@ -140,6 +141,22 @@ class MasterSqliteDb {
         await _ensureIndexes(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 6) {
+          await db.execute('ALTER TABLE products ADD COLUMN qr_code TEXT');
+          final batch = db.batch();
+          for (final row in await db.query('products', columns: ['id', 'raw_json'],
+              where: "raw_json LIKE '%qrCode%' OR raw_json LIKE '%qr_code%'")) {
+            try {
+              final raw = jsonDecode(row['raw_json'] as String);
+              if (raw is! Map) continue;
+              final code = raw['qrCode'] ?? raw['qr_code'];
+              if (code is String && code.isNotEmpty) {
+                batch.update('products', {'qr_code': code}, where: 'id = ?', whereArgs: [row['id']]);
+              }
+            } on FormatException { continue; }
+          }
+          await batch.commit(noResult: true);
+        }
         if (oldVersion < 2) {
           try {
             await db.execute('ALTER TABLE products ADD COLUMN sync_id TEXT');
@@ -186,6 +203,9 @@ class MasterSqliteDb {
           }
         }
       },
+    );
+    await _db!.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_qr ON products (qr_code)',
     );
     _activeCompanyId = next;
     debugPrint('[MasterSqliteDb] opened for company $next');
@@ -271,9 +291,9 @@ class MasterSqliteDb {
     if (query.trim().isNotEmpty) {
       final like = '%${query.trim()}%';
       whereParts.add(
-        '(name LIKE ? COLLATE NOCASE OR sku LIKE ? COLLATE NOCASE OR barcode LIKE ? COLLATE NOCASE)',
+        '(name LIKE ? COLLATE NOCASE OR sku LIKE ? COLLATE NOCASE OR barcode LIKE ? COLLATE NOCASE OR qr_code LIKE ? COLLATE NOCASE)',
       );
-      args.addAll([like, like, like]);
+      args.addAll([like, like, like, like]);
     }
     if (categoryIds != null && categoryIds.isNotEmpty) {
       final placeholders = List.filled(categoryIds.length, '?').join(', ');
@@ -381,8 +401,8 @@ class MasterSqliteDb {
     if (!isOpen || barcode.trim().isEmpty) return null;
     final rows = await _db!.query(
       'products',
-      where: 'is_deleted = 0 AND (barcode = ? OR sku = ?)',
-      whereArgs: [barcode.trim(), barcode.trim()],
+      where: 'is_deleted = 0 AND (barcode = ? OR sku = ? OR qr_code = ?)',
+      whereArgs: [barcode.trim(), barcode.trim(), barcode.trim()],
       limit: 1,
     );
     if (rows.isEmpty) return null;
@@ -628,6 +648,7 @@ class MasterSqliteDb {
     final inc = incoming.trim();
     final ex = existing.trim();
     if (allowClear) return inc;
+    if (isPickerPhoto(ex)) return ex;
     if (inc.isEmpty) return ex;
     // Prefer keeping a local file/data-URL over a blank-ish non-cloud value.
     if (isLocalOnlyImage(ex) && !_isCloudImage(inc)) return ex;
@@ -891,6 +912,7 @@ class MasterSqliteDb {
         'name': (item['name'] ?? '').toString(),
         'sku': item['sku']?.toString(),
         'barcode': barcode,
+        'qr_code': (item['qrCode'] ?? item['qr_code'])?.toString(),
         'category_id': item['categoryId']?.toString(),
         'subcategory_id': item['subcategoryId']?.toString(),
         'selling_price': selling,
@@ -905,8 +927,41 @@ class MasterSqliteDb {
         'sync_status': syncStatus,
         'last_synced_at': now,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (allowClear && image != existingImages[id]) {
+        final key = 'product-photo:$id';
+        if (isPickerPhoto(image)) {
+          batch.insert('sync_meta', {'key': key, 'value': image},
+              conflictAlgorithm: ConflictAlgorithm.replace);
+        } else {
+          batch.delete('sync_meta', where: 'key = ?', whereArgs: [key]);
+        }
+      }
     }
     await batch.commit(noResult: true);
+  }
+
+  static bool isPickerPhoto(String path) =>
+      path.startsWith('/') &&
+      RegExp(r'/bisonstechs_pos/media/img_\d+\.[a-zA-Z0-9]+$').hasMatch(path);
+
+  Future<List<Map<String, Object?>>> pendingProductPhotos() async {
+    if (!isOpen) return [];
+    return _db!.rawQuery('''
+      SELECT p.id, p.image FROM products p JOIN sync_meta q
+      ON q.key = 'product-photo:' || p.id AND p.image = q.value
+      WHERE p.is_deleted = 0
+    ''');
+  }
+
+  Future<void> finishProductPhoto(String id, String path, String url) async {
+    await _db!.transaction((txn) async {
+      final removed = await txn.delete('sync_meta',
+          where: 'key = ? AND value = ?', whereArgs: ['product-photo:$id', path]);
+      if (removed > 0) {
+        await txn.insert('sync_meta', {'key': 'product-photo-url:$id', 'value': url},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    });
   }
 
   /// Snapshot POS-local images before a cloud refresh so they can be restored
@@ -948,6 +1003,7 @@ class MasterSqliteDb {
         if (snap.isEmpty) continue;
         final current = (row['image'] ?? '').toString().trim();
         final shouldRestore = current.isEmpty ||
+            (isPickerPhoto(snap) && !isPickerPhoto(current)) ||
             (isLocalOnlyImage(snap) && !_isCloudImage(current));
         if (!shouldRestore) continue;
         touched = true;

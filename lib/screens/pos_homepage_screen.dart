@@ -1,9 +1,11 @@
+import '../models/sales_overview.dart';
+import '../widgets/sales_total.dart';
 import '../services/whatsapp_share_service.dart';
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
-import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
+import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:bisonstechs_pos_mobile/screens/accounts_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/categories_screen.dart';
@@ -352,6 +354,8 @@ class _PosHomePageState extends State<PosHomePage> {
                       _index != 7 &&
                       _index != 8 &&
                       _index != 9 &&
+                      _index != 10 &&
+                      _index != 14 &&
                       _index != 11 &&
                       _index != 13 &&
                       _index != 17 &&
@@ -393,7 +397,7 @@ class _PosHomePageState extends State<PosHomePage> {
                       7 => CategoriesScreen(onBack: () => _select(0)),
                       8 => ProductsScreen(onBack: () => _select(0)),
                       9 => StockScreen(onBack: () => _select(0)),
-                      10 => const ExpiryScreen(embedded: true),
+                      10 => ExpiryScreen(onBack: () => _select(0)),
                       11 => ReportsScreen(onBack: () => _select(0)),
                       13 => AccountsModuleScreen(
                         embedded: true,
@@ -407,7 +411,7 @@ class _PosHomePageState extends State<PosHomePage> {
                           if (book != null) _accountsBook = book;
                         }),
                       ),
-                      14 => const SettingsScreen(embedded: true),
+                      14 => SettingsScreen(onBack: () => _select(0)),
                       16 => const DealsScreen(embedded: true),
                       17 => PriceListScreen(onBack: () => _select(0)),
                       _ => _ComingSoon(item: _navItems[_index]),
@@ -570,7 +574,8 @@ class _Sidebar extends StatelessWidget {
                         if (accountsExpanded) {
                           for (final page in _accountPages) {
                             final (tab, book, icon, label) = page;
-                            final pageActive = index == 13 &&
+                            final pageActive =
+                                index == 13 &&
                                 accountsTab == tab &&
                                 (book == null || accountsBook == book);
                             children.add(
@@ -744,7 +749,12 @@ class _SideTile extends StatelessWidget {
           onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            padding: EdgeInsets.fromLTRB(nested ? 22 : 10, nested ? 8 : 10, 10, nested ? 8 : 10),
+            padding: EdgeInsets.fromLTRB(
+              nested ? 22 : 10,
+              nested ? 8 : 10,
+              10,
+              nested ? 8 : 10,
+            ),
             decoration: BoxDecoration(
               color: active ? _sideBlueSoft : Colors.transparent,
               borderRadius: BorderRadius.circular(9),
@@ -776,7 +786,7 @@ class _SideTile extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (trailing != null) trailing!,
+                ?trailing,
                 if (item.badge != null)
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -1357,10 +1367,13 @@ class _HomeContent extends StatefulWidget {
 }
 
 class _HomeContentState extends State<_HomeContent> {
-  bool _weekly = true;
+  String _period = 'All';
+  List<double> _history = const [];
+  List<String> _historyLabels = const [];
   bool _pushing = false;
   bool _getting = false;
 
+  int? _totalSalesPaisa;
   double _todayRevenue = 0;
   String _revDeltaLabel = '0.0%';
   bool _revUp = true;
@@ -1368,14 +1381,17 @@ class _HomeContentState extends State<_HomeContent> {
   int _ordersCount = 0;
   int _customersCount = 0;
   double _avgOrder = 0;
-  int _itemsSold = 0;
+  double _itemsSold = 0;
+  bool _hasOverview = false;
+  static final _revenueFormat = NumberFormat('#,##0.##', 'en_US');
   int _productsCount = 0;
   int _totalProductQty = 0;
 
   List<double> _weekVals = [0, 0, 0, 0, 0, 0, 0];
   static const _weekLbl = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   List<double> _monthVals = [0, 0, 0, 0];
-  static const _monthLbl = ['Week 1', 'Week 2', 'Week 3', 'Week 4'];
+  List<String> get _monthLbl =>
+      List.generate(_monthVals.length, (i) => 'Week ${i + 1}');
 
   List<Txn> _recentSales = [];
   List<(String, int, double)> _topProdList = [];
@@ -1384,6 +1400,8 @@ class _HomeContentState extends State<_HomeContent> {
   @override
   void initState() {
     super.initState();
+    final saved = LocalDb.instance.currentSalesOverview;
+    if (saved != null) _applyOverview(saved);
     MasterSyncService.instance.addListener(_onSyncChanged);
     _loadDashboard();
   }
@@ -1442,7 +1460,7 @@ class _HomeContentState extends State<_HomeContent> {
     final confirmed = await _confirmCloudSync(
       title: 'Push to Cloud?',
       body:
-          'Upload pending sales, returns, accounts, shifts and parties to the ERP cloud.\n\n'
+          'Upload pending returns, accounts, shifts and parties to the ERP cloud.\n\n'
           'Inventory and categories stay on this device.',
       confirmLabel: 'Push',
     );
@@ -1477,7 +1495,7 @@ class _HomeContentState extends State<_HomeContent> {
     final confirmed = await _confirmCloudSync(
       title: 'Get from Cloud?',
       body:
-          'Download sales, returns, accounts, customers, suppliers, categories and products with stock and units from the ERP cloud.',
+          'Download returns, accounts, customers, suppliers, categories and products with stock and units from the ERP cloud.',
       confirmLabel: 'Get',
     );
     if (!confirmed || !mounted) return;
@@ -1487,7 +1505,6 @@ class _HomeContentState extends State<_HomeContent> {
       if (!mounted) return;
       final ok = result['ok'] == true;
       final msg = (result['message'] ?? '').toString();
-      final sales = result['sales'] ?? 0;
       final customers = result['customers'] ?? 0;
       final returns = result['returns'] ?? 0;
       final accounts = result['accounts'] ?? 0;
@@ -1495,7 +1512,7 @@ class _HomeContentState extends State<_HomeContent> {
       final products = result['products'] ?? 0;
       _toast(
         ok
-            ? 'Updated from cloud — $products products, $categories categories, $sales sales, $returns returns, $accounts accounts, $customers customers'
+            ? 'Updated from cloud — $products products, $categories categories, $returns returns, $accounts accounts, $customers customers'
             : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
         isError: !ok,
       );
@@ -1507,7 +1524,45 @@ class _HomeContentState extends State<_HomeContent> {
     }
   }
 
+  void _applyOverview(SalesOverview overview) {
+    _totalSalesPaisa = overview.totalPaisa;
+    _ordersCount = overview.count;
+    _avgOrder = overview.count == 0
+        ? 0
+        : overview.totalPaisa / 100 / overview.count;
+    _itemsSold = overview.units;
+    _hasOverview = true;
+    final periods = overview.periods(DateTime.now());
+    _todayRevenue = periods.today;
+    _weekVals = periods.week;
+    _monthVals = periods.month;
+    final history = overview.history;
+    _history = history.map((point) => point.amount).toList();
+    final format = DateFormat('d MMM', 'en_US');
+    _historyLabels = [
+      'Start',
+      for (final point in history.skip(1))
+        point.date == null ? 'Total' : format.format(point.date!),
+    ];
+    _revUp = periods.today >= periods.yesterday;
+    final delta = periods.today - periods.yesterday;
+    _revDeltaLabel = periods.yesterday == 0
+        ? (delta == 0 ? '0%' : '+PKR ${_revenueFormat.format(delta)}')
+        : '${_revUp ? '+' : ''}${(100 * delta / periods.yesterday).toStringAsFixed(1)}%';
+  }
+
   Future<void> _loadDashboard() async {
+    final db = LocalDb.instance;
+    final company = db.activeCompanyId;
+    final overview = await db.getSalesOverview();
+    final savedTotal = overview?.totalPaisa ?? await db.legacySalesTotalPaisa();
+    if (!mounted || company != db.activeCompanyId) return;
+    // Publish every sales metric together before any inventory or party reads.
+    setState(() {
+      _hasOverview = overview != null;
+      _totalSalesPaisa = savedTotal;
+      if (overview != null) _applyOverview(overview);
+    });
     final sales = await PosDataService.instance.loadSales();
     final held = await PosDataService.instance.loadHeldSales();
     final customers = await PosDataService.instance.loadCustomers();
@@ -1521,22 +1576,9 @@ class _HomeContentState extends State<_HomeContent> {
       limit: 5,
     );
 
-    if (!mounted) return;
+    if (!mounted || company != db.activeCompanyId) return;
 
     final now = DateTime.now();
-    // Business day: 10:00 → 10:00 (not calendar midnight).
-    final todayStart = BusinessDay.periodStart(now);
-    final yesterdayStart = BusinessDay.previousPeriodStart(now);
-    final weekStart = todayStart.subtract(
-      Duration(days: todayStart.weekday - 1),
-    );
-
-    double todayRev = 0;
-    double yesterdayRev = 0;
-    double allRev = 0;
-    int itemsCount = 0;
-    final weekBuckets = List<double>.filled(7, 0);
-    final monthBuckets = List<double>.filled(4, 0);
     final prodQty = <String, int>{};
     final recent = <Txn>[];
 
@@ -1551,29 +1593,12 @@ class _HomeContentState extends State<_HomeContent> {
             (s['createdAt'] ?? s['orderDate'] ?? s['date'] ?? '').toString(),
           ) ??
           now;
-      allRev += total;
-
-      if (!dt.isBefore(todayStart)) {
-        todayRev += total;
-      } else if (!dt.isBefore(yesterdayStart)) {
-        yesterdayRev += total;
-      }
-
-      if (!dt.isBefore(weekStart)) {
-        final wd = (dt.weekday - 1).clamp(0, 6);
-        weekBuckets[wd] += total / 1000.0;
-      }
-      if (dt.year == now.year && dt.month == now.month) {
-        final wk = ((dt.day - 1) ~/ 7).clamp(0, 3);
-        monthBuckets[wk] += total / 1000.0;
-      }
 
       final rawItems = s['items'] is List ? s['items'] as List : const [];
       for (final item in rawItems.whereType<Map>()) {
         final q =
             (double.tryParse('${item['quantity'] ?? item['qty'] ?? 1}') ?? 1)
                 .round();
-        itemsCount += q;
         final name = (item['name'] ?? item['productName'] ?? 'Item').toString();
         prodQty[name] = (prodQty[name] ?? 0) + q;
       }
@@ -1619,27 +1644,11 @@ class _HomeContentState extends State<_HomeContent> {
       if (lowStock.length >= 5) break;
     }
 
-    double deltaPct = 0;
-    if (yesterdayRev > 0) {
-      deltaPct = ((todayRev - yesterdayRev) / yesterdayRev) * 100;
-    } else if (todayRev > 0) {
-      deltaPct = 100;
-    }
-
     setState(() {
-      _todayRevenue = todayRev;
-      _revUp = deltaPct >= 0;
-      _revDeltaLabel =
-          '${deltaPct >= 0 ? '+' : ''}${deltaPct.toStringAsFixed(1)}%';
       _heldCount = held.length;
-      _ordersCount = sales.length;
       _customersCount = customers.length;
-      _avgOrder = sales.isNotEmpty ? allRev / sales.length : 0;
-      _itemsSold = itemsCount;
       _productsCount = stats['all'] ?? 0;
       _totalProductQty = stats['total_qty'] ?? 0;
-      _weekVals = weekBuckets;
-      _monthVals = monthBuckets;
       _recentSales = recent;
       _topProdList = topProds;
       _lowStockList = lowStock;
@@ -1682,9 +1691,11 @@ class _HomeContentState extends State<_HomeContent> {
         builder: (context, c) {
           final wide = c.maxWidth >= 900;
           final overview = [
+            SalesTotal(paisa: _totalSalesPaisa, onTap: widget.onOrders),
+            _gap,
             _pair(
               'Sales',
-              '$_ordersCount',
+              _hasOverview ? '$_ordersCount' : '—',
               'Customers',
               '$_customersCount',
               top: true,
@@ -1694,9 +1705,9 @@ class _HomeContentState extends State<_HomeContent> {
             _gap,
             _pair(
               'Avg. Order',
-              'PKR ${_fmt(_avgOrder)}',
+              _hasOverview ? 'PKR ${_revenueFormat.format(_avgOrder)}' : '—',
               'Items Sold',
-              '$_itemsSold',
+              _hasOverview ? _revenueFormat.format(_itemsSold) : '—',
             ),
             _gap,
             _quickActions(
@@ -1841,8 +1852,11 @@ class _HomeContentState extends State<_HomeContent> {
   }
 
   Widget _chartCard() {
-    final values = _weekly ? _weekVals : _monthVals;
-    final labels = _weekly ? _weekLbl : _monthLbl;
+    final (values, labels) = switch (_period) {
+      'Week' => (_weekVals, _weekLbl),
+      'Month' => (_monthVals, _monthLbl),
+      _ => (_history, _historyLabels),
+    };
     final trend = _revUp ? _green : const Color(0xffe44c6c);
     return _panel([
       Wrap(
@@ -1859,99 +1873,127 @@ class _HomeContentState extends State<_HomeContent> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _toggle('Week', _weekly, () => setState(() => _weekly = true)),
-                _toggle(
-                  'Month',
-                  !_weekly,
-                  () => setState(() => _weekly = false),
-                ),
+                for (final period in const ['All', 'Week', 'Month'])
+                  _toggle(
+                    period,
+                    _period == period,
+                    () => setState(() => _period = period),
+                  ),
               ],
             ),
           ),
         ],
       ),
       _gap,
-      Text(
-        context.t("Today's Revenue"),
-        textAlign: TextAlign.center,
-        style: const TextStyle(color: _dMuted, fontSize: 13),
-      ),
-      Text(
-        'PKR ${_fmt(_todayRevenue)}',
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          fontSize: 23,
-          fontWeight: FontWeight.bold,
-          color: _green,
+      if (!_hasOverview)
+        TextButton.icon(
+          onPressed: widget.onOrders,
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('Open Sales to update the overview'),
+        )
+      else ...[
+        Text(
+          _period == 'All' ? 'All sales' : context.t("Today's Revenue"),
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: _dMuted, fontSize: 13),
         ),
-      ),
-      const SizedBox(height: 6),
-      Wrap(
-        alignment: WrapAlignment.center,
-        spacing: 4,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          CircleAvatar(
-            radius: 8,
-            backgroundColor: _revUp ? _pGreen : _pCoral,
-            child: Icon(
-              _revUp ? Icons.arrow_upward : Icons.arrow_downward,
-              color: trend,
-              size: 12,
-            ),
+        Text(
+          'PKR ${_revenueFormat.format(_period == 'All' ? _totalSalesPaisa! / 100 : _todayRevenue)}',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 23,
+            fontWeight: FontWeight.bold,
+            color: _green,
           ),
+        ),
+        const SizedBox(height: 6),
+        if (_period == 'All')
           Text(
-            _revDeltaLabel,
-            style: TextStyle(
-              color: trend,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          Text(
-            context.t('vs yesterday'),
-            style: const TextStyle(color: _dMuted, fontSize: 12),
-          ),
-        ],
-      ),
-      _gap,
-      SizedBox(
-        height: 145,
-        child: Semantics(
-          label: [
-            for (final (i, v) in values.indexed)
-              '${labels[i]} PKR ${_fmt(v * 1000)}',
-          ].join(', '),
-          child: Stack(
-            fit: StackFit.expand,
+            '$_ordersCount invoices',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: _dMuted, fontSize: 13),
+          )
+        else
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              TweenAnimationBuilder<double>(
-                key: ValueKey(_weekly),
-                tween: Tween(begin: 0, end: 1),
-                duration: const Duration(milliseconds: 460),
-                curve: Curves.easeOut,
-                builder: (_, t, _) =>
-                    CustomPaint(painter: _SalesLine(values, labels, t)),
+              CircleAvatar(
+                radius: 8,
+                backgroundColor: _revUp ? _pGreen : _pCoral,
+                child: Icon(
+                  _revUp ? Icons.arrow_upward : Icons.arrow_downward,
+                  color: trend,
+                  size: 12,
+                ),
               ),
-              Row(
-                textDirection: TextDirection.ltr,
-                children: [
-                  for (final (i, v) in values.indexed)
-                    Expanded(
-                      child: Tooltip(
-                        excludeFromSemantics: true,
-                        triggerMode: TooltipTriggerMode.tap,
-                        preferBelow: false,
-                        message: '${labels[i]} · PKR ${_fmt(v * 1000)}',
-                        child: const SizedBox.expand(),
-                      ),
-                    ),
-                ],
+              Text(
+                _revDeltaLabel,
+                style: TextStyle(
+                  color: trend,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                context.t('vs yesterday'),
+                style: const TextStyle(color: _dMuted, fontSize: 12),
               ),
             ],
           ),
+        _gap,
+        SizedBox(
+          height: 145,
+          child: Semantics(
+            label: [
+              for (final (i, v) in values.indexed)
+                '${labels[i]} PKR ${_revenueFormat.format(v)}',
+            ].join(', '),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                TweenAnimationBuilder<double>(
+                  key: ValueKey(_period),
+                  tween: Tween(begin: 0, end: 1),
+                  duration: const Duration(milliseconds: 460),
+                  curve: Curves.easeOut,
+                  builder: (_, t, _) =>
+                      CustomPaint(painter: _SalesLine(values, labels, t)),
+                ),
+                Row(
+                  textDirection: TextDirection.ltr,
+                  children: [
+                    for (final (i, v) in values.indexed)
+                      Expanded(
+                        child: Tooltip(
+                          excludeFromSemantics: true,
+                          triggerMode: TooltipTriggerMode.tap,
+                          preferBelow: false,
+                          message:
+                              '${labels[i]} · PKR ${_revenueFormat.format(v)}',
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
-      ),
+        Center(
+          child: Text(
+            _period == 'All'
+                ? "${context.t("Today's Revenue")} · PKR ${_revenueFormat.format(_todayRevenue)}"
+                : "${_period == 'Week' ? 'This week' : 'This month'} · PKR ${_revenueFormat.format(values.fold<double>(0, (sum, value) => sum + value))}",
+            style: const TextStyle(
+              color: _dInk,
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ],
       const SizedBox(height: 6),
       Row(
         children: [
@@ -2588,7 +2630,16 @@ class _SalesLine extends CustomPainter {
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      label.paint(canvas, Offset(p.dx - label.width / 2, base + 10));
+      label.paint(
+        canvas,
+        Offset(
+          (p.dx - label.width / 2).clamp(
+            0.0,
+            math.max(0.0, size.width - label.width),
+          ),
+          base + 10,
+        ),
+      );
       label.dispose();
     }
   }

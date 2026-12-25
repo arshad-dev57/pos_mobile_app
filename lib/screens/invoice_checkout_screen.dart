@@ -66,6 +66,7 @@ class InvoiceCheckoutScreen extends StatefulWidget {
     required this.canConfigure,
     this.createCustomer,
     this.onEdit,
+    this.onPrice,
     this.onRemove,
     this.onStepQty,
     this.partyBalance,
@@ -75,6 +76,7 @@ class InvoiceCheckoutScreen extends StatefulWidget {
     this.editDate,
   });
   final ValueChanged<int>? onEdit;
+  final void Function(int index, double price)? onPrice;
   final ValueChanged<int>? onRemove;
   final void Function(int index, double delta)? onStepQty;
   final InvoiceDraft draft;
@@ -286,6 +288,63 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
         ],
         onChanged: (m) => setState(() => change(m!)),
       );
+  Future<void> _editPrice(int index) async {
+    final item = widget.items[index];
+    final form = GlobalKey<FormState>();
+    var value = (item['unitPrice'] as num).toStringAsFixed(2);
+    final price = await showDialog<double>(
+      context: context,
+      builder: (ctx) {
+        void apply() {
+          if (form.currentState!.validate()) {
+            Navigator.pop(ctx, double.parse(value));
+          }
+        }
+
+        return AlertDialog(
+          title: Text("Edit price · ${item['name']}"),
+          scrollable: true,
+          content: Form(
+            key: form,
+            child: TextFormField(
+              initialValue: value,
+              autofocus: true,
+              selectAllOnFocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Unit price',
+                prefixText: 'Rs ',
+              ),
+              onChanged: (text) => value = text.trim(),
+              validator: (_) {
+                final amount = double.tryParse(value);
+                if (!RegExp(
+                      r'^(?:[0-9]+(?:\.[0-9]{0,2})?|\.[0-9]{1,2})$',
+                    ).hasMatch(value) ||
+                    amount == null ||
+                    !amount.isFinite) {
+                  return 'Enter a valid price';
+                }
+                return null;
+              },
+              onFieldSubmitted: (_) => apply(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(onPressed: apply, child: const Text('Update price')),
+          ],
+        );
+      },
+    );
+    if (mounted && price != null) widget.onPrice?.call(index, price);
+  }
+
   @override
   Widget build(BuildContext context) {
     final date = widget.editDate ?? DateTime.now();
@@ -486,12 +545,34 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                               Row(
                                 children: [
                                   Expanded(
-                                    child: Text(
-                                      "${item['quantity']} × ${_rs(item['unitPrice'])}",
-                                      style: const TextStyle(
-                                        color: Colors.black54,
-                                      ),
-                                    ),
+                                    child:
+                                        widget.onPrice != null &&
+                                            item['deal'] == null
+                                        ? InkWell(
+                                            onTap: busy
+                                                ? null
+                                                : () => _editPrice(i),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    vertical: 12,
+                                                  ),
+                                              child: Text(
+                                                "${item['quantity']} × ${_rs(item['unitPrice'])}",
+                                                style: const TextStyle(
+                                                  color: blue,
+                                                  decoration:
+                                                      TextDecoration.underline,
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                        : Text(
+                                            "${item['quantity']} × ${_rs(item['unitPrice'])}",
+                                            style: const TextStyle(
+                                              color: Colors.black54,
+                                            ),
+                                          ),
                                   ),
                                   if (widget.onStepQty != null &&
                                       item['deal'] == null) ...[

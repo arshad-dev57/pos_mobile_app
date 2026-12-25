@@ -15,10 +15,10 @@ String _makeJwt(int expSeconds) {
 
 void main() {
   group('AppConfig', () {
-    test('defaults to local API URL', () {
+    test('defaults to live Railway API URL', () {
       expect(
         AppConfig.resolveApiUrl(),
-        'http://localhost:5000',
+        'https://accountbackend-production-eaf5.up.railway.app',
       );
     });
 
