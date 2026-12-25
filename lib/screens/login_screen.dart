@@ -346,7 +346,6 @@ class _SignInPageState extends State<SignInPage> {
                   const SizedBox(height: 10),
 
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       InkWell(
                         onTap: () =>
@@ -381,17 +380,6 @@ class _SignInPageState extends State<SignInPage> {
                               ),
                             ),
                           ],
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () {},
-                        child: Text(
-                          'Forgot Password?',
-                          style: TextStyle(
-                            fontSize: smallSize,
-                            fontWeight: FontWeight.w600,
-                            color: primary,
-                          ),
                         ),
                       ),
                     ],
@@ -483,33 +471,6 @@ class _SignInPageState extends State<SignInPage> {
                         ],
                       );
                     },
-                  ),
-
-                  SizedBox(height: sectionGap + 4),
-
-                  // Footer form ke saath — neeche stuck nahi
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        "Don't have an account? ",
-                        style: TextStyle(
-                          fontSize: bodySize,
-                          color: const Color(0xFF555555),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () {},
-                        child: Text(
-                          'Sign up',
-                          style: TextStyle(
-                            fontSize: bodySize,
-                            fontWeight: FontWeight.w700,
-                            color: primary,
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
                 ],
               );

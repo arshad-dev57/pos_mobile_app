@@ -1,30 +1,24 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:bisonstechs_pos_mobile/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:bisonstechs_pos_mobile/main.dart';
-
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('Splash shows the logo and fades in the POS title', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: SplashScreen()));
+    expect(
+      tester.widget<Image>(find.byType(Image)).image,
+      const AssetImage('assets/images/bisonstechs_logo.png'),
+    );
+    final title = find.text('Bisonstechs POS');
+    final fade = find.ancestor(of: title, matching: find.byType(Opacity));
+    double opacity() => tester.widget<Opacity>(fade).opacity;
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(opacity(), 0);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(opacity(), inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(opacity(), 1);
   });
 }

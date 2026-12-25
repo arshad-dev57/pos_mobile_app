@@ -83,7 +83,9 @@ class _AuthGateState extends State<_AuthGate> {
   }
 
   Future<void> _boot() async {
+    final splashTime = Future<void>.delayed(const Duration(milliseconds: 1600));
     final outcome = await AuthController.instance.restoreSession();
+    await splashTime;
     if (!mounted) return;
 
     if (outcome == LoginOutcome.openPos || outcome == LoginOutcome.openShift) {
@@ -113,26 +115,56 @@ class _AuthGateState extends State<_AuthGate> {
 
   @override
   Widget build(BuildContext context) {
+    return const SplashScreen();
+  }
+}
+
+class SplashScreen extends StatelessWidget {
+  const SplashScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
-      backgroundColor: const Color(0xFFFAFAFA),
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CircularProgressIndicator(
-              color: Color(0xFF4048F5),
-              strokeWidth: 2.8,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              context.t('Loading Bisonstechs POS…'),
-              style: const TextStyle(
-                fontSize: 14,
-                color: Color(0xFF6B6B70),
-                fontWeight: FontWeight.w500,
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Image.asset(
+                    'assets/images/bisonstechs_logo.png',
+                    width: 120,
+                    height: 120,
+                    excludeFromSemantics: true,
+                  ),
+                  const SizedBox(height: 20),
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
+                    duration: const Duration(milliseconds: 900),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, value, child) => Transform.translate(
+                      offset: Offset(0, 18 * (1 - value)),
+                      child: Opacity(opacity: value, child: child),
+                    ),
+                    child: const Text(
+                      'Bisonstechs POS',
+                      textDirection: TextDirection.ltr,
+                      style: TextStyle(
+                        fontSize: 30,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF4048F5),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
