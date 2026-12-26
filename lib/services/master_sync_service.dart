@@ -179,7 +179,7 @@ class MasterSyncService extends ChangeNotifier {
       return MasterSqliteDb.instance.getCatalogCounts();
     } catch (err) {
       debugPrint('[MasterSync] refreshCatalog failed: $err');
-      return const {};
+      rethrow;
     } finally {
       _syncing = false;
       final done = _activeCompleter;
@@ -203,14 +203,10 @@ class MasterSyncService extends ChangeNotifier {
     // report 0 while company stock still has qty.
     final res = await PosApiService.instance.fetchAllProducts(token);
     if (!res.success) {
-      debugPrint('[MasterSync] products fetch failed: ${res.message}');
-      return;
+      throw StateError(res.message);
     }
-    final rows = res.data ?? const <Map<String, dynamic>>[];
-    if (rows.isEmpty) {
-      debugPrint('[MasterSync] products fetch returned 0 rows');
-      return;
-    }
+    final catalog = res.data!;
+    final rows = catalog.active;
 
     final cats = await MasterSqliteDb.instance.getCategories();
     final parentById = <String, String>{};
@@ -228,11 +224,7 @@ class MasterSyncService extends ChangeNotifier {
     final pending = await MasterSqliteDb.instance.getPendingMasterData();
     final lockedIds = <String>{
       for (final row in pending['products'] ?? const [])
-        if ((row['syncStatus'] ?? row['sync_status'] ?? '')
-                .toString()
-                .toUpperCase() !=
-            'LOCAL')
-          (row['id'] ?? '').toString().trim(),
+        (row['id'] ?? '').toString().trim(),
     }..removeWhere((id) => id.isEmpty);
 
     final mapped = <Map<String, dynamic>>[];
@@ -252,6 +244,8 @@ class MasterSyncService extends ChangeNotifier {
       notifyListeners();
     }
 
+    await MasterSqliteDb.instance.archiveInactiveProducts(catalog.inactive);
+
     if (overlay != null) {
       try {
         await MasterSqliteDb.instance.restoreLocalPosOverlays(overlay);
@@ -261,7 +255,7 @@ class MasterSyncService extends ChangeNotifier {
     }
 
     try {
-      final stored = await MasterSqliteDb.instance.getProducts(limit: 5000);
+      final stored = await MasterSqliteDb.instance.getProducts(limit: -1);
       if (stored.isNotEmpty) {
         await LocalDb.instance.saveProductsCache(stored);
       }

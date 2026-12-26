@@ -1,3 +1,4 @@
+import 'sale_branding.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'receipt_service.dart';
@@ -77,7 +78,23 @@ String _qty(double n) =>
     n.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
 String _two(int n) => n.toString().padLeft(2, '0');
 
-pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
+pw.MultiPage classicSaleInvoice(
+  ReceiptSaleData sale, {
+  SaleBranding? branding,
+  String layout = 'classic_sale',
+}) {
+  final confirmation = layout == 'confirmation';
+  final procurement = layout == 'procurement';
+  final grid = layout == 'grid';
+  final tax = layout == 'sales_tax';
+  final ink = confirmation ? PdfColor.fromInt(0xff102f55) : PdfColors.black;
+  final headerFill = confirmation
+      ? PdfColor.fromInt(0xff185b99)
+      : grid
+      ? PdfColors.grey300
+      : tax
+      ? PdfColors.grey800
+      : null;
   final date = sale.createdAt.toLocal();
   final details = sale.invoiceDetails;
   final transport = details['transport'];
@@ -92,11 +109,13 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
     String value, {
     bool bold = false,
     double size = 11,
+    PdfColor? color,
     bool right = false,
   }) => pw.Text(
     value,
     textAlign: right ? pw.TextAlign.right : pw.TextAlign.left,
     style: pw.TextStyle(
+      color: color ?? ink,
       fontSize: size,
       fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
       lineSpacing: 1.5,
@@ -134,6 +153,9 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
     bool bold = false,
   }) => pw.TableRow(
     repeat: header,
+    decoration: header && headerFill != null
+        ? pw.BoxDecoration(color: headerFill)
+        : null,
     verticalAlignment: pw.TableCellVerticalAlignment.middle,
     children: [
       for (final (index, cell) in cells.indexed)
@@ -143,6 +165,7 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
             cell,
             bold: bold || header || index == 1,
             right: index >= 2,
+            color: header && (confirmation || tax) ? PdfColors.white : null,
             size: 10.7,
           ),
         ),
@@ -179,10 +202,27 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
   return pw.MultiPage(
     pageFormat: PdfPageFormat.a4,
     margin: const pw.EdgeInsets.fromLTRB(55, 45, 55, 36),
+    header: (_) =>
+        branding?.header(
+          ink: ink,
+          procurement: procurement,
+          number: layout == 'classic_sale' ? null : sale.invoiceNumber,
+        ) ??
+        pw.SizedBox(),
     build: (_) => [
-      pw.Container(height: 1.7, color: PdfColors.black),
+      pw.Container(height: procurement ? 3 : 1.7, color: ink),
       pw.SizedBox(height: 7),
-      pw.Center(child: text('Sale Invoice', bold: true, size: 15)),
+      pw.Center(
+        child: text(
+          tax
+              ? 'SALES TAX INVOICE'
+              : procurement
+              ? 'SALES INVOICE'
+              : 'Sale Invoice',
+          bold: true,
+          size: 15,
+        ),
+      ),
       pw.SizedBox(height: 20),
       pw.Row(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -222,11 +262,13 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
       pw.SizedBox(height: 10),
       pw.Table(
         columnWidths: widths,
-        border: const pw.TableBorder(
-          top: rule,
-          bottom: rule,
-          horizontalInside: rule,
-        ),
+        border: grid || tax
+            ? pw.TableBorder.all(width: .6)
+            : const pw.TableBorder(
+                top: rule,
+                bottom: rule,
+                horizontalInside: rule,
+              ),
         children: [
           row([
             '#',
@@ -247,29 +289,22 @@ pw.MultiPage classicSaleInvoice(ReceiptSaleData sale) {
               _money(item.qty == 0 ? 0 : item.total / item.qty),
               'Rs ${_money(item.total)}',
             ]),
+          // Keep totals directly under the final item, even on short invoices.
+          row([
+            '',
+            'Total',
+            _qty(qty),
+            '',
+            '',
+            '',
+            'Rs ${_money(sale.subtotal)}',
+          ], bold: true),
         ],
       ),
-      pw.SizedBox(height: sale.items.length < 6 ? 100 : 18),
-      // Keep the total row with the payment summary across page breaks.
       pw.Container(
         child: pw.Column(
           children: [
-            pw.Table(
-              columnWidths: widths,
-              border: const pw.TableBorder(top: rule, bottom: rule),
-              children: [
-                row([
-                  '',
-                  'Total',
-                  _qty(qty),
-                  '',
-                  '',
-                  '',
-                  'Rs ${_money(sale.subtotal)}',
-                ], bold: true),
-              ],
-            ),
-            pw.SizedBox(height: 20),
+            pw.SizedBox(height: 6),
             pw.Row(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [

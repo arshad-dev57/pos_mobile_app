@@ -1,3 +1,4 @@
+import '../utils/catalog_search.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/pos_stock_policy.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -289,11 +290,7 @@ class MasterSqliteDb {
     final whereParts = <String>['is_deleted = 0'];
     final args = <Object?>[];
     if (query.trim().isNotEmpty) {
-      final like = '%${query.trim()}%';
-      whereParts.add(
-        '(name LIKE ? COLLATE NOCASE OR sku LIKE ? COLLATE NOCASE OR barcode LIKE ? COLLATE NOCASE OR qr_code LIKE ? COLLATE NOCASE)',
-      );
-      args.addAll([like, like, like, like]);
+      whereParts.add(productSearchClause(query, args));
     }
     if (categoryIds != null && categoryIds.isNotEmpty) {
       final placeholders = List.filled(categoryIds.length, '?').join(', ');
@@ -350,6 +347,22 @@ class MasterSqliteDb {
       }
     }
     return products;
+  }
+
+  Future<void> archiveInactiveProducts(List<Map<String, dynamic>> rows) async {
+    if (rows.isEmpty) return;
+    final batch = _db!.batch();
+    for (final row in rows) {
+      final id = row['id']?.toString();
+      final updated = DateTime.tryParse(row['updatedAt']?.toString() ?? '');
+      if (id == null || id.isEmpty || updated == null) continue;
+      batch.rawUpdate('''
+        UPDATE products SET is_active = 0, is_deleted = 1, sync_status = 'SYNCED'
+        WHERE id = ? AND is_deleted = 0
+          AND (sync_status = 'SYNCED' OR julianday(updated_at) < julianday(?))
+      ''', [id, updated.toUtc().toIso8601String()]);
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<Map<String, int>> getProductStats() async {
@@ -450,7 +463,7 @@ class MasterSqliteDb {
 
   Future<List<Map<String, dynamic>>> getCustomers({
     String query = '',
-    int limit = 200,
+    int? limit = 200,
   }) async {
     if (!isOpen) return const [];
     String? where;

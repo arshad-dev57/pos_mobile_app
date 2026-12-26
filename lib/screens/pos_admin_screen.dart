@@ -1893,6 +1893,10 @@ class _PosAdminScreenState extends State<PosAdminScreen> {
         style: TextStyle(fontSize: 12, color: AdminColors.muted),
       );
     }
+    if (match.role.toLowerCase() == 'manager' &&
+        !match.pagePermissions.contains(PosPagePermissions.profile)) {
+      return _permissionChipWrap(const ['All pages except Profile & Company']);
+    }
     if (match.role.toLowerCase() == 'admin' ||
         match.role.toLowerCase() == 'manager') {
       return _permissionChipWrap(const ['All pages']);
@@ -3509,7 +3513,8 @@ class _AddUserDialogState extends State<_AddUserDialog> {
     setState(() {
       if (role == 'admin' || role == 'manager') {
         _pages = {
-          for (final p in PosPagePermissions.catalog) p.page,
+          for (final p in PosPagePermissions.catalog)
+            if (role == 'admin' || p.page != PosPagePermissions.profile) p.page,
         };
       } else if (_pages.isEmpty) {
         _pages = PosPagePermissions.defaultCashierPages();

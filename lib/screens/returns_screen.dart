@@ -259,7 +259,8 @@ class _ReturnsScreenState extends State<ReturnsScreen> {
             .map(
               (i) => _SaleItem(
                 productId: (i['productId'] ?? i['id'] ?? '').toString(),
-                name: (i['name'] ?? 'Item').toString(),
+                name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
+                unitName: (i['unitName'] ?? 'Pcs').toString(),
                 sku: (i['sku'] ?? '').toString(),
                 soldQty:
                     double.tryParse('${i['quantity'] ?? i['qty'] ?? 1}') ?? 1,
@@ -391,6 +392,7 @@ class _ReturnsScreenState extends State<ReturnsScreen> {
           if (_returnQtys[i] > 0)
             {
               'productId': _sale!.items[i].productId,
+              'unitName': _sale!.items[i].unitName,
               'name': _sale!.items[i].name,
               'quantity': _returnQtys[i],
               'unitPrice': _sale!.items[i].unitPrice,

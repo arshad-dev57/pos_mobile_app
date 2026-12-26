@@ -11,6 +11,7 @@ import '../core/database/local_db.dart';
 import '../core/database/master_sqlite_db.dart';
 import '../core/storage/auth_store.dart';
 import '../core/utils/business_day.dart';
+import '../core/utils/customer_credit.dart';
 import '../models/auth_models.dart';
 import 'master_sync_service.dart';
 import 'pos_api_service.dart';
@@ -114,7 +115,7 @@ class PosDataService {
   Future<List<Map<String, dynamic>>> loadCategories({
     bool forceRefresh = false,
   }) async {
-    // forceRefresh = Get from Cloud only. Pages always read local.
+    // Login and Get from Cloud refresh categories. Pages read local data.
     if (forceRefresh) {
       final token = await _token();
       if (token.isNotEmpty) {
@@ -240,8 +241,52 @@ class PosDataService {
   }
 
   // ─── Customers & Suppliers ─────────────────────────────────────────────────
+  static const _creditKey = 'customer_pos_credit_v1';
+  int _creditRevision = 0;
+
+  Future<List<CreditRow>> _readCredit() async {
+    final raw = await _sqlite.getSyncMeta(_creditKey);
+    if (raw == null) return [];
+    return (jsonDecode(raw) as List).cast<CreditRow>();
+  }
+
+  Future<void> _rememberCredit(CreditRow sale, CreditRow payload) async {
+    try {
+      final company = _api.activeCompanyId;
+      if (company.isEmpty || !_sqlite.isOpenForCompany(company) || sale['companyId'] != company) return;
+      _creditRevision++;
+      final rows = creditAfterSale(await _readCredit(), sale, payload);
+      if (_sqlite.isOpenForCompany(company)) {
+        await _sqlite.setSyncMeta(_creditKey, jsonEncode(rows));
+      }
+    } catch (err) {
+      debugPrint('[Sale] credit cache update failed: $err');
+    }
+  }
+
+  Future<void> _refreshCredit() async {
+    final company = _api.activeCompanyId;
+    if (company.isEmpty || !_sqlite.isOpenForCompany(company)) return;
+    final revision = ++_creditRevision;
+    try {
+      final token = await _token();
+      if (token.isEmpty || company != _api.activeCompanyId) return;
+      final result = await _api.customerCredit(token);
+      final data = result.data;
+      if (result.success && revision == _creditRevision && data is Map &&
+          data['companyId'] == company && data['invoices'] is List &&
+          _sqlite.isOpenForCompany(company) && company == _api.activeCompanyId) {
+        await _sqlite.setSyncMeta(_creditKey, jsonEncode(data['invoices']));
+      }
+    } catch (err) {
+      debugPrint('[Customers] using cached credit: $err');
+    }
+  }
+
   Future<List<Map<String, dynamic>>> loadCustomers({
     String query = '',
+    int? limit = 200,
+    bool refreshCredit = false,
     bool forceRefresh = false,
   }) async {
     if (forceRefresh) {
@@ -255,14 +300,18 @@ class PosDataService {
         }
       }
     }
-    final local = await _sqlite.getCustomers(query: query);
-    if (local.isNotEmpty) return local;
+    final scope = _api.activeCompanyId;
+    if (forceRefresh || refreshCredit) await _refreshCredit();
+    final credits = await _readCredit();
+    if (scope != _api.activeCompanyId) return [];
+    final local = await _sqlite.getCustomers(query: query, limit: limit);
+    if (local.isNotEmpty) return withCustomerCredit(local, credits);
     final term = query.trim().toLowerCase();
     if (term.isNotEmpty && _sqlite.isOpen &&
         (await _sqlite.getCustomers(limit: 1)).isNotEmpty) {
       return const [];
     }
-    final cached = await _localDb.getCustomersCache();
+    final cached = withCustomerCredit(await _localDb.getCustomersCache(), credits);
     if (term.isEmpty) return cached;
     final separators = RegExp(r'[+()\s-]');
     final digits = term.replaceAll(separators, '');
@@ -678,6 +727,7 @@ class PosDataService {
         if (!response.success) return response;
         final saved = response.data as Map;
         edited['updatedAt'] = saved['updatedAt'];
+        await _rememberCredit(Map<String, dynamic>.from(saved), payload);
       }
       try {
         await _sqlite.replaceSaleAndStock(edited, delta, stockPolicy);
@@ -718,6 +768,7 @@ class PosDataService {
       final result = await cloud.create(payload);
       if (result.success) {
         // A cache failure must never turn a committed sale into a retry.
+        await _rememberCredit(result.data as CreditRow, payload);
         try {
           await _deductLocalStock(payload, stockPolicy);
         } catch (error) {
@@ -1204,12 +1255,14 @@ class PosDataService {
     }
 
     var products = 0;
+    var productSyncFailed = false;
     try {
       // After categories + suppliers so each item keeps cloud assignment.
       await loadProducts(forceRefresh: true, limit: 1);
       products = (await _sqlite.getCatalogCounts())['products'] ?? 0;
       debugPrint('[GetCloud] products pulled=$products');
     } catch (err) {
+      productSyncFailed = true;
       debugPrint('[GetCloud] products: $err');
     }
     var returnsPulled = 0;
@@ -1242,8 +1295,10 @@ class PosDataService {
         categories > 0;
 
     return {
-      'ok': ok,
-      'message': ok
+      'ok': ok && !productSyncFailed,
+      'message': productSyncFailed
+          ? 'Product download incomplete. Retry Get from Cloud.'
+          : ok
           ? 'Updated from cloud (returns, accounts, parties, categories & products)'
           : 'Cloud returned little/no operational data',
       'products': products,

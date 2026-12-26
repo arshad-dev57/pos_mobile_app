@@ -3,9 +3,9 @@ import 'classic_sale_invoice.dart';
 import 'dart:typed_data';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/receipt_service.dart';
-import 'package:bisonstechs_pos_mobile/services/whatsapp_share_service.dart';
+import 'sale_branding.dart';
 import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
+
 import 'package:printing/printing.dart';
 
 class SalePrintService {
@@ -18,7 +18,7 @@ class SalePrintService {
       'Classic Sale Invoice',
       'Bill To, transportation, UOM, amount in words and balances',
     ),
-    ('sales_tax', 'Sales Tax Invoice', 'Existing tax invoice format'),
+    ('sales_tax', 'Sales Tax Invoice', 'Tax heading and bordered items table'),
     ('procurement', 'Procurement', 'Monochrome letterhead and document number'),
     ('confirmation', 'Confirmation', 'Navy letterhead with a blue items table'),
     ('grid', 'Grid Report', 'Shaded headings and bordered sections'),
@@ -114,22 +114,15 @@ class SalePrintService {
     await printA4Reports(sales);
   }
 
-  Future<Uint8List> buildNewSaleInvoice(ReceiptSaleData sale) async {
-    final document = await salePdfDocument();
-    document.addPage(classicSaleInvoice(sale));
-    return document.save();
-  }
+  Future<Uint8List> buildNewSaleInvoice(ReceiptSaleData sale) =>
+      buildInvoices([sale]);
 
   Future<Uint8List> buildInvoices(List<ReceiptSaleData> sales) async {
     final layout = await salesLayout();
-    final company = WhatsAppShareService.instance.companyName();
+    final branding = await SaleBranding.load();
     final doc = await salePdfDocument();
     for (final sale in sales) {
-      doc.addPage(
-        layout == 'classic_sale'
-            ? classicSaleInvoice(sale)
-            : _a4Page(sale, company, layout),
-      );
+      doc.addPage(classicSaleInvoice(sale, branding: branding, layout: layout));
     }
     return doc.save();
   }
@@ -158,150 +151,6 @@ class SalePrintService {
       await pdf,
       dpi: 100,
     ).asyncMap((page) => page.toPng()).toList();
-  }
-
-  pw.MultiPage _a4Page(ReceiptSaleData sale, String company, String layout) {
-    final ink = layout == 'confirmation'
-        ? PdfColor.fromInt(0xFF102F55)
-        : PdfColors.grey900;
-    final shade = layout == 'confirmation'
-        ? PdfColor.fromInt(0xFFCDDFEE)
-        : PdfColors.grey300;
-    final bordered = layout == 'grid' || layout == 'sales_tax';
-    return pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.all(28),
-      build: (context) => [
-        pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Text(
-                  company,
-                  style: pw.TextStyle(
-                    fontSize: layout == 'procurement' ? 22 : 18,
-                    fontWeight: pw.FontWeight.bold,
-                    color: ink,
-                  ),
-                ),
-                pw.Text(
-                  layout == 'sales_tax' ? 'SALES TAX INVOICE' : 'SALES INVOICE',
-                  style: pw.TextStyle(
-                    fontSize: 11,
-                    color: ink,
-                    letterSpacing: layout == 'sales_tax' ? 1 : 0,
-                  ),
-                ),
-              ],
-            ),
-            pw.Text(
-              sale.invoiceNumber,
-              style: pw.TextStyle(
-                fontSize: 16,
-                fontWeight: pw.FontWeight.bold,
-                color: ink,
-              ),
-            ),
-          ],
-        ),
-        pw.SizedBox(height: 8),
-        pw.Divider(color: ink, thickness: 1.4),
-        pw.SizedBox(height: 10),
-        pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Text('Customer: ${sale.customerName}'),
-            pw.Text(sale.createdAt.toLocal().toString().substring(0, 16)),
-          ],
-        ),
-        pw.SizedBox(height: 4),
-        pw.Text('Cashier: ${sale.cashierName} · ${sale.paymentMethod}'),
-        pw.SizedBox(height: 12),
-        pw.TableHelper.fromTextArray(
-          headers: const ['Item', 'SKU', 'Qty', 'Price', 'Total'],
-          data: [
-            for (final item in sale.items)
-              [
-                item.name,
-                item.sku.isEmpty ? '—' : item.sku,
-                item.qty.toStringAsFixed(item.qty % 1 == 0 ? 0 : 2),
-                item.unitPrice.toStringAsFixed(2),
-                item.total.toStringAsFixed(2),
-              ],
-          ],
-          headerStyle: pw.TextStyle(
-            fontWeight: pw.FontWeight.bold,
-            fontSize: 10,
-            color: layout == 'procurement' ? ink : PdfColors.white,
-          ),
-          headerDecoration: pw.BoxDecoration(
-            color: layout == 'procurement' ? PdfColors.white : shade,
-            border: bordered ? pw.Border.all(color: ink, width: 0.6) : null,
-          ),
-          cellStyle: const pw.TextStyle(fontSize: 10),
-          border: bordered ? pw.TableBorder.all(color: ink, width: 0.5) : null,
-        ),
-        pw.SizedBox(height: 14),
-        pw.Align(
-          alignment: pw.Alignment.centerRight,
-          child: pw.SizedBox(
-            width: 220,
-            child: pw.Column(
-              children: [
-                _totalRow('Subtotal', sale.subtotal),
-                if (sale.discount > 0) _totalRow('Discount', sale.discount),
-                if (sale.tax > 0) _totalRow('Tax', sale.tax),
-                for (final charge in sale.charges.entries)
-                  _totalRow(
-                    charge.key[0].toUpperCase() + charge.key.substring(1),
-                    charge.value,
-                  ),
-                pw.Divider(),
-                _totalRow('Total', sale.total, bold: true),
-                _totalRow('Received', sale.amountPaid),
-                _totalRow(
-                  'Balance due',
-                  (sale.total - sale.amountPaid).clamp(0.0, double.infinity),
-                ),
-              ],
-            ),
-          ),
-        ),
-        if (sale.note.isNotEmpty) pw.Text(sale.note),
-        pw.SizedBox(height: 20),
-        pw.Center(
-          child: pw.Text(
-            'Thank you',
-            style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
-          ),
-        ),
-      ],
-    );
-  }
-
-  pw.Widget _totalRow(String label, double value, {bool bold = false}) {
-    return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 2),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-        children: [
-          pw.Text(
-            label,
-            style: pw.TextStyle(
-              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-            ),
-          ),
-          pw.Text(
-            'PKR ${value.toStringAsFixed(2)}',
-            style: pw.TextStyle(
-              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   double _num(dynamic v, [double fallback = 0]) {

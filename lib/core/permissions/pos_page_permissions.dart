@@ -17,6 +17,7 @@ class PosPagePerm {
 class PosPagePermissions {
   PosPagePermissions._();
 
+  static const profile = 'pos-profile';
   static const dashboard = 'pos-dashboard';
   static const sell = 'pos-sell';
   static const sales = 'pos-sales';
@@ -139,6 +140,7 @@ class PosPagePermissions {
       navIndex: 17,
       cashierDefault: true,
     ),
+    PosPagePerm(page: profile, label: 'Profile & Company', navIndex: -1),
   ];
 
   static PosPagePerm? byNavIndex(int index) {
@@ -184,7 +186,9 @@ class PosPagePermissions {
       if (item is! Map) continue;
       final page = (item['page'] ?? '').toString().trim().toLowerCase();
       if (page.isEmpty) continue;
-      final canView = item['canView'] != false;
+      final canView = page == profile
+          ? item['canView'] == true
+          : item['canView'] != false;
       if (!canView) continue;
       out.add(page);
       // Legacy aliases from older seeds / web roles.

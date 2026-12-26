@@ -4,6 +4,11 @@ import '../core/config/app_config.dart';
 import '../core/network/api_client.dart';
 import '../models/auth_models.dart';
 
+typedef ProductCatalog = ({
+  List<Map<String, dynamic>> active,
+  List<Map<String, dynamic>> inactive,
+});
+
 /// Complete POS & Warehouse HTTP client mirroring `accounting-desktop/src/pos-api.cjs`
 /// and `accounting-desktop/src/sales-api.cjs`.
 class PosApiService {
@@ -170,60 +175,68 @@ class PosApiService {
   /// Fetches warehouse products. When [locationId] is set, uses `scope=company`
   /// so the full catalog is returned with **location stock** overlaid onto
   /// `currentStock` / `availableStock` (same as web warehouse location view).
-  Future<ApiResponse<List<Map<String, dynamic>>>> fetchAllProducts(
+  Future<ApiResponse<ProductCatalog>> fetchAllProducts(
     String token, {
     String? locationId,
   }) async {
     final all = <Map<String, dynamic>>[];
     final loc = (locationId ?? '').trim();
     const pageLimit = 200;
-    // Enough pages for large catalogs (e.g. 22k+ products).
-    for (var page = 1; page <= 500; page += 1) {
+    final inactive = <Map<String, dynamic>>[];
+    final ids = <String>{};
+    int? expected;
+    const incomplete = ApiResponse<ProductCatalog>(
+      success: false,
+      retryable: true,
+      message: 'Product download incomplete. Retry Get from Cloud.',
+    );
+    for (var page = 1; ; page++) {
       final res = await _api.authRequest(
         token,
         'GET',
         '/api/warehouse/products${_qs({
+          // Bulk imports share timestamps. Page by a unique key on both clients.
+          'includeInactiveIds': true,
+          'sortBy': 'id',
+          'sortOrder': 'asc',
           'limit': pageLimit,
           'page': page,
           if (loc.isNotEmpty) 'locationId': loc,
           if (loc.isNotEmpty) 'scope': 'company',
         })}',
+        unwrapData: false,
       );
       if (!res.success) {
-        if (page == 1) {
-          final fallback = await searchProducts(
-            token,
-            limit: 2000,
-            locationId: loc.isEmpty ? null : loc,
-          );
-          final list = _extractList(fallback.data);
-          return ApiResponse(
-            success: fallback.success,
-            status: fallback.status,
-            message: fallback.message,
-            data: list,
-          );
-        }
-        break;
+        return ApiResponse(
+          success: false,
+          status: res.status,
+          message: 'Product page $page failed: ${res.message}',
+        );
       }
-      final rows = _extractList(res.data);
-      all.addAll(rows);
-      if (rows.length < pageLimit) break;
+      final body = res.data;
+      if (body is! Map || body['data'] is! List) return incomplete;
+      if (page == 1) inactive.addAll(_extractList(body['inactiveProducts']));
+      final meta = body['pagination'];
+      if (meta is! Map || meta['page'] != page || meta['total'] is! int) {
+        return incomplete;
+      }
+      expected ??= meta['total'] as int;
+      if (expected != meta['total'] || expected < 0) return incomplete;
+      final rows = _extractList(body);
+      if (rows.length != (body['data'] as List).length) return incomplete;
+      for (final row in rows) {
+        final id = (row['id'] ?? row['_id'] ?? '').toString().trim();
+        if (id.isEmpty || !ids.add(id)) return incomplete;
+        all.add(row);
+      }
+      if (ids.length == expected && meta['hasNext'] != true) {
+        inactive.removeWhere((row) => ids.contains(row['id']));
+        return ApiResponse(success: true, data: (active: all, inactive: inactive));
+      }
+      if (rows.isEmpty || ids.length >= expected || meta['hasNext'] == false) {
+        return incomplete;
+      }
     }
-    if (all.isEmpty) {
-      final fallback = await searchProducts(
-        token,
-        limit: 2000,
-        locationId: loc.isEmpty ? null : loc,
-      );
-      return ApiResponse(
-        success: fallback.success,
-        status: fallback.status,
-        message: fallback.message,
-        data: _extractList(fallback.data),
-      );
-    }
-    return ApiResponse(success: true, data: all);
   }
 
   /// Full company category catalog. Flat list includes every parent and child
@@ -322,6 +335,13 @@ class PosApiService {
         body: body,
       );
 
+  Future<ApiResponse<dynamic>> deleteSale(String token, String id) =>
+      _api.authRequest(
+        token,
+        'DELETE',
+        '/api/pos/sales/${Uri.encodeComponent(id)}',
+      );
+
   Future<ApiResponse<dynamic>> convertSaleToInvoice(
     String token,
     String id, [
@@ -369,6 +389,11 @@ class PosApiService {
       _api.authRequest(token, 'GET', '/api/pos/returns${_qs(query)}');
 
   // ─── Customers & Suppliers ─────────────────────────────────────────────────
+  Future<ApiResponse<dynamic>> customerCredit(String token) => _api.authRequest(
+    token, 'GET', '/api/warehouse/customers/pos-credit',
+    timeout: const Duration(seconds: 5),
+  );
+
   Future<ApiResponse<List<Map<String, dynamic>>>> fetchAllCustomers(
     String token,
   ) async {

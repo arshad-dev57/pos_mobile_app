@@ -1,3 +1,4 @@
+import '../core/utils/party_search.dart';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/optical_customer_form.dart';
@@ -156,6 +157,8 @@ class CustReturnRow {
 }
 
 class PosCustomer {
+  final List<Object?> extraSearchFields;
+  final List<Object?> extraPhones;
   String id;
   String name;
   String phone;
@@ -179,6 +182,8 @@ class PosCustomer {
   List<CustReturnRow> returns;
 
   PosCustomer({
+    this.extraSearchFields = const [],
+    this.extraPhones = const [],
     required this.id,
     required this.name,
     this.phone = '',
@@ -246,7 +251,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
   }
 
   Future<void> _loadCustomers() async {
-    final rows = await PosDataService.instance.loadCustomers();
+    final rows = await PosDataService.instance.loadCustomers(limit: null, refreshCredit: true);
     if (!mounted || rows.isEmpty) return;
     setState(() {
       _customers
@@ -254,6 +259,8 @@ class _CustomersScreenState extends State<CustomersScreen> {
         ..addAll(
           rows.map(
             (c) => PosCustomer(
+              extraSearchFields: [c['code'], c['address'], c['city']],
+              extraPhones: [c['mobile'], c['alternatePhone']],
               id: (c['id'] ?? c['_id'] ?? '').toString(),
               name: (c['name'] ?? 'Customer').toString(),
               phone: (c['phone'] ?? '').toString(),
@@ -266,6 +273,16 @@ class _CustomersScreenState extends State<CustomersScreen> {
               creditPolicy: (c['creditPolicy'] ?? 'WARN').toString(),
               points: double.tryParse('${c['points'] ?? 0}') ?? 0,
               storeCredit: double.tryParse('${c['storeCredit'] ?? 0}') ?? 0,
+              activity: [
+                for (final inv in (c['posCreditInvoices'] as List? ?? const []).whereType<Map>())
+                  CustLedger(
+                    date: DateTime.tryParse('${inv['createdAt']}')?.toLocal() ?? DateTime.now(),
+                    label: 'Sale on account',
+                    reference: '${inv['reference']}',
+                    kind: 'ACCOUNT',
+                    amount: (inv['charge'] as num).toDouble() - (inv['refunded'] as num).toDouble(),
+                  ),
+              ]..sort((a, b) => b.date.compareTo(a.date)),
               accountBalance:
                   double.tryParse('${c['accountBalance'] ?? 0}') ?? 0,
               receivableAmount:
@@ -292,15 +309,20 @@ class _CustomersScreenState extends State<CustomersScreen> {
   }
 
   List<PosCustomer> get _visible {
+    final search = PartySearch(_search);
+    final optical = AuthController.instance.isOpticalPos;
     return _customers.where((r) {
       final b = r;
       if (_filter == 'owes' && b.accountBalance <= 0.009) return false;
       if (_filter == 'credit' && b.storeCredit <= 0.009) return false;
       if (_filter == 'points' && b.points <= 0) return false;
       if (_search.isEmpty) return true;
-      final hay = '${r.name} ${r.phone} ${r.email} ${r.companyName}'
-          .toLowerCase();
-      return hay.contains(_search);
+      return search.matches([
+        r.name, r.email, r.companyName, r.customerNumber, r.taxId, r.notes,
+        if (optical) OpticalCustomerFormState.summary(r.opticalProfile),
+        if (optical) r.opticalProfile?['doctorName'],
+        ...r.extraSearchFields,
+      ], phones: [r.phone, ...r.extraPhones]);
     }).toList();
   }
 
@@ -420,7 +442,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                 onChanged: (v) =>
                     setState(() => _search = v.trim().toLowerCase()),
                 decoration: const InputDecoration(
-                  hintText: 'Name, phone, email or company',
+                  hintText: 'Name, phone, email or customer no.',
                   hintStyle: TextStyle(fontSize: 14),
                   border: InputBorder.none,
                 ),
@@ -1326,9 +1348,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final idCtrl = TextEditingController(
       text: previewNumber.isEmpty ? 'Auto-generated' : previewNumber,
     );
-    final receivableSeed = c == null
-        ? 0.0
-        : (c.accountBalance > 0.009 ? c.accountBalance : c.receivableAmount);
+    final receivableSeed = c?.receivableAmount ?? 0.0;
     final receivableCtrl = TextEditingController(
       text: receivableSeed.toStringAsFixed(2),
     );
@@ -1668,7 +1688,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                       : target.notes;
                                   target.creditLimit = limit;
                                   target.creditPolicy = policy;
-                                  target.accountBalance = receivable;
+                                  target.accountBalance += receivable - target.receivableAmount;
                                   target.receivableAmount = receivable;
                                   if (opticalProfile != null) {
                                     target.opticalProfile = opticalProfile;

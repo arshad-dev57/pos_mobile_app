@@ -1,3 +1,4 @@
+import '../widgets/profile_avatar.dart';
 import '../models/sales_overview.dart';
 import '../widgets/sales_total.dart';
 import '../services/whatsapp_share_service.dart';
@@ -643,29 +644,34 @@ class _Sidebar extends StatelessWidget {
                           Expanded(
                             child: InkWell(
                               borderRadius: BorderRadius.circular(8),
-                              onTap: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => const ProfileScreen(),
-                                  ),
-                                );
-                              },
+                              onTap: !AuthController.instance.canOpenProfile
+                                  ? null
+                                  : () {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => const ProfileScreen(),
+                                        ),
+                                      );
+                                    },
                               child: Row(
                                 children: [
-                                  Container(
-                                    width: 38,
-                                    height: 38,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: _sideBlueSoft,
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      initials.isEmpty ? 'U' : initials,
-                                      style: const TextStyle(
-                                        color: _sideBlue,
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 13,
+                                  ProfileAvatar(
+                                    size: 38,
+                                    fallback: Container(
+                                      width: 38,
+                                      height: 38,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: _sideBlueSoft,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        initials.isEmpty ? 'U' : initials,
+                                        style: const TextStyle(
+                                          color: _sideBlue,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1129,24 +1135,33 @@ class _TopBar extends StatelessWidget {
               IconButton(
                 tooltip: context.t('Menu'),
                 onPressed: wide
-                    ? () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const ProfileScreen(),
-                        ),
-                      )
+                    ? !auth.canOpenProfile
+                          ? null
+                          : () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const ProfileScreen(),
+                              ),
+                            )
                     : onMenu,
-                icon: const Icon(
-                  Icons.storefront_outlined,
-                  color: Color(0xff0075ce),
+                icon: ProfileAvatar(
+                  size: 32,
+                  fallback: const Icon(
+                    Icons.storefront_outlined,
+                    color: Color(0xff0075ce),
+                  ),
                 ),
               ),
               Expanded(
                 child: InkWell(
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const ProfileScreen()),
-                  ),
+                  onTap: !auth.canOpenProfile
+                      ? null
+                      : () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const ProfileScreen(),
+                          ),
+                        ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1300,20 +1315,27 @@ class _TopBar extends StatelessWidget {
                   .map((p) => p[0].toUpperCase())
                   .join();
               return GestureDetector(
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ProfileScreen()),
-                  );
-                },
-                child: CircleAvatar(
-                  radius: 21,
-                  backgroundColor: const Color(0xFF111111),
-                  child: Text(
-                    initials.isEmpty ? 'U' : initials,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13.5,
+                onTap: !AuthController.instance.canOpenProfile
+                    ? null
+                    : () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const ProfileScreen(),
+                          ),
+                        );
+                      },
+                child: ProfileAvatar(
+                  size: 42,
+                  fallback: CircleAvatar(
+                    radius: 21,
+                    backgroundColor: const Color(0xFF111111),
+                    child: Text(
+                      initials.isEmpty ? 'U' : initials,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
                     ),
                   ),
                 ),

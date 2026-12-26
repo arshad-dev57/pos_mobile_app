@@ -4,7 +4,7 @@ class AppConfig {
   static const String localApiUrl = 'http://localhost:5000';
   static const String liveApiUrl =
       'https://accountbackend-production-eaf5.up.railway.app';
-  static const String defaultApiUrl = liveApiUrl;
+  static const String defaultApiUrl = localApiUrl;
 
   static const String _envApiUrl = String.fromEnvironment(
     'API_URL',

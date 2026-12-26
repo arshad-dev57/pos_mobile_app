@@ -463,7 +463,7 @@ class PosReceiptPaper extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${item.name} x${_qty(item.qty)}',
+                          '${item.name} x${_qty(item.qty)} ${item.unitName}',
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -733,7 +733,7 @@ class ReceiptService {
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
                         pw.Text(
-                          '${item.name} x${qtyStr(item.qty)}',
+                          '${item.name} x${qtyStr(item.qty)} ${item.unitName}',
                           style: const pw.TextStyle(fontSize: 8),
                         ),
                         if (t.showSku && item.sku.isNotEmpty)

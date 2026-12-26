@@ -8,6 +8,7 @@ import '../core/storage/auth_store.dart';
 import '../models/auth_models.dart';
 import '../services/backend_api_service.dart';
 import '../services/pos_api_service.dart';
+import '../services/master_sync_service.dart';
 import '../services/pos_data_service.dart';
 
 enum LoginOutcome {
@@ -78,6 +79,14 @@ class AuthController extends ChangeNotifier {
   Map<String, dynamic>? get currentUser => _session?.user;
   String get activeCompanyId =>
       resolveCompanyId(_session?.user, _session);
+
+  bool get canOpenProfile => canViewPosPage(PosPagePermissions.profile);
+
+  String? get profilePhotoKey {
+    final id = _currentUserId(currentUser);
+    if (id.isEmpty) return null;
+    return 'profilePhoto.${Uri.encodeComponent(activeCompanyId)}.${Uri.encodeComponent(id)}';
+  }
 
   void clearError() {
     if (_errorMessage != null) {
@@ -183,6 +192,10 @@ class AuthController extends ChangeNotifier {
   bool canViewPosPage(String page, [Map<String, dynamic>? user]) {
     final u = user ?? _session?.user;
     if (u == null) return false;
+    if (page.trim().toLowerCase() == PosPagePermissions.profile) {
+      return isAdminUser(u) ||
+          grantedPosPages(u).contains(PosPagePermissions.profile);
+    }
     if (isAdminUser(u) || isManagerUser(u)) return true;
     final key = page.trim().toLowerCase();
     if (key.isEmpty) return false;
@@ -347,6 +360,7 @@ class AuthController extends ChangeNotifier {
     final locId = _locationIdFromShift(shift);
     await _syncCatalogAfterLogin(
       valid.accessToken,
+      online: !access.offline,
       locationId: locId,
     );
     if (shift != null && shift['status'] == 'Open') {
@@ -624,6 +638,9 @@ class AuthController extends ChangeNotifier {
       'company': {
         ...existingCompany,
         ...company.toJson(),
+        if (company.logo.trim().isEmpty &&
+            (existingCompany['id'] ?? existingCompany['_id']) == companyId)
+          'logo': existingCompany['logo'] ?? '',
         'id': companyId,
       },
       'organizationName': company.name.isNotEmpty
@@ -645,6 +662,9 @@ class AuthController extends ChangeNotifier {
       'company': {
         ...enrichedCompany,
         ...company.toJson(),
+        if (company.logo.trim().isEmpty &&
+            (enrichedCompany['id'] ?? enrichedCompany['_id']) == companyId)
+          'logo': enrichedCompany['logo'] ?? '',
         'id': companyId,
         'posMode': company.posMode,
       },
@@ -707,7 +727,7 @@ class AuthController extends ChangeNotifier {
     // Hydrate shift BEFORE catalog so live warehouse seed gets locationId.
     final existingShift = await _hydrateShiftFromServer(token, boundUser);
     final locId = _locationIdFromShift(existingShift);
-    await _syncCatalogAfterLogin(token, locationId: locId);
+    await _syncCatalogAfterLogin(token, online: !access.offline, locationId: locId);
     notifyListeners();
     if (existingShift != null && existingShift['status'] == 'Open') {
       return AuthActionResult(
@@ -802,13 +822,14 @@ class AuthController extends ChangeNotifier {
     return '';
   }
 
-  /// Splash / login / session restore: push non-sale queues only.
-  /// Never pulls inventory — products load only via Settings → Load MJ menu.
+  /// Refresh the retail catalog before opening the POS. Restaurant menus
+  /// are managed locally and should not be replaced by warehouse products.
   Future<void> _syncCatalogAfterLogin(
     String token, {
+    required bool online,
     String? locationId,
   }) async {
-    if (token.trim().isEmpty || !_masterSqlite.isOpen) return;
+    if (!online || token.trim().isEmpty || !_masterSqlite.isOpen) return;
     try {
       await PrintPreferenceService.instance.sync(token);
     } catch (err) {
@@ -818,11 +839,23 @@ class AuthController extends ChangeNotifier {
       await PosDataService.instance.pushAllPendingLocalData(
         tokenOverride: token,
       );
-      debugPrint(
-        '[pos] splash/login sync — operational queues only (no inventory pull)',
-      );
     } catch (err) {
       debugPrint('[pos] login pending push skipped: $err');
+    }
+    if (resolvePosMode() != 'retail') return;
+    try {
+      await PosDataService.instance.loadCategories(forceRefresh: true);
+    } catch (err) {
+      debugPrint('[pos] using cached categories: $err');
+    }
+    try {
+      await MasterSyncService.instance.refreshCatalog(
+        token,
+        locationId: locationId,
+        forceFull: true,
+      );
+    } catch (err) {
+      debugPrint('[pos] using cached products: $err');
     }
   }
 

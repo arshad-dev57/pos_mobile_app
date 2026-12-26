@@ -359,6 +359,14 @@ class _ItemUnitsState extends State<ItemUnits> {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Row(children: [select(true), const SizedBox(width: 10), select(false)]),
+      if (o.stock.toLowerCase() == 'pcs' && o.stock == o.sale)
+        TextButton.icon(
+          icon: const Icon(Icons.inventory_2_outlined, size: 18),
+          label: const Text('Sell by piece and pack'),
+          onPressed: () => update(() {
+            o.sale = 'Pack';
+          }, reset: true),
+        ),
       if (o.stock != o.sale) ...[
         const SizedBox(height: 12),
         TextFormField(
@@ -369,7 +377,12 @@ class _ItemUnitsState extends State<ItemUnits> {
             border: const OutlineInputBorder(),
           ),
           onChanged: (_) => update(() {}),
-          validator: (_) => o.factor > 0 && o.factor.isFinite
+          validator: (_) =>
+              o.stock.toLowerCase() == 'pcs' &&
+                  o.sale.toLowerCase() == 'pack' &&
+                  (o.factor < 2 || o.factor % 1 != 0)
+              ? 'Enter at least 2 whole pieces per pack'
+              : o.factor > 0 && o.factor.isFinite
               ? null
               : 'Enter a positive conversion quantity',
         ),
@@ -379,7 +392,11 @@ class _ItemUnitsState extends State<ItemUnits> {
           builder: (_, value, child) {
             final price = double.tryParse(value.text) ?? 0;
             return Text(
-              o.factor > 0
+              o.stock.toLowerCase() == 'pcs' &&
+                      o.factor > 1 &&
+                      o.factor % 1 == 0
+                  ? 'New Sale offers both units\nRs ${(price / o.factor).toStringAsFixed(2)} / ${o.stock}  ·  Rs ${price.toStringAsFixed(2)} / ${o.sale}'
+                  : o.factor > 0
                   ? 'Rs ${(price / o.factor).toStringAsFixed(4)} / ${o.stock}  ·  Rs ${price.toStringAsFixed(2)} / ${o.sale}'
                   : 'Enter the quantity to convert the price',
             );

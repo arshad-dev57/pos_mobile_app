@@ -1,3 +1,5 @@
+import '../services/product_share.dart';
+import '../widgets/supplier_picker.dart';
 import '../widgets/item_options.dart';
 import '../core/utils/product_uom.dart';
 import 'package:intl/intl.dart';
@@ -44,6 +46,17 @@ String _pkr(double v) {
 }
 
 class PosProductItem {
+  String unitPriceLabel(String price) {
+    if (!hasPieceSales({
+      'stockUnitName': stockUnit,
+      'salesUnitName': salesUnit,
+      'salesConversionFactor': saleFactor,
+    })) {
+      return price;
+    }
+    return '$price / $salesUnit (${saleFactor.toInt()} $stockUnit)';
+  }
+
   String id;
   String name;
   String sku;
@@ -748,7 +761,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
-                                _money.format(p.sellingPrice),
+                                p.unitPriceLabel(_money.format(p.sellingPrice)),
                                 style: const TextStyle(
                                   color: _ink,
                                   fontSize: 15,
@@ -863,6 +876,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       ],
                     ),
                   ),
+                  Builder(
+                    builder: (ctx) => IconButton(
+                      tooltip: 'Share item',
+                      icon: const Icon(Icons.share_outlined, size: 20),
+                      onPressed: () => shareProduct(
+                        ctx,
+                        p.name,
+                        p.unitPriceLabel(_pkr(p.sellingPrice)),
+                        p.image,
+                      ),
+                    ),
+                  ),
                   IconButton(
                     tooltip: 'Edit Item',
                     icon: const Icon(
@@ -943,7 +968,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     DataCell(
                       Text(p.supplierName.isEmpty ? '—' : p.supplierName),
                     ),
-                    DataCell(Text(_pkr(p.sellingPrice))),
+                    DataCell(Text(p.unitPriceLabel(_pkr(p.sellingPrice)))),
                     DataCell(
                       Text(
                         p.wholesalePrice > 0 && p.minWholesaleQty > 0
@@ -987,6 +1012,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          Builder(
+                            builder: (ctx) => IconButton(
+                              tooltip: 'Share item',
+                              icon: const Icon(Icons.share_outlined, size: 20),
+                              onPressed: () => shareProduct(
+                                ctx,
+                                p.name,
+                                p.unitPriceLabel(_pkr(p.sellingPrice)),
+                                p.image,
+                              ),
+                            ),
+                          ),
                           _iconBtn(
                             Icons.edit_outlined,
                             () => _openProductForm(p),
@@ -1695,17 +1732,6 @@ class _ProductFormPageState extends State<ProductFormPage> {
           'name': _subCategory.isEmpty ? _subCategoryId : _subCategory,
         },
     ]);
-    final supplierNames = <String>[];
-    for (final s in _suppliers) {
-      final name = s['name'] ?? '';
-      if (name.isNotEmpty && !supplierNames.contains(name)) {
-        supplierNames.add(name);
-      }
-    }
-    if (_supplier.isNotEmpty && !supplierNames.contains(_supplier)) {
-      supplierNames.insert(0, _supplier);
-    }
-
     final costVal = double.tryParse(_costCtrl.text.trim()) ?? 0;
     final sellVal = double.tryParse(_sellCtrl.text.trim()) ?? 0;
     final profit = sellVal - costVal * _options.factor;
@@ -2229,21 +2255,31 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             ),
                           ],
                         ),
-                        _dropdown(
-                          'Supplier',
-                          supplierNames.contains(_supplier) ? _supplier : null,
-                          supplierNames,
-                          (v) => setState(() {
-                            _supplier = v ?? '';
-                            final match = _suppliers.where(
-                              (s) => s['name'] == _supplier,
+                        InkWell(
+                          onTap: () async {
+                            final choice = await pickSupplier(
+                              context,
+                              _suppliers,
+                              _supplierId,
                             );
-                            _supplierId = match.isNotEmpty
-                                ? match.first['id']!
-                                : '';
-                          }),
-                          hint: 'Select supplier (optional)...',
-                          bottomPadding: 0,
+                            if (choice == null || !mounted) return;
+                            setState(() {
+                              _supplier = choice['name'] ?? '';
+                              _supplierId = choice['id'] ?? '';
+                            });
+                          },
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'Supplier',
+                              border: OutlineInputBorder(),
+                              suffixIcon: Icon(Icons.arrow_drop_down),
+                            ),
+                            child: Text(
+                              _supplier.isEmpty
+                                  ? 'Select supplier (optional)...'
+                                  : _supplier,
+                            ),
+                          ),
                         ),
                       ],
                     ),

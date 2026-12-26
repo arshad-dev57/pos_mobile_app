@@ -1,3 +1,4 @@
+import '../widgets/profile_avatar.dart';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
@@ -7,14 +8,47 @@ import 'package:bisonstechs_pos_mobile/screens/shift_actions.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:flutter/material.dart';
 
-class ProfileScreen extends StatefulWidget {
+class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
-
   @override
-  State<ProfileScreen> createState() => _ProfileScreenState();
+  Widget build(BuildContext context) {
+    final auth = AuthController.instance;
+    return ListenableBuilder(
+      listenable: auth,
+      builder: (context, _) {
+        if (!auth.canOpenProfile) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: const Center(child: Text('Profile access disabled')),
+          );
+        }
+        return const DefaultTabController(
+          length: 2,
+          child: Scaffold(
+            body: TabBarView(children: [_PersonalProfile(), CompanyScreen()]),
+            bottomNavigationBar: SafeArea(
+              child: TabBar(
+                tabs: [
+                  Tab(text: 'Profile'),
+                  Tab(text: 'Company'),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
-class _ProfileScreenState extends State<ProfileScreen> {
+class _PersonalProfile extends StatefulWidget {
+  const _PersonalProfile();
+
+  @override
+  State<_PersonalProfile> createState() => _PersonalProfileState();
+}
+
+class _PersonalProfileState extends State<_PersonalProfile> {
   static const _ink = Color(0xff393c50);
   static const _hint = Color(0xff797f95);
   static const _blue = Color(0xff146bb5);
@@ -59,8 +93,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   void _fillForm(Map<String, dynamic> profile) {
     final user = AuthController.instance.currentUser ?? const {};
-    _firstName.text =
-        (profile['firstName'] ?? user['firstName'] ?? '').toString();
+    _firstName.text = (profile['firstName'] ?? user['firstName'] ?? '')
+        .toString();
     _lastName.text = (profile['lastName'] ?? user['lastName'] ?? '').toString();
     _email.text = (profile['email'] ?? user['email'] ?? '').toString();
     _phone.text =
@@ -149,17 +183,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
           .trim(),
     });
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Profile updated')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Profile updated')));
     await _loadData();
   }
 
   String get _displayName {
-    final full = [_firstName.text, _lastName.text]
-        .where((e) => e.trim().isNotEmpty)
-        .join(' ')
-        .trim();
+    final full = [
+      _firstName.text,
+      _lastName.text,
+    ].where((e) => e.trim().isNotEmpty).join(' ').trim();
     if (full.isNotEmpty) return full;
     final user = AuthController.instance.currentUser ?? const {};
     return (user['name'] ?? user['email'] ?? 'User').toString();
@@ -172,26 +206,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _panel(Widget child) => Card(
-        margin: EdgeInsets.zero,
-        color: Colors.white,
-        surfaceTintColor: Colors.white,
-        shadowColor: Colors.black38,
-        elevation: 3,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-        clipBehavior: Clip.antiAlias,
-        child: child,
-      );
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
 
   InputDecoration _dec(String label) => InputDecoration(
-        labelText: label,
-        filled: true,
-        fillColor: const Color(0xfff7fbff),
-        labelStyle: const TextStyle(color: _hint, fontSize: 13),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
-          borderSide: BorderSide.none,
-        ),
-      );
+    labelText: label,
+    filled: true,
+    fillColor: const Color(0xfff7fbff),
+    labelStyle: const TextStyle(color: _hint, fontSize: 13),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(9),
+      borderSide: BorderSide.none,
+    ),
+  );
 
   Widget _infoRow(String label, String value) {
     return Padding(
@@ -250,20 +284,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final user = auth.currentUser ?? const <String, dynamic>{};
     final role = (user['role'] ?? 'Cashier').toString();
     final warehouse =
-        (user['warehouseName'] ?? user['warehouse']?['name'] ?? 'All Warehouses')
+        (user['warehouseName'] ??
+                user['warehouse']?['name'] ??
+                'All Warehouses')
             .toString();
-    final company = _asMap(_profile['company']);
-    final companyName = (company['name'] ??
-            _profile['organizationName'] ??
-            user['organizationName'] ??
-            user['companyName'] ??
-            'Company')
-        .toString();
     final terminalMap = _activeShift?['terminal'] is Map
         ? _activeShift!['terminal'] as Map
         : null;
-    final terminalName =
-        (terminalMap?['name'] ?? 'No active terminal').toString();
+    final terminalName = (terminalMap?['name'] ?? 'No active terminal')
+        .toString();
 
     return Scaffold(
       backgroundColor: const Color(0xffe5f3ff),
@@ -327,15 +356,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         padding: const EdgeInsets.all(16),
                         child: Row(
                           children: [
-                            CircleAvatar(
-                              radius: 32,
-                              backgroundColor: _blue,
-                              child: Text(
-                                _initials,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 20,
+                            ProfileAvatar(
+                              editable: true,
+                              size: 64,
+                              fallback: CircleAvatar(
+                                radius: 32,
+                                backgroundColor: _blue,
+                                child: Text(
+                                  _initials,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 20,
+                                  ),
                                 ),
                               ),
                             ),
@@ -477,73 +510,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     const SizedBox(height: 12),
                     _panel(
-                      InkWell(
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const CompanyScreen(),
-                            ),
-                          );
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 42,
-                                height: 42,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: _blueSoft,
-                                  borderRadius: BorderRadius.circular(9),
-                                ),
-                                child: const Icon(
-                                  Icons.apartment_rounded,
-                                  color: _blue,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      context.t('Company'),
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: _hint,
-                                      ),
-                                    ),
-                                    Text(
-                                      companyName,
-                                      style: const TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w700,
-                                        color: _ink,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Text(
-                                context.t('View company'),
-                                style: const TextStyle(
-                                  color: _blue,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              const Icon(
-                                Icons.chevron_right_rounded,
-                                color: _hint,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _panel(
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
                         child: Column(
@@ -581,8 +547,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                           color: Color(0xffd7e8f7),
                                         ),
                                         shape: RoundedRectangleBorder(
-                                          borderRadius:
-                                              BorderRadius.circular(9),
+                                          borderRadius: BorderRadius.circular(
+                                            9,
+                                          ),
                                         ),
                                       ),
                                       child: const Text('Suspend shift'),
@@ -601,8 +568,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                         backgroundColor: _ink,
                                         foregroundColor: Colors.white,
                                         shape: RoundedRectangleBorder(
-                                          borderRadius:
-                                              BorderRadius.circular(9),
+                                          borderRadius: BorderRadius.circular(
+                                            9,
+                                          ),
                                         ),
                                       ),
                                       child: const Text('Close shift'),

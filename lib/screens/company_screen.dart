@@ -1,8 +1,11 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/i18n/locale_controller.dart';
 import 'package:bisonstechs_pos_mobile/models/auth_models.dart';
 import 'package:bisonstechs_pos_mobile/services/backend_api_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
+import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
 import 'package:flutter/material.dart';
 
 class CompanyScreen extends StatefulWidget {
@@ -22,6 +25,7 @@ class _CompanyScreenState extends State<CompanyScreen> {
   bool _saving = false;
   bool _editing = false;
   bool _canEdit = false;
+  String _logoDraft = '';
   Map<String, dynamic> _company = const {};
   List<CompanyOption> _companies = const [];
 
@@ -67,6 +71,7 @@ class _CompanyScreenState extends State<CompanyScreen> {
         (company['website'] ?? company['websiteLink'] ?? '').toString();
     _tax.text = (company['taxRegistrationNumber'] ?? '').toString();
     _businessType.text = (company['businessType'] ?? '').toString();
+    _logoDraft = (company['logo'] ?? '').toString();
   }
 
   Future<void> _loadData() async {
@@ -123,6 +128,61 @@ class _CompanyScreenState extends State<CompanyScreen> {
     }
   }
 
+  Future<void> _pickLogo() async {
+    final path = await PosImageHelper.pickImageWithSheet(
+      context,
+      hasExisting: _logoDraft.isNotEmpty,
+    );
+    if (path == null || !mounted) return;
+    if (path.isEmpty) {
+      setState(() => _logoDraft = '');
+      return;
+    }
+    try {
+      final bytes = await File(path).readAsBytes();
+      final b64 = base64Encode(bytes);
+      final lower = path.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : (lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
+      if (!mounted) return;
+      setState(() => _logoDraft = 'data:$mime;base64,$b64');
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not read selected image')),
+      );
+    }
+  }
+
+  Widget _buildLogo(String logo, String initials) {
+    final v = logo.trim();
+    if (v.startsWith('data:image/') && v.contains(',')) {
+      try {
+        final bytes = base64Decode(v.split(',').last);
+        return Image.memory(
+          bytes,
+          width: 64,
+          height: 64,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _logoFallback(initials),
+        );
+      } catch (_) {
+        return _logoFallback(initials);
+      }
+    }
+    if (v.startsWith('http://') || v.startsWith('https://')) {
+      return Image.network(
+        v,
+        width: 64,
+        height: 64,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _logoFallback(initials),
+      );
+    }
+    return _logoFallback(initials);
+  }
+
   Future<void> _save() async {
     final name = _name.text.trim();
     if (name.isEmpty) {
@@ -146,6 +206,7 @@ class _CompanyScreenState extends State<CompanyScreen> {
       'website': _website.text.trim(),
       'taxRegistrationNumber': _tax.text.trim(),
       'businessType': _businessType.text.trim(),
+      'logo': _logoDraft,
     });
     if (!mounted) return;
     setState(() => _saving = false);
@@ -258,7 +319,7 @@ class _CompanyScreenState extends State<CompanyScreen> {
     final plan = (_company['subscriptionPlan'] ?? '—').toString();
     final status = (_company['subscriptionStatus'] ?? '—').toString();
     final companyId = (_company['id'] ?? auth.activeCompanyId).toString();
-    final logo = (_company['logo'] ?? '').toString();
+    final logo = _editing ? _logoDraft : (_company['logo'] ?? '').toString();
     final initials = _name.text.trim().isEmpty
         ? 'C'
         : _name.text.trim()[0].toUpperCase();
@@ -324,18 +385,38 @@ class _CompanyScreenState extends State<CompanyScreen> {
                         padding: const EdgeInsets.all(16),
                         child: Row(
                           children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(12),
-                              child: logo.startsWith('http')
-                                  ? Image.network(
-                                      logo,
-                                      width: 64,
-                                      height: 64,
-                                      fit: BoxFit.cover,
-                                      errorBuilder: (_, _, _) =>
-                                          _logoFallback(initials),
-                                    )
-                                  : _logoFallback(initials),
+                            GestureDetector(
+                              onTap: _editing ? _pickLogo : null,
+                              child: Stack(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: _buildLogo(logo, initials),
+                                  ),
+                                  if (_editing)
+                                    Positioned(
+                                      right: 0,
+                                      bottom: 0,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(4),
+                                        decoration: BoxDecoration(
+                                          color: _blue,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: Colors.white,
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                        child: const Icon(
+                                          Icons.camera_alt_rounded,
+                                          size: 13,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
                             const SizedBox(width: 14),
                             Expanded(

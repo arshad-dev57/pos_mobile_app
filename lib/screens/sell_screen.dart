@@ -1,8 +1,10 @@
+import '../core/utils/catalog_search.dart';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 import '../widgets/sale_done_sheet.dart';
 import 'additional_charges_screen.dart';
 import 'invoice_checkout_screen.dart';
+import '../widgets/sale_discount_sheet.dart';
 import '../services/print_preference_service.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/pos_stock_policy.dart';
 import 'dart:async';
@@ -129,7 +131,13 @@ class CartLine {
   final double wholesalePrice;
   final double minWholesaleQty;
   bool manualPriceOverride;
-  double discountPct;
+  SaleDiscount discount;
+  double get discountPct => discount.percent
+      ? discount.value
+      : lineGross > 0
+      ? (discount.amount(lineGross) * 100 / lineGross).clamp(0.0, 100.0)
+      : 0;
+  set discountPct(double value) => discount = SaleDiscount(value);
   String unitName;
   final Map<String, dynamic>? productRaw;
   final DealSaleReference? deal;
@@ -146,12 +154,13 @@ class CartLine {
     this.wholesalePrice = 0,
     this.minWholesaleQty = 0,
     this.manualPriceOverride = false,
-    this.discountPct = 0,
+    double discountPct = 0,
     this.unitName = 'Pcs',
     this.productRaw,
     this.deal,
     this.fixedTotal,
-  }) : retailPrice = retailPrice ?? unitPrice;
+  }) : discount = SaleDiscount(discountPct),
+       retailPrice = retailPrice ?? unitPrice;
 
   bool get isWholesaleApplied =>
       !manualPriceOverride &&
@@ -168,8 +177,13 @@ class CartLine {
     }
   }
 
+  double get stockQuantity =>
+      qty * salesConversionFactor(productRaw ?? const {});
+
   double get lineGross => qty * unitPrice;
-  double get lineTotal => fixedTotal ?? lineGross * (1 - discountPct / 100);
+  double get lineTotal => fixedTotal ?? (discount.percent
+      ? lineGross * (1 - discountPct / 100)
+      : (lineGross - discount.amount(lineGross)).clamp(0.0, double.infinity));
 }
 
 // ── Dummy catalog ─────────────────────────────────────────────────────
@@ -477,7 +491,16 @@ class _SellScreenState extends State<SellScreen>
       final deal = DealSaleReference.fromJson(l['deal']);
       final product = products[id];
       final unit = (l['unitName'] ?? 'Pcs').toString();
-      if (id.isNotEmpty) _originalQty[id] = (_originalQty[id] ?? 0) + qty;
+      final factor = number(
+        l['conversionFactor'] ??
+            l['salesConversionFactor'] ??
+            product?['salesConversionFactor'],
+        1,
+      );
+      if (id.isNotEmpty) {
+        _originalQty[id] =
+            (_originalQty[id] ?? 0) + number(l['baseQuantity'], qty * factor);
+      }
       _cart.add(
         CartLine(
           id: 'edit-${_cart.length}',
@@ -598,7 +621,8 @@ class _SellScreenState extends State<SellScreen>
   }
 
   double _saleLimit(PosProduct product) {
-    final original = _originalQty[product.id] ?? 0;
+    final original =
+        (_originalQty[product.id] ?? 0) / salesConversionFactor(product.raw);
     final available = original > 0 && product.stock < 0 ? 0.0 : product.stock;
     return original +
         _stockPolicy.saleLimit(available, tracked: product.trackStock);
@@ -759,9 +783,14 @@ class _SellScreenState extends State<SellScreen>
     if (mounted) await _loadDeals();
   }
 
-  double _totalCartQty(String productId, {CartLine? excluding}) => _cart
-      .where((line) => line.productId == productId && line != excluding)
-      .fold(0.0, (total, line) => total + line.qty);
+  // Compare every line in stock units, then express the sum in the
+  // requested unit. A piece and a pack share the same inventory.
+  double _totalCartQty(PosProduct product, {CartLine? excluding}) {
+    final base = _cart
+        .where((l) => l.productId == product.id && l != excluding)
+        .fold<double>(0, (n, l) => n + l.stockQuantity);
+    return base / salesConversionFactor(product.raw);
+  }
 
   Future<void> _addDeal(PosDeal deal) async {
     if (_addingDeal || _openingCheckout) return;
@@ -787,7 +816,7 @@ class _SellScreenState extends State<SellScreen>
           _toast('Use a whole quantity for ${product.name}');
           return;
         }
-        if (_totalCartQty(product.id) + item.quantity >
+        if (_totalCartQty(product) + item.quantity >
             _saleLimit(product) + 1e-9) {
           _toast('Insufficient stock for ${product.name}');
           return;
@@ -906,13 +935,80 @@ class _SellScreenState extends State<SellScreen>
     return u.isEmpty ? text : '$text $u';
   }
 
+  String _catalogStock(PosProduct product) {
+    if (!hasPieceSales(product.raw)) {
+      return _formatSellQty(product.stock, product.salesUnit);
+    }
+    final factor = salesConversionFactor(product.raw);
+    final pieces = (product.stock * factor).round();
+    final packs = pieces ~/ factor.toInt();
+    final loose = pieces % factor.toInt();
+    if (pieces <= 0 || packs == 0) return '$pieces Pcs';
+    return '$packs ${product.salesUnit}${loose > 0 ? " + $loose Pcs" : ""}';
+  }
+
+  Future<PosProduct?> _chooseSaleUnit(PosProduct pack) {
+    final piece = _mapProduct(pieceSaleProduct(pack.raw));
+    return showModalBottomSheet<PosProduct>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                pack.name,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                '1 ${pack.salesUnit} = ${_formatSellQty(salesConversionFactor(pack.raw), piece.salesUnit)}',
+              ),
+            ),
+            for (final choice in [piece, pack])
+              Builder(
+                builder: (_) {
+                  final available = _saleLimit(choice) - _totalCartQty(choice);
+                  final enabled = available + 1e-9 >= 1;
+                  return ListTile(
+                    enabled: enabled,
+                    leading: Icon(
+                      choice == piece
+                          ? Icons.sell_outlined
+                          : Icons.inventory_2_outlined,
+                    ),
+                    title: Text('Sell by ${choice.salesUnit}'),
+                    subtitle: available.isFinite
+                        ? Text(
+                            '${(available + 1e-9).floor().clamp(0, double.infinity)} available',
+                          )
+                        : null,
+                    trailing: Text(
+                      _pkr(choice.price),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    onTap: enabled ? () => Navigator.pop(ctx, choice) : null,
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _onProductTap(PosProduct p) async {
+    if (hasPieceSales(p.raw)) {
+      final choice = await _chooseSaleUnit(p);
+      if (!mounted || choice == null) return;
+      p = choice;
+    }
     if (_saleLimit(p) <= 0) {
       _toast('Out of stock: ${p.name}');
       return;
     }
     if (_invoiceMode) {
-      final available = _saleLimit(p) - _totalCartQty(p.id);
+      final available = _saleLimit(p) - _totalCartQty(p);
       final qty =
           _resolveUom(p).allowFractional && available > 0 && available < 1
           ? available
@@ -937,9 +1033,14 @@ class _SellScreenState extends State<SellScreen>
     _addToCart(p, picked.qty, unitPrice: picked.unitPrice);
   }
 
-  double _cartQtyForProduct(String productId) {
+  double _cartQtyForProduct(PosProduct p) {
     final existing = _cart
-        .where((l) => l.productId == productId && l.deal == null)
+        .where(
+          (l) =>
+              l.productId == p.id &&
+              l.unitName == p.salesUnit &&
+              l.deal == null,
+        )
         .toList();
     if (existing.isEmpty) return 0;
     return existing.first.qty;
@@ -949,19 +1050,29 @@ class _SellScreenState extends State<SellScreen>
     final next = _normalizeCartQty(qty);
     if (next <= 0) {
       final existing = _cart
-          .where((l) => l.productId == p.id && l.deal == null)
+          .where(
+            (l) =>
+                l.productId == p.id &&
+                l.unitName == p.salesUnit &&
+                l.deal == null,
+          )
           .toList();
       if (existing.isNotEmpty) _removeCartLine(existing.first);
       return;
     }
     final existing = _cart
-        .where((l) => l.productId == p.id && l.deal == null)
+        .where(
+          (l) =>
+              l.productId == p.id &&
+              l.unitName == p.salesUnit &&
+              l.deal == null,
+        )
         .toList();
     if (existing.isEmpty) {
       _addToCart(p, next);
       return;
     }
-    if (_totalCartQty(p.id, excluding: existing.first) + next >
+    if (_totalCartQty(p, excluding: existing.first) + next >
         _saleLimit(p) + 1e-9) {
       _toast('Only ${_formatSellQty(p.stock, p.salesUnit)} available');
       return;
@@ -982,7 +1093,7 @@ class _SellScreenState extends State<SellScreen>
       return;
     }
     if (_saleLimit(p).isFinite && addQty > 0) {
-      final currentInCart = _totalCartQty(p.id);
+      final currentInCart = _totalCartQty(p);
       final newTotal = currentInCart + addQty;
       if (newTotal > _saleLimit(p) + 1e-9) {
         _toast(
@@ -993,7 +1104,12 @@ class _SellScreenState extends State<SellScreen>
     }
     setState(() {
       final existing = _cart
-          .where((l) => l.productId == p.id && l.deal == null)
+          .where(
+            (l) =>
+                l.productId == p.id &&
+                l.unitName == p.salesUnit &&
+                l.deal == null,
+          )
           .toList();
       if (existing.isNotEmpty) {
         final nextQty = _normalizeCartQty(existing.first.qty + addQty);
@@ -1264,6 +1380,7 @@ class _SellScreenState extends State<SellScreen>
       'productName': l.name,
       'sku': l.sku ?? '',
       'quantity': l.qty,
+      'baseQuantity': l.stockQuantity,
       'unitPrice': l.unitPrice,
       'discountPct': l.discountPct,
       'total': l.lineTotal,
@@ -1368,7 +1485,7 @@ class _SellScreenState extends State<SellScreen>
           stock: inDeal ? (raw['stockQuantity'] as num).toDouble() : null,
         );
         final available = product.stock;
-        if (_totalCartQty(line.productId) > _saleLimit(product) + 1e-9) {
+        if (_totalCartQty(product) > _saleLimit(product) + 1e-9) {
           _toast(
             'Insufficient stock for "${line.name}" — only ${_formatSellQty(available, product.salesUnit)} available',
           );
@@ -1530,6 +1647,11 @@ class _SellScreenState extends State<SellScreen>
         MaterialPageRoute(
           builder: (routeContext) => StatefulBuilder(
             builder: (_, refresh) => InvoiceCheckoutScreen(
+              onDiscount: (i, discount) {
+                setState(() => _cart[i].discount = discount);
+                refresh(() {});
+              },
+              lineDiscounts: [for (final line in _cart) line.discount],
               onPrice: (i, price) {
                 setState(() {
                   final line = _cart[i];
@@ -1581,7 +1703,7 @@ class _SellScreenState extends State<SellScreen>
                   final raw = line.productRaw;
                   if (raw != null && delta > 0) {
                     final product = _mapProduct(raw);
-                    if (_totalCartQty(product.id, excluding: line) + next >
+                    if (_totalCartQty(product, excluding: line) + next >
                         _saleLimit(product) + 1e-9) {
                       _toast(
                         'Only ${_formatSellQty(product.stock, product.salesUnit)} available',
@@ -1966,7 +2088,12 @@ class _SellScreenState extends State<SellScreen>
         ? _weightQuickAmounts(uom.salesUnit)
         : const [1.0, 2.0, 3.0, 5.0, 10.0];
     final existing = _cart
-        .where((l) => l.productId == p.id && l.deal == null)
+        .where(
+          (l) =>
+              l.productId == p.id &&
+              l.unitName == p.salesUnit &&
+              l.deal == null,
+        )
         .toList();
     final seed = mode == 'edit'
         ? (initialQty ?? (existing.isNotEmpty ? existing.first.qty : 1))
@@ -2088,11 +2215,11 @@ class _SellScreenState extends State<SellScreen>
                       final q = _normalizeCartQty(
                         double.tryParse(qtyCtrl.text.trim()) ?? 0,
                       );
-                      if (q <= 0) {
+                      if (q <= 0 || (!uom.allowFractional && q % 1 != 0)) {
                         _toast('Enter a valid quantity in ${uom.salesUnit}');
                         return;
                       }
-                      if (q > maxQty) {
+                      if (q > maxQty + 1e-9) {
                         _toast(
                           'Only ${_formatSellQty(p.stock, uom.salesUnit)} available',
                         );
@@ -2149,7 +2276,7 @@ class _SellScreenState extends State<SellScreen>
       _removeCartLine(line);
       return;
     }
-    if (_totalCartQty(product.id, excluding: line) + qty >
+    if (_totalCartQty(product, excluding: line) + qty >
         _saleLimit(product) + 1e-9) {
       _toast(
         'Only ${_formatSellQty(product.stock, product.salesUnit)} available',
@@ -2177,9 +2304,7 @@ class _SellScreenState extends State<SellScreen>
           ? price.toStringAsFixed(0)
           : price.toStringAsFixed(2),
     );
-    final maxQty =
-        _saleLimit(p) -
-        (editing == null ? 0 : _totalCartQty(p.id, excluding: editing));
+    final maxQty = _saleLimit(p) - _totalCartQty(p, excluding: editing);
     final quick = uom.allowFractional
         ? _weightQuickAmounts(uom.salesUnit)
         : const [1.0, 2.0, 3.0, 5.0, 10.0];
@@ -2322,7 +2447,7 @@ class _SellScreenState extends State<SellScreen>
                         );
                         final price =
                             double.tryParse(priceCtrl.text.trim()) ?? p.price;
-                        if (q <= 0) {
+                        if (q <= 0 || (!uom.allowFractional && q % 1 != 0)) {
                           _toast('Enter a valid quantity in ${uom.salesUnit}');
                           return;
                         }
@@ -2330,7 +2455,7 @@ class _SellScreenState extends State<SellScreen>
                           _toast('Price cannot be negative');
                           return;
                         }
-                        if (q > maxQty) {
+                        if (q > maxQty + 1e-9) {
                           _toast(
                             'Only ${_formatSellQty(p.stock, uom.salesUnit)} of "${p.name}" available',
                           );
@@ -2384,7 +2509,11 @@ class _SellScreenState extends State<SellScreen>
         !(_isRestaurant && MjMenuSeed.isLegacyDealProduct(match.raw))) {
       final product = match;
       _searchCtrl.clear();
-      _addToCart(product, 1);
+      if (hasPieceSales(product.raw)) {
+        await _onProductTap(product);
+      } else {
+        _addToCart(product, 1);
+      }
     } else {
       _toast('No product for code: $trimmed');
     }
@@ -2864,7 +2993,7 @@ class _SellScreenState extends State<SellScreen>
 
   Widget _dealList() {
     final deals = _deals
-        .where((deal) => deal.label.toLowerCase().contains(_search))
+        .where((deal) => matchesCatalog(deal.label, _search))
         .toList();
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -2938,7 +3067,7 @@ class _SellScreenState extends State<SellScreen>
         separatorBuilder: (_, _) => const Divider(height: 1, indent: 78),
         itemBuilder: (_, i) {
           final p = products[i];
-          final qty = _cartQtyForProduct(p.id);
+          final qty = _cartQtyForProduct(p);
           final out = _saleLimit(p) <= 0;
           return InkWell(
             onTap: out ? null : () => _onProductTap(p),
@@ -2969,8 +3098,7 @@ class _SellScreenState extends State<SellScreen>
                         Text(
                           [
                             if (p.sku.isNotEmpty) p.sku,
-                            if (p.trackStock)
-                              'Stock: ${_formatSellQty(p.stock, p.salesUnit)}',
+                            if (p.trackStock) 'Stock: ${_catalogStock(p)}',
                           ].join(' · '),
                           style: const TextStyle(
                             fontSize: 12,
@@ -2978,7 +3106,7 @@ class _SellScreenState extends State<SellScreen>
                           ),
                         ),
                         Text(
-                          'Rs ${p.price.toStringAsFixed(p.price % 1 == 0 ? 0 : 2)}',
+                          'Rs ${p.price.toStringAsFixed(p.price % 1 == 0 ? 0 : 2)}${hasPieceSales(p.raw) ? " / ${p.salesUnit} · Pcs" : ""}',
                           style: const TextStyle(
                             color: _blue,
                             fontWeight: FontWeight.bold,
@@ -3028,14 +3156,13 @@ class _SellScreenState extends State<SellScreen>
           itemBuilder: (_, i) {
             final p = products[i];
             final out = _saleLimit(p) <= 0;
-            final qty = _cartQtyForProduct(p.id);
+            final qty = _cartQtyForProduct(p);
             final radius = BorderRadius.circular(9);
             return Tooltip(
               message: [
                 p.name,
                 p.sku,
-                if (p.trackStock)
-                  'Stock: ${_formatSellQty(p.stock, p.salesUnit)}',
+                if (p.trackStock) 'Stock: ${_catalogStock(p)}',
               ].join(' '),
               child: InkWell(
                 onTap: out ? null : () => _onProductTap(p),
@@ -3129,7 +3256,7 @@ class _SellScreenState extends State<SellScreen>
                     FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Text(
-                        'Rs ${p.price.toStringAsFixed(p.price % 1 == 0 ? 0 : 2)}',
+                        'Rs ${p.price.toStringAsFixed(p.price % 1 == 0 ? 0 : 2)}${hasPieceSales(p.raw) ? " / ${p.salesUnit} · Pcs" : ""}',
                         style: TextStyle(
                           fontSize: 14,
                           height: 1.35,
@@ -3447,6 +3574,14 @@ class _SellScreenState extends State<SellScreen>
                         fontSize: 13.5,
                       ),
                     ),
+                    if (!_isRestaurant)
+                      Text(
+                        line.unitName,
+                        style: const TextStyle(
+                          color: SellColors.muted,
+                          fontSize: 12,
+                        ),
+                      ),
                     if (line.isWholesaleApplied)
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -3525,14 +3660,18 @@ class _SellScreenState extends State<SellScreen>
                       ),
                     ),
                   ),
-                  _qtyBtn(
-                    Icons.add,
-                    () => setState(
-                      () => line.applyQtyPricing(
-                        _normalizeCartQty(line.qty + step),
-                      ),
-                    ),
-                  ),
+                  _qtyBtn(Icons.add, () {
+                    final next = _normalizeCartQty(line.qty + step);
+                    if (line.productRaw != null) {
+                      final product = _mapProduct(line.productRaw!);
+                      if (_totalCartQty(product, excluding: line) + next >
+                          _saleLimit(product) + 1e-9) {
+                        _toast('Not enough stock for another ${line.unitName}');
+                        return;
+                      }
+                    }
+                    setState(() => line.applyQtyPricing(next));
+                  }),
                   if (_isRestaurant) ...[
                     const SizedBox(width: 6),
                     Text(

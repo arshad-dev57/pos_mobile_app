@@ -1,3 +1,4 @@
+import '../core/utils/party_search.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
@@ -24,6 +25,8 @@ class SuppColors {
 
 // ── Model ─────────────────────────────────────────────────────────────
 class PosSupplier {
+  final List<Object?> extraSearchFields;
+  final List<Object?> extraPhones;
   String id;
   String name;
   String companyName;
@@ -42,6 +45,8 @@ class PosSupplier {
   String syncStatus; // SYNCED | PENDING | LOCAL
 
   PosSupplier({
+    this.extraSearchFields = const [],
+    this.extraPhones = const [],
     required this.id,
     required this.name,
     this.companyName = '',
@@ -103,6 +108,8 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         ..addAll(
           rows.map(
             (s) => PosSupplier(
+              extraSearchFields: [s['taxId'], s['supplierNumber']],
+              extraPhones: [s['mobile'], s['alternatePhone']],
               id: (s['id'] ?? s['_id'] ?? '').toString(),
               name: (s['name'] ?? 'Supplier').toString(),
               companyName: (s['companyName'] ?? '').toString(),
@@ -131,20 +138,16 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   List<PosSupplier> get _visible {
+    final search = PartySearch(_search);
     return _suppliers.where((r) {
       final status = r.status == 'inactive' ? 'inactive' : 'active';
       if (_filter != 'all' && status != _filter) return false;
       if (_search.isEmpty) return true;
-      final hay = [
-        r.name,
-        r.companyName,
-        r.phone,
-        r.email,
-        r.city,
-        r.code,
-        r.contactPerson,
-      ].join(' ').toLowerCase();
-      return hay.contains(_search);
+      return search.matches([
+        r.name, r.companyName, r.email, r.city, r.code, r.contactPerson,
+        r.address, r.country, r.department, r.industry, r.businessType,
+        ...r.extraSearchFields,
+      ], phones: [r.phone, ...r.extraPhones]);
     }).toList();
   }
 
@@ -256,7 +259,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                 onChanged: (v) =>
                     setState(() => _search = v.trim().toLowerCase()),
                 decoration: const InputDecoration(
-                  hintText: 'Name, company, phone or city',
+                  hintText: 'Name, phone, code or city',
                   hintStyle: TextStyle(fontSize: 14),
                   border: InputBorder.none,
                 ),

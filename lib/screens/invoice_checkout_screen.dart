@@ -3,16 +3,24 @@ import 'package:flutter/services.dart';
 import '../services/pos_data_service.dart';
 import '../services/print_preference_service.dart';
 import '../widgets/cart_customer_search.dart';
+import '../widgets/sale_discount_sheet.dart';
 import 'additional_charges_screen.dart';
 
 double _round(double value) => (value * 100).round() / 100;
 String _rs(num value) => 'Rs ${value.toStringAsFixed(2)}';
+
+String _lineRate(Map<String, dynamic> item) {
+  final unit = (item['unitName'] ?? '').toString().trim();
+  final qty = [item['quantity'], if (unit.isNotEmpty) unit].join(' ');
+  return "$qty × ${_rs(item['unitPrice'])}";
+}
 
 class InvoiceDraft {
   InvoiceDraft({required this.credit, required this.discount});
   bool credit;
   double discount;
   bool editedDiscount = false;
+  SaleDiscount? discountChoice;
   double taxRate = 0;
   double received = 0;
   bool receivePartial = false;
@@ -67,6 +75,8 @@ class InvoiceCheckoutScreen extends StatefulWidget {
     this.createCustomer,
     this.onEdit,
     this.onPrice,
+    this.onDiscount,
+    this.lineDiscounts = const [],
     this.onRemove,
     this.onStepQty,
     this.partyBalance,
@@ -75,6 +85,8 @@ class InvoiceCheckoutScreen extends StatefulWidget {
     this.showTransport = false,
     this.editDate,
   });
+  final void Function(int index, SaleDiscount discount)? onDiscount;
+  final List<SaleDiscount> lineDiscounts;
   final ValueChanged<int>? onEdit;
   final void Function(int index, double price)? onPrice;
   final ValueChanged<int>? onRemove;
@@ -103,6 +115,7 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
   static const blue = Color(0xff0075ce), green = Color(0xff008866);
   static const methods = ['Cash', 'Card', 'Bank transfer', 'Mobile wallet'];
   final search = TextEditingController();
+  final _deliveryDateCtrl = TextEditingController();
   final form = GlobalKey<FormState>();
   InvoiceDraft get d => widget.draft;
   double get subtotal => widget.subtotal;
@@ -113,21 +126,100 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
     widget.onBalance?.call(value);
   }
 
-  bool busy = false, expanded = true, percent = false;
-  late double discountPct = subtotal == 0 ? 0 : d.discount * 100 / subtotal;
+  bool busy = false, expanded = true;
+
+  void _updateDiscount() {
+    final chosen = d.discountChoice;
+    if (chosen != null) d.discount = chosen.amount(subtotal);
+  }
+
+  Future<void> _editTotalDiscount() async {
+    final chosen = await showSaleDiscountSheet(
+      context,
+      base: subtotal,
+      initial: d.discountChoice ?? SaleDiscount(d.discount, percent: d.discount == 0),
+    );
+    if (!mounted || chosen == null) return;
+    setState(() {
+      d.editedDiscount = true;
+      d.discountChoice = chosen;
+      _updateDiscount();
+    });
+  }
+
+  SaleDiscount _lineDiscount(int i) {
+    final item = widget.items[i];
+    final choice = i < widget.lineDiscounts.length
+        ? widget.lineDiscounts[i]
+        : SaleDiscount((item['discountPct'] as num?)?.toDouble() ?? 0);
+    if (choice.percent) return choice;
+    final gross = (item['quantity'] as num) * (item['unitPrice'] as num);
+    return SaleDiscount(choice.amount(gross.toDouble()), percent: false);
+  }
+
+  Future<void> _editLineDiscount(int i) async {
+    final item = widget.items[i];
+    final gross = (item['quantity'] as num) * (item['unitPrice'] as num);
+    final chosen = await showSaleDiscountSheet(
+      context,
+      itemName: item['name'].toString(),
+      base: gross.toDouble(),
+      initial: _lineDiscount(i),
+    );
+    if (mounted && chosen != null) widget.onDiscount?.call(i, chosen);
+  }
+
   @override
   void initState() {
     super.initState();
+    _updateDiscount();
+    _deliveryDateCtrl.text = d.transport['Delivery Date'] ?? '';
     applyFlags(widget.flags);
     if (!widget.taxEnabled) d.taxRate = 0;
   }
 
   @override
+  void dispose() {
+    search.dispose();
+    _deliveryDateCtrl.dispose();
+    super.dispose();
+  }
+
+  DateTime? _parseDeliveryDate(String raw) {
+    final parts = raw.trim().split('/');
+    if (parts.length == 3) {
+      final day = int.tryParse(parts[0]);
+      final month = int.tryParse(parts[1]);
+      final year = int.tryParse(parts[2]);
+      if (day != null && month != null && year != null) {
+        return DateTime(year, month, day);
+      }
+    }
+    return DateTime.tryParse(raw.trim());
+  }
+
+  Future<void> _pickDeliveryDate() async {
+    final now = DateTime.now();
+    final initial = _parseDeliveryDate(_deliveryDateCtrl.text) ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null || !mounted) return;
+    final formatted =
+        '${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}';
+    setState(() {
+      _deliveryDateCtrl.text = formatted;
+      d.transport['Delivery Date'] = formatted;
+    });
+  }
+
+  @override
   void didUpdateWidget(InvoiceCheckoutScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (percent && oldWidget.subtotal != subtotal) {
-      d.discount = _round(subtotal * discountPct / 100);
-    }
+    _updateDiscount();
   }
 
   void applyFlags(Map<String, bool> flags) {
@@ -135,12 +227,6 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
     for (final k in PrintPreferenceService.labels.keys) {
       if (flags[k] == true) d.charges.putIfAbsent(k, () => 0);
     }
-  }
-
-  @override
-  void dispose() {
-    search.dispose();
-    super.dispose();
   }
 
   Future<void> settings() async {
@@ -558,7 +644,7 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                                                     vertical: 12,
                                                   ),
                                               child: Text(
-                                                "${item['quantity']} × ${_rs(item['unitPrice'])}",
+                                                _lineRate(item),
                                                 style: const TextStyle(
                                                   color: blue,
                                                   decoration:
@@ -568,7 +654,7 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                                             ),
                                           )
                                         : Text(
-                                            "${item['quantity']} × ${_rs(item['unitPrice'])}",
+                                            _lineRate(item),
                                             style: const TextStyle(
                                               color: Colors.black54,
                                             ),
@@ -652,6 +738,21 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                                     ),
                                 ],
                               ),
+                              if (widget.onDiscount != null && item['deal'] == null)
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: _lineDiscount(i).value > 0 ? green : blue,
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    ),
+                                    onPressed: busy ? null : () => _editLineDiscount(i),
+                                    icon: const Icon(Icons.discount_outlined, size: 17),
+                                    label: Text(_lineDiscount(i).value > 0
+                                        ? 'Discount · ${_lineDiscount(i).label}'
+                                        : 'Add discount'),
+                                  ),
+                                ),
                             ],
                           ),
                         ),
@@ -661,10 +762,13 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                       'Subtotal  ${_rs(subtotal)}',
                       bold: true,
                     ),
-                    pair(
-                      'Discount  ${_rs(d.discount)}',
-                      'Tax  ${_rs(d.tax(subtotal))}',
-                      color: Colors.black54,
+                    InkWell(
+                      onTap: busy ? null : _editTotalDiscount,
+                      child: pair(
+                        'Discount  ${_rs(d.discount)}',
+                        'Tax  ${_rs(d.tax(subtotal))}',
+                        color: blue,
+                      ),
                     ),
                     OutlinedButton.icon(
                       onPressed: busy
@@ -689,38 +793,22 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                       ),
                     ),
                     const Divider(height: 24),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: amount(
-                            'Discount',
-                            percent ? discountPct : d.discount,
-                            (v) {
-                              d.editedDiscount = true;
-                              if (percent) {
-                                discountPct = v;
-                                d.discount = _round(subtotal * v / 100);
-                              } else {
-                                d.discount = v;
-                              }
-                            },
-                            rate: percent,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => setState(() {
-                            percent = !percent;
-                            if (percent) {
-                              discountPct = subtotal > 0
-                                  ? d.discount * 100 / subtotal
-                                  : 0;
-                            }
-                          }),
-                          child: Text(percent ? 'Rs' : '%'),
-                        ),
-                      ],
+                    TextFormField(
+                      key: ValueKey((d.discount, d.discountChoice?.label)),
+                      readOnly: true,
+                      enabled: !busy,
+                      onTap: _editTotalDiscount,
+                      initialValue: d.discountChoice?.percent == true && d.discount > 0
+                          ? '${d.discountChoice!.label}  ·  ${_rs(d.discount)}'
+                          : _rs(d.discount),
+                      decoration: InputDecoration(
+                        labelText: 'Total discount',
+                        prefixIcon: const Icon(Icons.discount_outlined, color: blue),
+                        suffixIcon: const Icon(Icons.keyboard_arrow_down, color: blue),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
                     ),
-                    if (percent) pair('Discount amount', _rs(d.discount)),
+                    const SizedBox(height: 12),
                     if (widget.taxEnabled) ...[
                       amount(
                         'Tax',
@@ -824,20 +912,59 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                             ])
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
-                                child: TextFormField(
-                                  initialValue: d.transport[label],
-                                  maxLength: 80,
-                                  keyboardType: label == 'Contact Number'
-                                      ? TextInputType.phone
-                                      : TextInputType.text,
-                                  decoration: InputDecoration(
-                                    labelText: label,
-                                    border: const OutlineInputBorder(),
-                                    counterText: '',
-                                  ),
-                                  onChanged: (value) =>
-                                      d.transport[label] = value.trim(),
-                                ),
+                                child: label == 'Delivery Date'
+                                    ? TextFormField(
+                                        controller: _deliveryDateCtrl,
+                                        readOnly: true,
+                                        onTap: _pickDeliveryDate,
+                                        decoration: InputDecoration(
+                                          labelText: label,
+                                          hintText: 'dd/mm/yyyy',
+                                          border: const OutlineInputBorder(),
+                                          suffixIcon: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (_deliveryDateCtrl
+                                                  .text.isNotEmpty)
+                                                IconButton(
+                                                  tooltip: 'Clear date',
+                                                  icon: const Icon(
+                                                    Icons.close,
+                                                    size: 18,
+                                                  ),
+                                                  onPressed: () => setState(() {
+                                                    _deliveryDateCtrl.clear();
+                                                    d.transport.remove(
+                                                      'Delivery Date',
+                                                    );
+                                                  }),
+                                                ),
+                                              IconButton(
+                                                tooltip: 'Select date',
+                                                icon: const Icon(
+                                                  Icons.calendar_today_outlined,
+                                                  size: 20,
+                                                ),
+                                                onPressed: _pickDeliveryDate,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      )
+                                    : TextFormField(
+                                        initialValue: d.transport[label],
+                                        maxLength: 80,
+                                        keyboardType: label == 'Contact Number'
+                                            ? TextInputType.phone
+                                            : TextInputType.text,
+                                        decoration: InputDecoration(
+                                          labelText: label,
+                                          border: const OutlineInputBorder(),
+                                          counterText: '',
+                                        ),
+                                        onChanged: (value) =>
+                                            d.transport[label] = value.trim(),
+                                      ),
                               ),
                           ],
                         ),

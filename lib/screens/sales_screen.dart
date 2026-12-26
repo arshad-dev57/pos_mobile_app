@@ -1,3 +1,5 @@
+import '../services/sale_branding.dart';
+import '../services/sale_pdf_document.dart';
 import '../models/sales_overview.dart';
 import '../core/database/local_db.dart';
 import '../widgets/sales_total.dart';
@@ -39,6 +41,7 @@ double _numVal(dynamic v, [double fallback = 0]) {
 }
 
 class _SaleLine {
+  final String unitName;
   final String name;
   final String sku;
   final double qty;
@@ -47,6 +50,7 @@ class _SaleLine {
   final double lineTotal;
 
   const _SaleLine({
+    required this.unitName,
     required this.name,
     required this.sku,
     required this.qty,
@@ -192,6 +196,7 @@ class _SaleRow {
       final cost = _numVal(i['costPrice'] ?? i['cost'], 0);
       final line = _numVal(i['lineTotal'] ?? i['total'], qty * price);
       return _SaleLine(
+        unitName: (i['unitName'] ?? '').toString(),
         name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
         sku: (i['sku'] ?? i['barcode'] ?? '').toString(),
         qty: qty,
@@ -424,7 +429,13 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
       if (company != db.activeCompanyId) {
         throw StateError('Company changed. Refresh Sales.');
       }
-      final sales = rows.map(_SaleRow.fromMap).toList();
+      final sales = rows
+          .where((row) {
+            final st = '${row['status'] ?? ''}'.trim().toLowerCase();
+            return !const ['cancelled', 'voided', 'held'].contains(st);
+          })
+          .map(_SaleRow.fromMap)
+          .toList();
       final overview = SalesOverview.fromSales(
         sales.map(
           (sale) =>
@@ -1338,10 +1349,12 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     final origin = box.localToGlobal(Offset.zero) & box.size;
     try {
       if (register) {
-        final doc = pw.Document();
+        final doc = await salePdfDocument();
+        final branding = await SaleBranding.load();
         doc.addPage(
           pw.MultiPage(
             maxPages: rows.length + 2,
+            header: (_) => branding.header(),
             build: (_) => [
               pw.Header(text: 'Sale list'),
               pw.Text(
@@ -1985,7 +1998,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                         cells: [
                           DataCell(Text(item.name)),
                           DataCell(Text(item.sku.isEmpty ? '—' : item.sku)),
-                          DataCell(Text(item.qty.toStringAsFixed(0))),
+                          DataCell(Text('${item.qty % 1 == 0 ? item.qty.toStringAsFixed(0) : item.qty} ${item.unitName}'.trim())),
                           DataCell(Text(_pkr(item.unitPrice))),
                           DataCell(Text(_pkr(item.costPrice))),
                           DataCell(Text(_pkr(item.profit))),
@@ -2125,10 +2138,9 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                           _toast('Offline or not signed in');
                           return;
                         }
-                        final res = await PosApiService.instance.voidSale(
+                        final res = await PosApiService.instance.deleteSale(
                           token,
                           s.id,
-                          {'reason': 'Deleted by user'},
                         );
                         if (!ctx.mounted) return;
                         if (res.success) {
