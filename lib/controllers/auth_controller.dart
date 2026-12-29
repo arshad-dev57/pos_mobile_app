@@ -824,12 +824,38 @@ class AuthController extends ChangeNotifier {
 
   /// Refresh the retail catalog before opening the POS. Restaurant menus
   /// are managed locally and should not be replaced by warehouse products.
+  Timer? _catalogTimer;
+
+  void _scheduleCatalogSync() {
+    _catalogTimer?.cancel();
+    final company = _masterSqlite.catalogCompany;
+    _catalogTimer = Timer.periodic(const Duration(hours: 1), (timer) async {
+      final session = _session;
+      if (session == null || !_masterSqlite.isOpenForCompany(company)) {
+        timer.cancel();
+        return;
+      }
+      final sync = MasterSyncService.instance;
+      if (sync.isSyncing) return;
+      try {
+        final ok = await PosDataService.instance.syncAllPending();
+        if (ok && timer.isActive && _masterSqlite.isOpenForCompany(company)) {
+          await sync.refreshCatalog(session.accessToken);
+        }
+      } catch (err) {
+        debugPrint('[pos] hourly catalog sync: $err');
+      }
+    });
+  }
+
   Future<void> _syncCatalogAfterLogin(
     String token, {
     required bool online,
     String? locationId,
   }) async {
-    if (!online || token.trim().isEmpty || !_masterSqlite.isOpen) return;
+    if (token.trim().isEmpty || !_masterSqlite.isOpen) return;
+    _scheduleCatalogSync();
+    if (!online) return;
     try {
       await PrintPreferenceService.instance.sync(token);
     } catch (err) {
@@ -844,15 +870,9 @@ class AuthController extends ChangeNotifier {
     }
     if (resolvePosMode() != 'retail') return;
     try {
-      await PosDataService.instance.loadCategories(forceRefresh: true);
-    } catch (err) {
-      debugPrint('[pos] using cached categories: $err');
-    }
-    try {
       await MasterSyncService.instance.refreshCatalog(
         token,
         locationId: locationId,
-        forceFull: true,
       );
     } catch (err) {
       debugPrint('[pos] using cached products: $err');
@@ -1070,6 +1090,7 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _catalogTimer?.cancel();
     await _authStore.clearSession();
     _pendingLogin = null;
     _session = null;

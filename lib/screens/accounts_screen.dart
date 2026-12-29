@@ -2,7 +2,10 @@ import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
+import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/notifications_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/party_payment_screen.dart';
+import 'package:bisonstechs_pos_mobile/services/party_statement.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/report_export_service.dart';
 import 'package:bisonstechs_pos_mobile/services/stock_alert_service.dart';
@@ -74,6 +77,8 @@ class AccEntry {
   final double credit;
   final String party;
   final String clientId;
+  final String partyId;
+  final String syncStatus;
 
   const AccEntry({
     required this.date,
@@ -87,6 +92,8 @@ class AccEntry {
     this.credit = 0,
     this.party = '',
     this.clientId = '',
+    this.partyId = '',
+    this.syncStatus = 'pending',
   });
 
   double get amount => debit > 0 ? debit : credit;
@@ -196,24 +203,14 @@ class AccountsModuleScreen extends StatefulWidget {
 
 class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  int _tab = 3; // 0: Home, 1: Search, 2: Analytics, 3: Books
+  int _tab = 3; // 0: Home, 2: Analytics, 3: Books
   int _homeKind = 0; // 0: Expenses, 1: Income
   int _selectedMonth = DateTime.now().month;
   double _openingBalance = 0;
 
-  // Search & Filter state
-  final _searchCtrl = TextEditingController();
-  String _searchQuery = '';
-  String _searchPeriod = 'month'; // week | month | year
-  String _filterCategory = 'All';
-  DateTime? _filterFrom;
-  DateTime? _filterTo;
-  RangeValues _filterAmountRange = const RangeValues(0, 100000);
-
   // Books sub-pages: daybook | cashbook | bankbook | ledgers | cash | expenses | receivables | payables | closing | sales | shifts
   String _bookTab = 'daybook';
   String _ledgerKind = 'cash'; // cash | bank | customer | supplier
-  String _selectedCustomerId = '';
   String _selectedSupplierName = '';
   DateTime _rangeFrom = BusinessDay.periodStart();
   DateTime _rangeTo =
@@ -258,7 +255,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   String get _pageTitle {
-    if (_tab == 1) return 'Search & Filter';
     if (_tab == 2) return 'Account Reports';
     if (_tab == 3) {
       return switch (_bookTab) {
@@ -270,6 +266,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
         'cash' => 'Cash & Bank Entry',
         'expenses' => 'Income / Expense',
         'receivables' => 'Receivables',
+        'payment-in' => 'Payment In',
         'payables' => 'Payables',
         'closing' => 'Daily Closing',
         _ => 'Day Book',
@@ -291,7 +288,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
 
   @override
   void dispose() {
-    _searchCtrl.dispose();
     _actualCashCtrl.dispose();
     _closingNotesCtrl.dispose();
     super.dispose();
@@ -304,7 +300,10 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
         await PosDataService.instance.pullAccountsFromCloud();
       } catch (_) {/* offline — keep the local ledger */}
       final cached = await LocalDb.instance.getAccountsLedger();
-      final custs = await PosDataService.instance.loadCustomers();
+      final custs = await PosDataService.instance.loadCustomers(
+        limit: null,
+        refreshCredit: true,
+      );
       final supps = await PosDataService.instance.loadSuppliers();
       final sales =
           await PosDataService.instance.loadSales(syncRemote: true);
@@ -314,51 +313,55 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       setState(() {
         _customers = custs;
         _suppliers = supps;
-        if (_selectedCustomerId.isEmpty && custs.isNotEmpty) {
-          _selectedCustomerId = (custs.first['id'] ?? custs.first['_id'] ?? '').toString();
-        }
         if (_selectedSupplierName.isEmpty && supps.isNotEmpty) {
           _selectedSupplierName = (supps.first['name'] ?? '').toString();
         }
         _entries
           ..clear()
-          ..addAll(cached.map((e) {
-            final type = (e['type'] ?? 'expense').toString();
-            final cat = (e['category'] ??
-                    (type == 'sale'
-                        ? 'Sales'
-                        : type == 'income'
-                            ? 'Income'
-                            : type == 'cash_bank'
-                                ? 'Transfer'
-                                : type == 'supplier_payment' ||
-                                        type == 'payable'
-                                    ? 'Payables'
-                                    : type == 'customer_payment' ||
-                                            type == 'receivable'
-                                        ? 'Receivables'
-                                        : 'Expense'))
-                .toString();
-            return AccEntry(
-              date: DateTime.tryParse(
-                      (e['date'] ?? e['createdAt'] ?? '').toString()) ??
-                  DateTime.now(),
-              voucher: (e['voucher'] ?? e['id'] ?? '#POS').toString(),
-              particular: (e['particular'] ??
-                      e['description'] ??
-                      e['notes'] ??
-                      'Entry')
-                  .toString(),
-              type: type,
-              account: (e['account'] ?? 'Cash').toString(),
-              method: (e['method'] ?? 'Cash').toString(),
-              category: cat,
-              debit: double.tryParse('${e['debit'] ?? 0}') ?? 0,
-              credit: double.tryParse('${e['credit'] ?? 0}') ?? 0,
-              party: (e['party'] ?? '').toString(),
-              clientId: (e['clientId'] ?? '').toString(),
-            );
-          }));
+          ..addAll(
+            cached.map((e) {
+              final type = (e['type'] ?? 'expense').toString();
+              final cat =
+                  (e['category'] ??
+                          (type == 'sale'
+                              ? 'Sales'
+                              : type == 'income'
+                              ? 'Income'
+                              : type == 'cash_bank'
+                              ? 'Transfer'
+                              : type == 'supplier_payment' || type == 'payable'
+                              ? 'Payables'
+                              : type == 'customer_payment' ||
+                                    type == 'receivable'
+                              ? 'Receivables'
+                              : 'Expense'))
+                      .toString();
+              return AccEntry(
+                date:
+                    DateTime.tryParse(
+                      (e['date'] ?? e['createdAt'] ?? '').toString(),
+                    ) ??
+                    DateTime.now(),
+                voucher: (e['voucher'] ?? e['id'] ?? '#POS').toString(),
+                particular:
+                    (e['particular'] ??
+                            e['description'] ??
+                            e['notes'] ??
+                            'Entry')
+                        .toString(),
+                type: type,
+                account: (e['account'] ?? 'Cash').toString(),
+                method: (e['method'] ?? 'Cash').toString(),
+                category: cat,
+                debit: double.tryParse('${e['debit'] ?? 0}') ?? 0,
+                credit: double.tryParse('${e['credit'] ?? 0}') ?? 0,
+                party: (e['party'] ?? '').toString(),
+                clientId: (e['clientId'] ?? '').toString(),
+                partyId: (e['partyId'] ?? '').toString(),
+                syncStatus: (e['syncStatus'] ?? 'pending').toString(),
+              );
+            }),
+          );
 
         // Merge POS sales into ledger so Day Book / Reports show live sales.
         final existing = _entries.map((e) => e.voucher.toLowerCase()).toSet();
@@ -464,6 +467,8 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           'credit': e.credit,
           'party': e.party,
           if (e.clientId.isNotEmpty) 'clientId': e.clientId,
+          if (e.partyId.isNotEmpty) 'partyId': e.partyId,
+          'syncStatus': e.syncStatus,
         },
     ]);
   }
@@ -551,52 +556,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return AccColors.ringPalette[idx];
   }
 
-  List<AccEntry> get _searchResults {
-    final now = DateTime.now();
-    return _entries.where((e) {
-      if (_searchPeriod == 'week') {
-        if (now.difference(e.date).inDays > 7) return false;
-      } else if (_searchPeriod == 'month') {
-        if (e.date.month != now.month || e.date.year != now.year) return false;
-      } else if (_searchPeriod == 'year') {
-        if (e.date.year != now.year) return false;
-      }
-
-      if (_filterFrom != null) {
-        final f =
-            DateTime(_filterFrom!.year, _filterFrom!.month, _filterFrom!.day);
-        if (e.date.isBefore(f)) return false;
-      }
-      if (_filterTo != null) {
-        final t = DateTime(
-            _filterTo!.year, _filterTo!.month, _filterTo!.day, 23, 59, 59);
-        if (e.date.isAfter(t)) return false;
-      }
-
-      if (_filterCategory != 'All' &&
-          e.category.toLowerCase() != _filterCategory.toLowerCase()) {
-        return false;
-      }
-
-      if (e.amount < _filterAmountRange.start ||
-          e.amount > _filterAmountRange.end) {
-        return false;
-      }
-
-      if (_searchQuery.isNotEmpty) {
-        final q = _searchQuery.toLowerCase();
-        final hit = e.particular.toLowerCase().contains(q) ||
-            e.category.toLowerCase().contains(q) ||
-            e.voucher.toLowerCase().contains(q) ||
-            e.method.toLowerCase().contains(q) ||
-            e.party.toLowerCase().contains(q);
-        if (!hit) return false;
-      }
-      return true;
-    }).toList()
-      ..sort((a, b) => b.date.compareTo(a.date));
-  }
-
   void _handleBack() {
     if (widget.onBack != null) {
       widget.onBack!();
@@ -614,15 +573,16 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final wide = MediaQuery.sizeOf(context).width >= 900;
     final standalone = !widget.embedded;
     final showOwnSidebar = standalone && wide;
-    final bodyContent = IndexedStack(
-      index: _tab,
-      children: [
-        _buildHomeTab(),
-        _buildSearchTab(),
-        _buildAnalyticsTab(),
-        _buildBooksTab(),
-      ],
-    );
+    final showingCustomerList =
+        _tab == 3 &&
+        (_bookTab == 'receivables' ||
+            _bookTab == 'payment-in' ||
+            (_bookTab == 'ledgers' && _ledgerKind == 'customer'));
+    final bodyContent = switch (_tab) {
+      0 => _buildHomeTab(),
+      2 => _buildAnalyticsTab(),
+      _ => _buildBooksTab(),
+    };
 
     return Scaffold(
       key: _scaffoldKey,
@@ -661,21 +621,17 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
         ),
         actions: [
-          if (_tab == 1)
+          if (!showingCustomerList)
             IconButton(
-              tooltip: 'Filter',
-              icon: const Icon(Icons.tune, color: AccColors.blue),
-              onPressed: _openFilterSheet,
+              tooltip: 'Refresh',
+              icon: const Icon(Icons.refresh_rounded, color: AccColors.blue),
+              onPressed: _loadAccounts,
             ),
-          IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh_rounded, color: AccColors.blue),
-            onPressed: _loadAccounts,
-          ),
         ],
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+      floatingActionButton:
+          showingCustomerList || MediaQuery.viewInsetsOf(context).bottom > 0
           ? null
           : FloatingActionButton.extended(
               shape: const StadiumBorder(),
@@ -725,10 +681,10 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       (3, 'cash', Icons.swap_horiz_rounded, 'Cash & Bank Entry'),
       (3, 'expenses', Icons.trending_up_rounded, 'Income / Expense'),
       (3, 'receivables', Icons.call_received_rounded, 'Receivables'),
+      (3, 'payment-in', Icons.move_to_inbox_outlined, 'Payment In'),
       (3, 'payables', Icons.call_made_rounded, 'Payables'),
       (3, 'closing', Icons.lock_clock_outlined, 'Daily Closing'),
       (2, null, Icons.bar_chart_rounded, 'Reports'),
-      (1, null, Icons.search_rounded, 'Search & Filter'),
     ];
 
     return Container(
@@ -1299,91 +1255,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     );
   }
 
-  // ── TAB 1: SEARCH ─────────────────────────────────────────────────────
-  Widget _buildSearchTab() {
-    final results = _searchResults;
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(9, 12, 9, 8),
-          child: _panel(
-            TextField(
-              controller: _searchCtrl,
-              onChanged: (v) => setState(() => _searchQuery = v.trim()),
-              decoration: const InputDecoration(
-                hintText: 'Search category, merchant, voucher…',
-                hintStyle: TextStyle(fontSize: 13.5, color: AccColors.muted),
-                border: InputBorder.none,
-                contentPadding:
-                    EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-                suffixIcon:
-                    Icon(Icons.search_rounded, color: AccColors.ink, size: 22),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _periodPill('This week', 'week'),
-              _periodPill('This month', 'month'),
-              _periodPill('This year', 'year'),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        Expanded(
-          child: results.isEmpty
-              ? const Center(
-                  child: Text(
-                    'No matching entries found',
-                    style: TextStyle(color: AccColors.muted, fontSize: 13.5),
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(9, 4, 9, 100),
-                  itemCount: results.length,
-                  separatorBuilder: (_, __) =>
-                      const Divider(height: 1, color: AccColors.line),
-                  itemBuilder: (_, i) => _txRow(results[i]),
-                ),
-        ),
-      ],
-    );
-  }
-
-  Widget _periodPill(String label, String key) {
-    final active = _searchPeriod == key;
-    return Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: GestureDetector(
-          onTap: () => setState(() => _searchPeriod = key),
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 9),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: active ? AccColors.blue : Colors.white,
-              borderRadius: BorderRadius.circular(9),
-              border: active ? null : Border.all(color: AccColors.line),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: active ? Colors.white : AccColors.ink,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _txRow(AccEntry e, {VoidCallback? onTap}) {
     final color = _colorForCategory(e.category);
     final name = e.displayName;
@@ -1798,292 +1669,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  // ── FILTER BOTTOM SHEET ───────────────────────────────────────────────
-  Future<void> _openFilterSheet() async {
-    final categories = <String>{
-      'All',
-      for (final e in _entries) e.category,
-    }.toList();
-    String tempCat =
-        categories.contains(_filterCategory) ? _filterCategory : 'All';
-    String tempPeriod = _searchPeriod;
-    DateTime? tempFrom = _filterFrom;
-    DateTime? tempTo = _filterTo;
-    RangeValues tempRange = _filterAmountRange;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) {
-          final previewCount = _entries.where((e) {
-            if (tempCat != 'All' &&
-                e.category.toLowerCase() != tempCat.toLowerCase()) {
-              return false;
-            }
-            if (tempFrom != null && e.date.isBefore(tempFrom!)) return false;
-            if (tempTo != null &&
-                e.date.isAfter(
-                    tempTo!.add(const Duration(hours: 23, minutes: 59)))) {
-              return false;
-            }
-            if (e.amount < tempRange.start || e.amount > tempRange.end) {
-              return false;
-            }
-            return true;
-          }).length;
-
-          return Container(
-            decoration: const BoxDecoration(
-              color: Color(0xFFF6F6F8),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-            ),
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 26),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    const SizedBox(width: 36),
-                    const Expanded(
-                      child: Text(
-                        'Filter',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: AccColors.ink,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close_rounded,
-                          color: AccColors.ink),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Row(
-                    children: [
-                      const Text('Category',
-                          style: TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w700)),
-                      const Spacer(),
-                      DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: tempCat,
-                          isDense: true,
-                          style: const TextStyle(
-                              fontSize: 13.5,
-                              color: AccColors.muted,
-                              fontWeight: FontWeight.w600),
-                          items: [
-                            for (final c in categories)
-                              DropdownMenuItem(value: c, child: Text(c)),
-                          ],
-                          onChanged: (v) {
-                            if (v != null) setModal(() => tempCat = v);
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          const Text('Date',
-                              style: TextStyle(
-                                  fontSize: 14, fontWeight: FontWeight.w700)),
-                          const Spacer(),
-                          DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              value: tempPeriod,
-                              isDense: true,
-                              style: const TextStyle(
-                                  fontSize: 13,
-                                  color: AccColors.muted,
-                                  fontWeight: FontWeight.w600),
-                              items: const [
-                                DropdownMenuItem(
-                                    value: 'week', child: Text('This week')),
-                                DropdownMenuItem(
-                                    value: 'month', child: Text('This month')),
-                                DropdownMenuItem(
-                                    value: 'year', child: Text('This year')),
-                              ],
-                              onChanged: (v) {
-                                if (v != null) setModal(() => tempPeriod = v);
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _pillTapBox(
-                              tempFrom != null
-                                  ? _dateStr(tempFrom!)
-                                  : 'From date',
-                              () async {
-                                final p = await showDatePicker(
-                                  context: ctx,
-                                  initialDate: tempFrom ?? DateTime.now(),
-                                  firstDate: DateTime(2020),
-                                  lastDate: DateTime(2035),
-                                );
-                                if (p != null) setModal(() => tempFrom = p);
-                              },
-                            ),
-                          ),
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 8),
-                            child: Text('—',
-                                style: TextStyle(color: AccColors.muted)),
-                          ),
-                          Expanded(
-                            child: _pillTapBox(
-                              tempTo != null ? _dateStr(tempTo!) : 'To date',
-                              () async {
-                                final p = await showDatePicker(
-                                  context: ctx,
-                                  initialDate: tempTo ?? DateTime.now(),
-                                  firstDate: DateTime(2020),
-                                  lastDate: DateTime(2035),
-                                );
-                                if (p != null) setModal(() => tempTo = p);
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Amount',
-                          style: TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 6),
-                      RangeSlider(
-                        values: tempRange,
-                        min: 0,
-                        max: 100000,
-                        divisions: 100,
-                        activeColor: AccColors.pastelPurple,
-                        inactiveColor: AccColors.line,
-                        onChanged: (v) => setModal(() => tempRange = v),
-                      ),
-                      Row(
-                        children: [
-                          Expanded(child: _pillBox(_pkr(tempRange.start))),
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 8),
-                            child: Text('—',
-                                style: TextStyle(color: AccColors.muted)),
-                          ),
-                          Expanded(child: _pillBox(_pkr(tempRange.end))),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Expanded(
-                      child: SizedBox(
-                        height: 50,
-                        child: ElevatedButton(
-                          onPressed: () {
-                            setState(() {
-                              _filterCategory = 'All';
-                              _filterFrom = null;
-                              _filterTo = null;
-                              _filterAmountRange = const RangeValues(0, 100000);
-                            });
-                            Navigator.pop(ctx);
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.white,
-                            foregroundColor: AccColors.ink,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(25),
-                            ),
-                          ),
-                          child: const Text('Clear all',
-                              style: TextStyle(fontWeight: FontWeight.w700)),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: SizedBox(
-                        height: 50,
-                        child: ElevatedButton(
-                          onPressed: () {
-                            setState(() {
-                              _filterCategory = tempCat;
-                              _searchPeriod = tempPeriod;
-                              _filterFrom = tempFrom;
-                              _filterTo = tempTo;
-                              _filterAmountRange = tempRange;
-                            });
-                            Navigator.pop(ctx);
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AccColors.ink,
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(25),
-                            ),
-                          ),
-                          child: Text('Show ($previewCount)',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700)),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
-        },
       ),
     );
   }
@@ -2660,7 +2245,16 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       return _buildClosingPage();
     }
     if (_bookTab == 'receivables') {
-      return _buildReceivablesPage();
+      return const CustomersScreen.accountList(
+        key: ValueKey('receivables'),
+        receivablesOnly: true,
+      );
+    }
+    if (_bookTab == 'payment-in') {
+      return CustomersScreen.accountList(
+        key: const ValueKey('payment-in'),
+        onCustomerTap: _openPaymentIn,
+      );
     }
     if (_bookTab == 'payables') {
       return _buildPayablesPage();
@@ -3104,12 +2698,41 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     );
   }
 
+  Widget _ledgerKindDropdown() => DropdownButtonFormField<String>(
+    initialValue: _ledgerKind,
+    decoration: InputDecoration(
+      labelText: 'Account Kind',
+      filled: true,
+      fillColor: Colors.white,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(9),
+        borderSide: const BorderSide(color: AccColors.line),
+      ),
+    ),
+    items: const [
+      DropdownMenuItem(value: 'cash', child: Text('Cash Account')),
+      DropdownMenuItem(value: 'bank', child: Text('Bank / Card Account')),
+      DropdownMenuItem(value: 'customer', child: Text('Customer Ledger')),
+      DropdownMenuItem(value: 'supplier', child: Text('Supplier Ledger')),
+    ],
+    onChanged: (value) {
+      if (value != null) setState(() => _ledgerKind = value);
+    },
+  );
+
   Widget _buildLedgersPage() {
+    if (_ledgerKind == 'customer') {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(9, 4, 9, 0),
+            child: _ledgerKindDropdown(),
+          ),
+          const Expanded(child: CustomersScreen.accountList()),
+        ],
+      );
+    }
     final ranged = _rangedEntries;
-    final custIds = _customers
-        .map((c) => (c['id'] ?? c['_id'] ?? '').toString())
-        .where((id) => id.isNotEmpty)
-        .toList();
     final suppNames = <String>{
       for (final s in _suppliers)
         if ((s['name'] ?? '').toString().trim().isNotEmpty)
@@ -3128,16 +2751,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
         return e.account.toLowerCase() == 'bank' ||
             e.method.toLowerCase() == 'bank' ||
             e.method.toLowerCase() == 'card';
-      }
-      if (_ledgerKind == 'customer') {
-        final cust = _customers.firstWhere(
-          (c) => (c['id'] ?? c['_id'] ?? '').toString() == _selectedCustomerId,
-          orElse: () => const {},
-        );
-        final name = (cust['name'] ?? '').toString().toLowerCase();
-        if (name.isEmpty) return e.type == 'customer_payment' || e.type == 'sale';
-        return e.party.toLowerCase() == name ||
-            e.particular.toLowerCase().contains(name);
       }
       // supplier
       final sName = _selectedSupplierName.toLowerCase();
@@ -3175,59 +2788,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
           ),
           child: Column(
             children: [
-              DropdownButtonFormField<String>(
-                initialValue: _ledgerKind,
-                decoration: InputDecoration(
-                  labelText: 'Account Kind',
-                  filled: true,
-                  fillColor: AccColors.bg,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AccColors.line),
-                  ),
-                ),
-                items: const [
-                  DropdownMenuItem(value: 'cash', child: Text('Cash Account')),
-                  DropdownMenuItem(value: 'bank', child: Text('Bank / Card Account')),
-                  DropdownMenuItem(value: 'customer', child: Text('Customer Ledger')),
-                  DropdownMenuItem(value: 'supplier', child: Text('Supplier Ledger')),
-                ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _ledgerKind = v);
-                },
-              ),
-              if (_ledgerKind == 'customer' && custIds.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  initialValue: custIds.contains(_selectedCustomerId)
-                      ? _selectedCustomerId
-                      : custIds.first,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: 'Customer',
-                    filled: true,
-                    fillColor: AccColors.bg,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: AccColors.line),
-                    ),
-                  ),
-                  items: [
-                    for (final c in _customers)
-                      if ((c['id'] ?? c['_id'] ?? '').toString().isNotEmpty)
-                        DropdownMenuItem(
-                          value: (c['id'] ?? c['_id']).toString(),
-                          child: Text(
-                            '${c['name'] ?? 'Customer'} (${_pkr(double.tryParse('${c['balances']?['accountBalance'] ?? c['accountBalance'] ?? 0}') ?? 0)})',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _selectedCustomerId = v);
-                  },
-                ),
-              ],
+              _ledgerKindDropdown(),
               if (_ledgerKind == 'supplier' && suppNames.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
@@ -3321,38 +2882,19 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     );
   }
 
-  List<AccEntry> _entriesForParty(String name, {required bool payable}) {
+  List<AccEntry> _payableEntries(String name) {
     final key = name.trim().toLowerCase();
     return _entries.where((e) {
       final party = e.party.trim().toLowerCase();
       if (party.isEmpty || party != key) return false;
-      if (payable) {
-        return e.type == 'payable' ||
-            e.type == 'supplier_payment' ||
-            e.account.toLowerCase() == 'payable';
-      }
-      return e.type == 'receivable' ||
-          e.type == 'customer_payment' ||
-          e.account.toLowerCase() == 'receivable' ||
-          (e.type == 'sale' && e.method.toLowerCase() == 'credit');
+      return e.type == 'payable' ||
+          e.type == 'supplier_payment' ||
+          e.account.toLowerCase() == 'payable';
     }).toList();
   }
 
-  double _partyReceivableBalance(String name) {
-    final rows = _entriesForParty(name, payable: false);
-    var bal = 0.0;
-    for (final e in rows) {
-      if (e.type == 'customer_payment') {
-        bal -= e.amount;
-      } else {
-        bal += e.debit > 0 ? e.debit : e.amount;
-      }
-    }
-    return bal;
-  }
-
   double _partyPayableBalance(String name) {
-    final rows = _entriesForParty(name, payable: true);
+    final rows = _payableEntries(name);
     var bal = 0.0;
     for (final e in rows) {
       if (e.type == 'supplier_payment') {
@@ -3364,248 +2906,28 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return bal;
   }
 
-  Widget _buildReceivablesPage() {
-    final nameCtrl = TextEditingController();
-    final amountCtrl = TextEditingController();
-    final noteCtrl = TextEditingController();
-
-    // Manual + ledger parties
-    final partyNames = <String>{
-      for (final e in _entries)
-        if (e.party.trim().isNotEmpty &&
-            (e.type == 'receivable' ||
-                e.type == 'customer_payment' ||
-                e.account.toLowerCase() == 'receivable' ||
-                (e.type == 'sale' && e.method.toLowerCase() == 'credit')))
-          e.party.trim(),
-    };
-
-    final cards = <({String name, double bal, String phone, List<AccEntry> rows})>[];
-    for (final name in partyNames) {
-      final bal = _partyReceivableBalance(name);
-      if (bal.abs() < 0.009) continue;
-      cards.add((
-        name: name,
-        bal: bal,
-        phone: '',
-        rows: _entriesForParty(name, payable: false),
-      ));
+  Future<void> _openPaymentIn(String customerId) async {
+    try {
+      final data = await PosDataService.instance.partyStatement(
+        'customer',
+        customerId,
+      );
+      if (!mounted || _bookTab != 'payment-in') return;
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => PartyPaymentScreen(
+            kind: 'customer',
+            id: customerId,
+            statement: PartyStatement(data),
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not open payment: $error')));
     }
-
-    // CRM customers with store balance (merge if same name)
-    for (final c in _customers) {
-      final name = (c['name'] ?? '').toString().trim();
-      if (name.isEmpty) continue;
-      final crmBal = double.tryParse(
-              '${c['balances']?['accountBalance'] ?? c['accountBalance'] ?? 0}') ??
-          0;
-      if (crmBal <= 0.009) continue;
-      final idx = cards.indexWhere(
-          (x) => x.name.toLowerCase() == name.toLowerCase());
-      final phone = (c['phone'] ?? '').toString();
-      if (idx >= 0) {
-        final existing = cards[idx];
-        cards[idx] = (
-          name: existing.name,
-          bal: existing.bal + crmBal,
-          phone: existing.phone.isNotEmpty ? existing.phone : phone,
-          rows: existing.rows,
-        );
-      } else {
-        cards.add((
-          name: name,
-          bal: crmBal,
-          phone: phone,
-          rows: _entriesForParty(name, payable: false),
-        ));
-      }
-    }
-
-    cards.sort((a, b) => b.bal.compareTo(a.bal));
-    final totalDue = cards.fold(0.0, (s, c) => s + c.bal);
-
-    return StatefulBuilder(
-      builder: (ctx, setLocal) {
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(9, 8, 9, 100),
-          children: [
-            _statBox(
-                'Total Receivables', _pkr(totalDue), AccColors.pastelGreen),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(9),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x1F000000),
-                    blurRadius: 6,
-                    offset: Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Add Receivable',
-                    style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: AccColors.ink),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Customer ka naam likho aur amount — is se kitna lena hai.',
-                    style: TextStyle(fontSize: 12.5, color: AccColors.muted),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: nameCtrl,
-                    textCapitalization: TextCapitalization.words,
-                    decoration: InputDecoration(
-                      labelText: 'Customer Name',
-                      hintText: 'e.g. Ahmed Traders',
-                      filled: true,
-                      fillColor: AccColors.bg,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: AccColors.line),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: amountCtrl,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: 'Amount to receive (PKR)',
-                      filled: true,
-                      fillColor: AccColors.bg,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: AccColors.line),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: noteCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'Notes (optional)',
-                      filled: true,
-                      fillColor: AccColors.bg,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: AccColors.line),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    height: 46,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final name = nameCtrl.text.trim();
-                        final amt =
-                            double.tryParse(amountCtrl.text.trim()) ?? 0;
-                        if (name.isEmpty || amt <= 0) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  'Customer name and amount are required'),
-                              behavior: SnackBarBehavior.floating,
-                            ),
-                          );
-                          return;
-                        }
-                        final note = noteCtrl.text.trim();
-                        setState(() {
-                          _entries.insert(
-                            0,
-                            AccEntry(
-                              date: DateTime.now(),
-                              voucher:
-                                  '#AR-${DateTime.now().millisecondsSinceEpoch % 100000}',
-                              particular: note.isNotEmpty
-                                  ? note
-                                  : 'Receivable · $name',
-                              type: 'receivable',
-                              account: 'Receivable',
-                              method: 'Credit',
-                              category: 'Receivables',
-                              debit: amt,
-                              party: name,
-                            ),
-                          );
-                        });
-                        await _persistEntries();
-                        nameCtrl.clear();
-                        amountCtrl.clear();
-                        noteCtrl.clear();
-                        setLocal(() {});
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AccColors.ink,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: const StadiumBorder(),
-                      ),
-                      child: const Text('Save Receivable',
-                          style: TextStyle(fontWeight: FontWeight.w700)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            if (cards.isEmpty)
-              Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(9),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x1F000000),
-                      blurRadius: 6,
-                      offset: Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: const Center(
-                  child: Text(
-                    'No receivables yet. Add a customer name and amount above.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AccColors.muted),
-                  ),
-                ),
-              )
-            else
-              for (final c in cards) ...[
-                _partyCard(
-                  name: c.name,
-                  subtitle: c.phone.isNotEmpty
-                      ? c.phone
-                      : '${c.rows.length} entries · tap for details',
-                  amount: c.bal,
-                  accent: AccColors.pastelBlue,
-                  onTap: () => _showPartyDetails(
-                    name: c.name,
-                    kindLabel: 'Customer Receivable',
-                    balance: c.bal,
-                    entries: c.rows,
-                    subtitle: c.phone,
-                  ),
-                ),
-                const SizedBox(height: 10),
-              ],
-          ],
-        );
-      },
-    );
   }
 
   Widget _buildPayablesPage() {
@@ -3627,15 +2949,10 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final cards = <({String name, double bal, List<AccEntry> rows})>[];
     for (final name in partyNames) {
       final bal = _partyPayableBalance(name);
-      if (bal.abs() < 0.009 &&
-          _entriesForParty(name, payable: true).isEmpty) {
+      if (bal.abs() < 0.009 && _payableEntries(name).isEmpty) {
         continue;
       }
-      cards.add((
-        name: name,
-        bal: bal,
-        rows: _entriesForParty(name, payable: true),
-      ));
+      cards.add((name: name, bal: bal, rows: _payableEntries(name)));
     }
     cards.sort((a, b) => b.bal.compareTo(a.bal));
     final totalDue = cards.fold(0.0, (s, c) => s + (c.bal > 0 ? c.bal : 0));

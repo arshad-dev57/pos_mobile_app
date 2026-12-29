@@ -16,8 +16,11 @@ class InvoiceShareService {
     String number,
     Rect origin, {
     String? whatsappPhone,
+    bool ledger = false,
   }) async {
-    final name = filename(number);
+    final name = ledger
+        ? filename(number).replaceFirst('Invoice-', 'Ledger-')
+        : filename(number);
     if (whatsappPhone != null &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
@@ -56,7 +59,7 @@ class InvoiceShareService {
       ShareParams(
         files: [XFile.fromData(bytes, mimeType: 'application/pdf', name: name)],
         fileNameOverrides: [name],
-        subject: 'Sale invoice $number',
+        subject: ledger ? 'Account statement · $number' : 'Sale invoice $number',
         sharePositionOrigin: origin,
       ),
     );

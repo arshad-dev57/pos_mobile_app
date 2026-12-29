@@ -1,0 +1,595 @@
+part of 'sell_screen.dart';
+
+class _FullSaleItemPage extends StatefulWidget {
+  const _FullSaleItemPage({
+    required this.product,
+    required this.available,
+    required this.save,
+    required this.editing,
+    required this.scan,
+    required this.create,
+    this.purchase = false,
+  });
+  final PosProduct Function(Map<String, dynamic>) product;
+  final double Function(PosProduct) available;
+  final ValueChanged<CartLine> save;
+  final CartLine? editing;
+  final bool scan;
+  final bool purchase;
+  final Future<PosProduct?> Function(String)? create;
+
+  @override
+  State<_FullSaleItemPage> createState() => _FullSaleItemPageState();
+}
+
+class _FullSaleItemPageState extends State<_FullSaleItemPage> {
+  static const blue = Color(0xff0075ce);
+  final name = TextEditingController(),
+      qty = TextEditingController(text: '1'),
+      rate = TextEditingController(),
+      count = TextEditingController();
+  final focus = FocusNode();
+  final form = GlobalKey<FormState>();
+  Timer? timer;
+  int revision = 0;
+  bool manual = false, searching = false, pending = false;
+  String? error;
+  PosProduct? selected;
+  List<PosProduct> choices = [], results = [];
+  double get quantity => double.tryParse(qty.text) ?? 0;
+  double get price => double.tryParse(rate.text) ?? 0;
+  SaleDiscount discount = const SaleDiscount(0);
+  double get gross => _money(quantity * price);
+
+  @override
+  void initState() {
+    super.initState();
+    final line = widget.editing;
+    if (line != null) {
+      qty.text = number(line.qty);
+      count.text = line.count == 0 ? '' : '${line.count}';
+      discount = line.discount;
+      final p = widget.product({
+        ...?line.productRaw,
+        'id': line.productId,
+        'name': line.name,
+        'salesUnitName': line.unitName,
+        'sellingPrice': line.retailPrice,
+        if (line.productRaw == null) 'trackStock': false,
+      });
+      select(p, editing: true);
+      rate.text = number(line.unitPrice);
+      manual = line.manualPriceOverride;
+    } else if (widget.scan) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) scan();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    for (final c in [name, qty, rate, count]) {
+      c.dispose();
+    }
+    focus.dispose();
+    super.dispose();
+  }
+
+  String number(double v) =>
+      v.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+  bool visible(PosProduct p) =>
+      p.id.isNotEmpty &&
+      (widget.purchase || p.showInPos && !p.isIngredient) &&
+      p.raw['isActive'] != false &&
+      p.raw['isDeleted'] != true &&
+      !MjMenuSeed.isLegacyDealProduct(p.raw);
+
+  void search(String query, {bool exact = false}) {
+    timer?.cancel();
+    final ticket = ++revision;
+    setState(() {
+      selected = null;
+      choices = [];
+      rate.clear();
+      manual = false;
+      results = [];
+      searching = true;
+      pending = true;
+      error = null;
+    });
+    timer = Timer(Duration(milliseconds: exact ? 0 : 150), () async {
+      try {
+        final service = PosDataService.instance;
+        if (exact && query.trim().isNotEmpty) {
+          final row = await service.findProductByBarcode(query.trim());
+          if (!mounted || ticket != revision) return;
+          if (row != null && visible(widget.product(row))) {
+            select(widget.product(row));
+            return;
+          }
+        }
+        final raw = await service.loadProducts(
+          activeOnly: true,
+          query: MasterSqliteDb.instance.isOpen ? query.trim() : '',
+          limit: 80,
+        );
+        final found = raw
+            .map(widget.product)
+            .where(visible)
+            .where(
+              (p) => matchesCatalog(
+                '${p.name} ${p.sku} ${p.barcode} ${p.qrCode}',
+                query.trim(),
+              ),
+            )
+            .toList();
+        if (!mounted || ticket != revision) return;
+        if (exact && query.trim().isNotEmpty) {
+          final match = found
+              .where(
+                (p) => [
+                  p.barcode,
+                  p.qrCode,
+                  p.sku,
+                  p.name,
+                ].any((v) => v.toLowerCase() == query.trim().toLowerCase()),
+              )
+              .firstOrNull;
+          if (match != null) {
+            select(match);
+            return;
+          }
+        }
+        setState(() {
+          results = found;
+          pending = false;
+        });
+      } catch (_) {
+        if (mounted && ticket == revision) {
+          setState(() {
+            error = 'Could not load items. Try searching again.';
+            pending = false;
+          });
+        }
+      }
+    });
+  }
+
+  Future<void> scan() async {
+    final code = await BarcodeScannerPage.scan(
+      context,
+      title: 'Scan item',
+      subtitle: 'Point the camera at the barcode or QR code',
+    );
+    if (!mounted || code == null || code.trim().isEmpty) return;
+    name.text = code;
+    search(code, exact: true);
+  }
+
+  List<PosProduct> units(PosProduct p) {
+    final options = <String, PosProduct>{p.salesUnit.toLowerCase(): p};
+    if (hasPieceSales(p.raw)) {
+      final piece = widget.product(pieceSaleProduct(p.raw));
+      options[piece.salesUnit.toLowerCase()] = piece;
+    }
+    final rows = p.raw['units'] ?? p.raw['productUnits'];
+    if (rows is List) {
+      for (final r in rows.whereType<Map>()) {
+        final label = (r['unitName'] ?? '').toString().trim();
+        final factor = double.tryParse('${r['conversionFactor']}') ?? 0;
+        if (r['allowSale'] == false ||
+            r['isActive'] == false ||
+            label.isEmpty ||
+            factor <= 0 ||
+            options.containsKey(label.toLowerCase())) {
+          continue;
+        }
+        options[label.toLowerCase()] = widget.product({
+          ...p.raw,
+          'salesUnitName': label,
+          'salesConversionFactor': factor,
+          'productUnitId': r['id'],
+          'sellingPrice':
+              r['sellingPrice'] ??
+              _money(p.price * factor / salesConversionFactor(p.raw)),
+          'wholesalePrice': r['wholesalePrice'] ?? 0,
+          'minWholesaleQty': r['minWholesaleQty'] ?? 0,
+          'allowFractionalQty': r['allowFractionalQty'] == true,
+        });
+      }
+    }
+    return options.values.toList();
+  }
+
+  void select(PosProduct p, {bool editing = false}) {
+    timer?.cancel();
+    revision++;
+    setState(() {
+      selected = p;
+      choices = units(p);
+      name.text = p.name;
+      manual = false;
+      searching = false;
+      pending = false;
+      error = null;
+      results = [];
+      rate.text = number(p.priceForQty(quantity));
+      if (!editing) discount = const SaleDiscount(0);
+    });
+    focus.unfocus();
+  }
+
+  void save(bool another) {
+    final p = selected;
+    if (p == null) {
+      setState(() => error = 'Select an item from the catalog.');
+      return;
+    }
+    if (!form.currentState!.validate()) return;
+    if (quantity > widget.available(p) + 1e-9) {
+      setState(() => error = 'Not enough stock for this quantity.');
+      return;
+    }
+    final line = CartLine(
+      id: widget.editing?.id ?? const Uuid().v4(),
+      productId: p.id,
+      name: p.name,
+      sku: p.sku,
+      qty: quantity,
+      unitName: p.salesUnit,
+      unitPrice: price,
+      count: int.tryParse(count.text) ?? 0,
+      retailPrice: p.price,
+      manualPriceOverride: manual,
+      wholesalePrice: p.wholesalePrice,
+      minWholesaleQty: p.minWholesaleQty,
+      productRaw: p.raw,
+    )..discount = discount;
+    widget.save(line);
+    if (!another) {
+      Navigator.pop(context);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    form.currentState?.reset();
+    name.clear();
+    qty.text = '1';
+    rate.clear();
+    count.clear();
+    discount = const SaleDiscount(0);
+    focus.requestFocus();
+    search('');
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('${p.name} added'),
+          duration: const Duration(seconds: 1),
+        ),
+      );
+  }
+
+  Widget numeric(
+    String label,
+    TextEditingController controller, {
+    bool whole = false,
+  }) {
+    return TextFormField(
+      controller: controller,
+      decoration: saleField(label).copyWith(
+        hintText: whole
+            ? 'Optional'
+            : controller == rate
+            ? '0.00'
+            : '1',
+        prefixIcon: whole
+            ? const Icon(Icons.tag)
+            : controller == rate
+            ? const Icon(Icons.sell_outlined)
+            : null,
+        prefixText: controller == rate ? 'Rs  ' : null,
+        errorMaxLines: 2,
+      ),
+      keyboardType: TextInputType.numberWithOptions(decimal: !whole),
+      inputFormatters: [
+        FilteringTextInputFormatter.allow(
+          whole ? RegExp('[0-9]') : RegExp('[0-9.]'),
+        ),
+      ],
+      validator: (v) {
+        if (whole) {
+          return v!.isEmpty || int.tryParse(v) != null ? null : 'Enter a count';
+        }
+        final n = double.tryParse(v ?? '');
+        if (n == null || !n.isFinite || n < 0) return 'Invalid number';
+        if (controller == qty) {
+          if (n <= 0 || (n * 1000 - (n * 1000).round()).abs() > 1e-7) {
+            return 'Use up to 3 decimals';
+          }
+          if (selected?.allowFractionalQty == false && n % 1 != 0) {
+            return 'Whole units only';
+          }
+        }
+        return null;
+      },
+      onChanged: (_) => setState(() {
+        error = null;
+        if (controller == rate) manual = true;
+        if (controller == qty && selected != null && !manual) {
+          rate.text = number(selected!.priceForQty(quantity));
+        }
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = selected;
+    final available = p == null ? null : widget.available(p);
+    return Scaffold(
+      backgroundColor: const Color(0xfff3f6fa),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        titleSpacing: 0,
+        title: Text(
+          widget.purchase
+              ? (widget.editing == null
+                    ? 'Add purchase items'
+                    : 'Edit purchase item')
+              : widget.editing == null
+              ? 'Add Items to Sale'
+              : 'Edit sale item',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        ),
+        actions: [
+          IconButton(
+            onPressed: scan,
+            tooltip: 'Scan barcode or QR',
+            icon: const Icon(Icons.qr_code_scanner, color: blue),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: Container(
+                decoration: salePanel(Colors.white),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Form(
+                      key: form,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextField(
+                            controller: name,
+                            focusNode: focus,
+                            decoration: saleField('Item Name').copyWith(
+                              hintText: 'Search by name, SKU or barcode',
+                              suffixIcon: IconButton(
+                                tooltip: 'Search catalog',
+                                icon: const Icon(Icons.search),
+                                onPressed: () => search(name.text),
+                              ),
+                            ),
+                            onChanged: search,
+                            onTap: () {
+                              if (selected == null) {
+                                search(name.text);
+                              } else {
+                                name.selection = TextSelection(
+                                  baseOffset: 0,
+                                  extentOffset: name.text.length,
+                                );
+                              }
+                            },
+                            onSubmitted: (v) => search(v, exact: true),
+                          ),
+                          if (widget.create != null && selected == null)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                icon: const Icon(Icons.add_circle_outline),
+                                label: const Text('Create new item'),
+                                onPressed: () async {
+                                  FocusScope.of(context).unfocus();
+                                  final item = await widget.create!(
+                                    name.text.trim(),
+                                  );
+                                  if (mounted && item != null) select(item);
+                                },
+                              ),
+                            ),
+                          if (searching) ...[
+                            if (pending)
+                              const LinearProgressIndicator()
+                            else if (results.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: Text('No matching items'),
+                              )
+                            else
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxHeight: 224,
+                                ),
+                                child: ListView.builder(
+                                  shrinkWrap: true,
+                                  itemCount: results.length,
+                                  itemBuilder: (_, index) {
+                                    final item = results[index];
+                                    return ListTile(
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                          ),
+                                      onTap: () => select(item),
+                                      title: Text(
+                                        item.name,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      subtitle: Text(
+                                        [item.sku, item.salesUnit]
+                                            .where((v) => v.isNotEmpty)
+                                            .join(' · '),
+                                      ),
+                                      trailing: Text(
+                                        'Rs ${number(item.price)}',
+                                        style: const TextStyle(
+                                          color: blue,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                          ],
+                          const SizedBox(height: 18),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: numeric('Quantity', qty)),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: DropdownButtonFormField<PosProduct>(
+                                  key: ObjectKey(p),
+                                  initialValue: p,
+                                  isExpanded: true,
+                                  decoration: saleField('Unit'),
+                                  items: [
+                                    for (final u in choices)
+                                      DropdownMenuItem(
+                                        value: u,
+                                        child: Text(
+                                          u.salesUnit,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                  ],
+                                  onChanged: (u) {
+                                    if (u != null) {
+                                      setState(() {
+                                        selected = u;
+                                        manual = false;
+                                        rate.text = number(
+                                          u.priceForQty(quantity),
+                                        );
+                                        error = null;
+                                      });
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (available != null && available.isFinite)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                'Available: ${number(available)} ${p!.salesUnit}',
+                                style: const TextStyle(color: Colors.blueGrey),
+                              ),
+                            ),
+                          const SizedBox(height: 18),
+                          numeric('Rate (Price/Unit)', rate),
+                          const SizedBox(height: 18),
+                          numeric('Count', count, whole: true),
+                          if (p != null) ...[
+                            TextButton.icon(
+                              onPressed: () async {
+                                final d = await showSaleDiscountSheet(
+                                  context,
+                                  itemName: p.name,
+                                  base: gross,
+                                  initial: discount,
+                                );
+                                if (mounted && d != null) {
+                                  setState(() => discount = d);
+                                }
+                              },
+                              icon: const Icon(Icons.discount_outlined),
+                              label: Text(
+                                discount.value > 0
+                                    ? 'Discount · ${discount.label}'
+                                    : 'Add discount',
+                              ),
+                            ),
+                            ListTile(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              tileColor: const Color(0xffeaf5ff),
+                              textColor: const Color(0xff075c9e),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              title: const Text('Item subtotal'),
+                              trailing: Text(
+                                'Rs ${(gross - discount.amount(gross)).toStringAsFixed(2)}',
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (error != null)
+                            Text(
+                              error!,
+                              style: const TextStyle(color: Colors.red),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      bottomNavigationBar: Material(
+        color: Colors.white,
+        child: SafeArea(
+          top: false,
+          minimum: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              if (widget.editing == null)
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => save(true),
+                    child: const Text('Save & New'),
+                  ),
+                ),
+              Expanded(
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: blue,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    minimumSize: const Size.fromHeight(54),
+                  ),
+                  onPressed: () => save(false),
+                  child: const Text('Save'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -96,10 +96,10 @@ const _accountPages = <(int, String?, IconData, String)>[
   (3, 'cash', Icons.swap_horiz_rounded, 'Cash & Bank Entry'),
   (3, 'expenses', Icons.trending_up_rounded, 'Income / Expense'),
   (3, 'receivables', Icons.call_received_rounded, 'Receivables'),
+  (3, 'payment-in', Icons.move_to_inbox_outlined, 'Payment In'),
   (3, 'payables', Icons.call_made_rounded, 'Payables'),
   (3, 'closing', Icons.lock_clock_outlined, 'Daily Closing'),
   (2, null, Icons.bar_chart_rounded, 'Account Reports'),
-  (1, null, Icons.search_rounded, 'Search & Filter'),
 ];
 
 const _sideInk = Color(0xff393c50);
@@ -1482,8 +1482,8 @@ class _HomeContentState extends State<_HomeContent> {
     final confirmed = await _confirmCloudSync(
       title: 'Push to Cloud?',
       body:
-          'Upload pending returns, accounts, shifts and parties to the ERP cloud.\n\n'
-          'Inventory and categories stay on this device.',
+          'Upload pending items, categories, returns, accounts, shifts, '
+          'stock movements and parties. The built-in MJ menu stays local.',
       confirmLabel: 'Push',
     );
     if (!confirmed || !mounted) return;
@@ -1491,22 +1491,21 @@ class _HomeContentState extends State<_HomeContent> {
     try {
       final online = await PosDataService.instance.checkOnline();
       if (!online) {
-        _toast('Offline — queued items will sync when online', isError: true);
+        _toast('Check your connection and try again.', isError: true);
         return;
       }
-      await PosDataService.instance.syncAllPending();
+      final pushed = await PosDataService.instance.syncAllPending();
       final pending = await PosDataService.instance.getPendingSyncCount();
-      final detail = PosDataService.instance.lastPushDetail.trim();
       if (!mounted) return;
       _toast(
-        pending == 0
-            ? 'Pushed to cloud — nothing pending'
-            : 'Pushed to cloud — $pending still pending${detail.isEmpty ? '' : ': $detail'}',
-        isError: pending != 0,
+        pushed && pending == 0
+            ? 'Data uploaded successfully.'
+            : 'Upload incomplete. Please try again.',
+        isError: !pushed || pending != 0,
       );
       await _loadDashboard();
     } catch (err) {
-      _toast('Push failed: $err', isError: true);
+      _toast('Upload failed. Please try again.', isError: true);
     } finally {
       if (mounted) setState(() => _pushing = false);
     }
@@ -1527,20 +1526,18 @@ class _HomeContentState extends State<_HomeContent> {
       if (!mounted) return;
       final ok = result['ok'] == true;
       final msg = (result['message'] ?? '').toString();
-      final customers = result['customers'] ?? 0;
-      final returns = result['returns'] ?? 0;
-      final accounts = result['accounts'] ?? 0;
-      final categories = result['categories'] ?? 0;
-      final products = result['products'] ?? 0;
+      final offline = msg.toLowerCase().contains('offline');
       _toast(
         ok
-            ? 'Updated from cloud — $products products, $categories categories, $returns returns, $accounts accounts, $customers customers'
-            : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
+            ? 'Data downloaded successfully.'
+            : offline
+            ? 'Check your connection and try again.'
+            : 'Download incomplete. Please try again.',
         isError: !ok,
       );
       await _loadDashboard();
     } catch (err) {
-      _toast('Get failed: $err', isError: true);
+      _toast('Download failed. Please try again.', isError: true);
     } finally {
       if (mounted) setState(() => _getting = false);
     }

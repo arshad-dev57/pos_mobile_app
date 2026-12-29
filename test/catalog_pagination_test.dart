@@ -1,10 +1,28 @@
 import 'dart:convert';
+import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('inactive catalog items keep their status without becoming deleted', () {
+    final inactive = mapLiveProduct({
+      'id': 'tea',
+      'name': 'Tea',
+      'isActive': false,
+    })!;
+    expect(inactive['isActive'], isFalse);
+    expect(inactive['isDeleted'], isFalse);
+    final deleted = mapLiveProduct({
+      'id': 'tea',
+      'name': 'Tea',
+      'isActive': false,
+      'isDeleted': true,
+    })!;
+    expect(deleted['isDeleted'], isTrue);
+  });
+
   test('full catalog verifies IDs and rejects incomplete downloads', () async {
     var mode = 'normal';
     final client = MockClient((request) async {

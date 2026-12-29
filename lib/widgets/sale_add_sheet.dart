@@ -9,11 +9,13 @@ class SaleAddSheet extends StatefulWidget {
     required this.categories,
     required this.onSave,
     this.initialCategory,
+    this.initialName = '',
     this.taxEnabled,
   });
 
   final Map<String, String> categories;
   final String? initialCategory;
+  final String initialName;
   // Category creation doesn't require a tax lookup.
   final Future<bool?>? taxEnabled;
   final Future<void> Function(Map<String, dynamic>) onSave;
@@ -171,6 +173,7 @@ class _SaleAddSheetState extends State<SaleAddSheet> {
                     ),
                     const SizedBox(height: 20),
                     TextFormField(
+                      initialValue: widget.initialName,
                       decoration: field(
                         item ? 'Item name' : 'Category name',
                         Icons.label_outline,

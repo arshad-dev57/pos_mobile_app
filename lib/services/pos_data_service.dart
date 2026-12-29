@@ -44,6 +44,7 @@ class PosDataService {
     String? categoryId,
     List<String>? categoryIds,
     String stockFilter = 'all',
+    bool activeOnly = false,
     int limit = 200,
     int offset = 0,
     bool forceRefresh = false,
@@ -55,20 +56,20 @@ class PosDataService {
         String? locId;
         try {
           final shift = await _localDb.getActiveShift();
-          locId = (shift?['locationId'] ??
-                  (shift?['terminal'] is Map
-                      ? (shift!['terminal'] as Map)['locationId']
-                      : '') ??
-                  '')
-              .toString()
-              .trim();
+          locId =
+              (shift?['locationId'] ??
+                      (shift?['terminal'] is Map
+                          ? (shift!['terminal'] as Map)['locationId']
+                          : '') ??
+                      '')
+                  .toString()
+                  .trim();
           if (locId.isEmpty) locId = null;
         } catch (_) {
           locId = null;
         }
         await MasterSyncService.instance.refreshCatalog(
           token,
-          forceFull: true,
           locationId: locId,
         );
       }
@@ -78,13 +79,14 @@ class PosDataService {
     // companyStock in raw_json still has qty.
     if (offset == 0 && query.trim().isEmpty && stockFilter == 'all') {
       try {
-        final done =
-            await _sqlite.getSyncMeta('stock_company_repair_v1') ?? '';
+        final done = await _sqlite.getSyncMeta('stock_company_repair_v1') ?? '';
         if (done != '1') {
           await _sqlite.repairStockFromCompanyField();
           await _sqlite.setSyncMeta('stock_company_repair_v1', '1');
         }
-      } catch (_) {/* ignore */}
+      } catch (_) {
+        /* ignore */
+      }
     }
 
     final local = await _sqlite.getProducts(
@@ -92,17 +94,26 @@ class PosDataService {
       categoryId: categoryId,
       categoryIds: categoryIds,
       stockFilter: stockFilter,
+      activeOnly: activeOnly,
       limit: limit,
       offset: offset,
     );
     // Filtered / empty SQLite results are valid — do not replace with the
     // unfiltered JSON cache (that made product search look broken).
-    final hasFilter = query.trim().isNotEmpty ||
+    final hasFilter =
+        query.trim().isNotEmpty ||
         stockFilter != 'all' ||
         (categoryId != null && categoryId.isNotEmpty) ||
         (categoryIds != null && categoryIds.isNotEmpty);
     if (local.isNotEmpty || hasFilter || _sqlite.isOpen) return local;
-    return _localDb.getProductsCache();
+    final cached = await _localDb.getProductsCache();
+    return activeOnly
+        ? cached
+              .where(
+                (row) => row['isActive'] != false && row['isDeleted'] != true,
+              )
+              .toList()
+        : cached;
   }
 
   Future<Map<String, int>> getProductStats() => _sqlite.getProductStats();
@@ -119,125 +130,12 @@ class PosDataService {
     if (forceRefresh) {
       final token = await _token();
       if (token.isNotEmpty) {
-        await _pullCategoriesFromCloud(token);
+        await MasterSyncService.instance.refreshCatalog(token);
       }
     }
     final local = await _sqlite.getCategories();
     if (local.isNotEmpty) return local;
     return _localDb.getCategoriesCache();
-  }
-
-  /// Pull every cloud category + subcategory and store them locally.
-  /// Unsynced local rows (PENDING / FAILED / LOCAL) are left untouched.
-  Future<int> _pullCategoriesFromCloud(String token) async {
-    final res = await _api.fetchAllCategories(token);
-    if (!res.success) {
-      debugPrint('[GetCloud] categories fetch failed: ${res.message}');
-      return 0;
-    }
-    final raw = _asMapList(res.data, keys: ['categories', 'data', 'items']);
-    final split = _splitCategoryCatalog(raw);
-    if (split.categories.isEmpty && split.subcategories.isEmpty) {
-      debugPrint('[GetCloud] categories fetch returned 0 rows');
-      return 0;
-    }
-
-    final pending = await _sqlite.getPendingMasterData();
-    final lockedIds = <String>{
-      for (final row in [
-        ...(pending['categories'] ?? const []),
-        ...(pending['subcategories'] ?? const []),
-      ])
-        (row['id'] ?? '').toString().trim(),
-    }..removeWhere((id) => id.isEmpty);
-
-    final cats = split.categories
-        .where((c) => !lockedIds.contains((c['id'] ?? '').toString()))
-        .toList();
-    final subs = split.subcategories
-        .where((s) => !lockedIds.contains((s['id'] ?? '').toString()))
-        .toList();
-
-    if (cats.isNotEmpty) await _sqlite.upsertCategories(cats);
-    if (subs.isNotEmpty) await _sqlite.upsertSubcategories(subs);
-
-    final stored = await _sqlite.getCategories();
-    if (stored.isNotEmpty) {
-      await _localDb.saveCategoriesCache(stored);
-    }
-    debugPrint(
-      '[GetCloud] categories pulled cats=${split.categories.length} '
-      'subs=${split.subcategories.length} stored=${stored.length}',
-    );
-    return stored.length;
-  }
-
-  ({List<Map<String, dynamic>> categories, List<Map<String, dynamic>> subcategories})
-      _splitCategoryCatalog(List<Map<String, dynamic>> rows) {
-    final categories = <Map<String, dynamic>>[];
-    final subcategories = <Map<String, dynamic>>[];
-    final seen = <String>{};
-
-    void walk(List<dynamic> nodes, String inheritedParent) {
-      for (final node in nodes) {
-        if (node is! Map) continue;
-        final map = Map<String, dynamic>.from(node);
-        final id = (map['id'] ?? map['_id'] ?? '').toString().trim();
-        if (id.isEmpty) continue;
-        if (!seen.contains(id)) {
-          seen.add(id);
-
-          final rawParent =
-              (map['parentId'] ?? map['parent_id'] ?? map['categoryId'] ?? '')
-                  .toString()
-                  .trim();
-          final parentId =
-              (rawParent.isNotEmpty && rawParent.toLowerCase() != 'null')
-                  ? rawParent
-                  : inheritedParent;
-          final image = (map['mainImage'] ??
-                  map['image'] ??
-                  map['imageUrl'] ??
-                  '')
-              .toString();
-          final record = {
-            ...map,
-            'id': id,
-            'name': (map['name'] ?? '').toString(),
-            'code': (map['code'] ?? '').toString(),
-            'description': (map['description'] ?? '').toString(),
-            'image': image,
-            'imageUrl': image,
-            'isActive': map['isActive'] != false,
-            'isDeleted': map['isDeleted'] == true,
-            'updatedAt': map['updatedAt'],
-            'syncId': (map['syncId'] ?? id).toString(),
-            'syncStatus': 'SYNCED',
-          };
-          record.remove('children');
-          record.remove('subCategories');
-          record.remove('_count');
-
-          if (parentId.isEmpty) {
-            categories.add(record);
-          } else {
-            subcategories.add({
-              ...record,
-              'parentId': parentId,
-              'categoryId': parentId,
-            });
-          }
-        }
-
-        final kids = map['children'] ?? map['subCategories'];
-        if (kids is List && kids.isNotEmpty) {
-          walk(kids, id);
-        }
-      }
-    }
-
-    walk(rows, '');
-    return (categories: categories, subcategories: subcategories);
   }
 
   // ─── Customers & Suppliers ─────────────────────────────────────────────────
@@ -253,7 +151,10 @@ class PosDataService {
   Future<void> _rememberCredit(CreditRow sale, CreditRow payload) async {
     try {
       final company = _api.activeCompanyId;
-      if (company.isEmpty || !_sqlite.isOpenForCompany(company) || sale['companyId'] != company) return;
+      if (company.isEmpty ||
+          !_sqlite.isOpenForCompany(company) ||
+          sale['companyId'] != company)
+        return;
       _creditRevision++;
       final rows = creditAfterSale(await _readCredit(), sale, payload);
       if (_sqlite.isOpenForCompany(company)) {
@@ -273,10 +174,26 @@ class PosDataService {
       if (token.isEmpty || company != _api.activeCompanyId) return;
       final result = await _api.customerCredit(token);
       final data = result.data;
-      if (result.success && revision == _creditRevision && data is Map &&
-          data['companyId'] == company && data['invoices'] is List &&
-          _sqlite.isOpenForCompany(company) && company == _api.activeCompanyId) {
+      if (result.success &&
+          revision == _creditRevision &&
+          data is Map &&
+          data['companyId'] == company &&
+          data['invoices'] is List &&
+          _sqlite.isOpenForCompany(company) &&
+          company == _api.activeCompanyId) {
         await _sqlite.setSyncMeta(_creditKey, jsonEncode(data['invoices']));
+        if (data['legacyBalances'] is Map) {
+          await _sqlite.setSyncMeta(
+            'customer_legacy_balances_v1',
+            jsonEncode(data['legacyBalances']),
+          );
+        }
+        if (data['payments'] is List && _sqlite.isOpenForCompany(company)) {
+          await _sqlite.setSyncMeta(
+            'pos_receipts',
+            jsonEncode(data['payments']),
+          );
+        }
       }
     } catch (err) {
       debugPrint('[Customers] using cached credit: $err');
@@ -303,29 +220,82 @@ class PosDataService {
     final scope = _api.activeCompanyId;
     if (forceRefresh || refreshCredit) await _refreshCredit();
     final credits = await _readCredit();
+    final legacyBalances =
+        jsonDecode(
+              await _sqlite.getSyncMeta('customer_legacy_balances_v1') ?? '{}',
+            )
+            as Map;
+    final receipts = <String, CreditRow>{};
+    for (final r
+        in jsonDecode(await _sqlite.getSyncMeta('pos_receipts') ?? '[]')
+            as List) {
+      receipts[r['clientId']] = r;
+    }
+    for (final r in await _localDb.getAccountsLedger()) {
+      if (r['type'] != 'customer_payment' || r['partyId'] == null) continue;
+      receipts.putIfAbsent(
+        _accountClientId(r),
+        () => {
+          'customerId': r['partyId'],
+          'date': r['date'],
+          'reference': r['voucher'],
+          'amount': r['amount'] ?? r['debit'],
+        },
+      );
+    }
+    for (final r in receipts.values) {
+      if (r['amount'] is! num) continue;
+      credits.add({
+        'customerId': r['customerId'],
+        'reference': r['reference'],
+        'createdAt': r['date'],
+        'charge': 0,
+        'refunded': r['amount'],
+        'payment': true,
+      });
+    }
     if (scope != _api.activeCompanyId) return [];
     final local = await _sqlite.getCustomers(query: query, limit: limit);
-    if (local.isNotEmpty) return withCustomerCredit(local, credits);
+    List<Map<String, dynamic>> addLegacy(List<Map<String, dynamic>> rows) =>
+        withCustomerCredit(rows, credits).map((row) {
+          final legacy =
+              double.tryParse(
+                '${legacyBalances[row['id'] ?? row['_id']] ?? 0}',
+              ) ??
+              0;
+          final current = double.tryParse('${row['accountBalance'] ?? 0}') ?? 0;
+          return {
+            ...row,
+            'accountBalance':
+                ((current * 100).round() + (legacy * 100).round()) / 100,
+          };
+        }).toList();
+    if (local.isNotEmpty) return addLegacy(local);
     final term = query.trim().toLowerCase();
-    if (term.isNotEmpty && _sqlite.isOpen &&
+    if (term.isNotEmpty &&
+        _sqlite.isOpen &&
         (await _sqlite.getCustomers(limit: 1)).isNotEmpty) {
       return const [];
     }
-    final cached = withCustomerCredit(await _localDb.getCustomersCache(), credits);
+    final cached = addLegacy(await _localDb.getCustomersCache());
     if (term.isEmpty) return cached;
     final separators = RegExp(r'[+()\s-]');
     final digits = term.replaceAll(separators, '');
     final phoneQuery = RegExp(r'^\d+$').hasMatch(digits);
     return cached.where((row) {
       final phone = (row['phone'] ?? '').toString();
-      return (phoneQuery && phone.replaceAll(separators, '').contains(digits)) ||
-          ['name', 'phone', 'email'].any((field) =>
-              (row[field] ?? '').toString().toLowerCase().contains(term));
+      return (phoneQuery &&
+              phone.replaceAll(separators, '').contains(digits)) ||
+          ['name', 'phone', 'email'].any(
+            (field) =>
+                (row[field] ?? '').toString().toLowerCase().contains(term),
+          );
     }).toList();
   }
 
   Map<String, dynamic> _customerCloudPayload(Map<String, dynamic> payload) {
-    final company = (payload['company'] ?? payload['companyName'] ?? '').toString();
+    final company = (payload['company'] ?? payload['companyName'] ?? '')
+        .toString();
     return {
       ...payload,
       if (company.isNotEmpty) 'company': company,
@@ -341,10 +311,15 @@ class PosDataService {
     return (res.data['customerNumber'] ?? '').toString();
   }
 
-  Future<ApiResponse<dynamic>> createCustomer(Map<String, dynamic> payload) async {
+  Future<ApiResponse<dynamic>> createCustomer(
+    Map<String, dynamic> payload,
+  ) async {
     final token = await _token();
     if (token.isNotEmpty) {
-      final res = await _api.createCustomer(token, _customerCloudPayload(payload));
+      final res = await _api.createCustomer(
+        token,
+        _customerCloudPayload(payload),
+      );
       if (res.success && res.data is Map) {
         final serverMap = Map<String, dynamic>.from(res.data as Map);
         await _storeCustomer(serverMap);
@@ -352,11 +327,19 @@ class PosDataService {
       }
       if (res.status != null && !res.retryable) return res;
     }
-    final id = payload['id'] ?? 'local-cust-${DateTime.now().millisecondsSinceEpoch}';
+    final id =
+        payload['id'] ?? 'local-cust-${DateTime.now().millisecondsSinceEpoch}';
     final record = {...payload, 'id': id};
     await _storeCustomer(record);
-    await _localDb.addCustomerActionToQueue({'action': 'upsert', 'payload': record});
-    return ApiResponse(success: true, data: record, message: 'Customer saved locally');
+    await _localDb.addCustomerActionToQueue({
+      'action': 'upsert',
+      'payload': record,
+    });
+    return ApiResponse(
+      success: true,
+      data: record,
+      message: 'Customer saved locally',
+    );
   }
 
   Future<void> _storeCustomer(Map<String, dynamic> record) async {
@@ -378,7 +361,10 @@ class PosDataService {
   ) async {
     final id = customerId.trim();
     if (id.isEmpty) {
-      return const ApiResponse(success: false, message: 'Customer id is required');
+      return const ApiResponse(
+        success: false,
+        message: 'Customer id is required',
+      );
     }
     final record = {...payload, 'id': id};
     await _sqlite.upsertCustomers([record]);
@@ -392,9 +378,14 @@ class PosDataService {
     await _localDb.saveCustomersCache(cached);
 
     final token = await _token();
-    final localOnly = id.startsWith('local-cust-') || RegExp(r'^c\d+$').hasMatch(id);
+    final localOnly =
+        id.startsWith('local-cust-') || RegExp(r'^c\d+$').hasMatch(id);
     if (token.isNotEmpty && !localOnly) {
-      final res = await _api.updateCustomer(token, id, _customerCloudPayload(payload));
+      final res = await _api.updateCustomer(
+        token,
+        id,
+        _customerCloudPayload(payload),
+      );
       if (res.success && res.data is Map) {
         final serverMap = Map<String, dynamic>.from(res.data as Map);
         await _sqlite.upsertCustomers([serverMap]);
@@ -402,15 +393,24 @@ class PosDataService {
       }
       if (res.status != null && !res.retryable) return res;
     }
-    await _localDb.addCustomerActionToQueue({'action': 'upsert', 'payload': record});
-    return ApiResponse(success: true, data: record, message: 'Customer saved locally');
+    await _localDb.addCustomerActionToQueue({
+      'action': 'upsert',
+      'payload': record,
+    });
+    return ApiResponse(
+      success: true,
+      data: record,
+      message: 'Customer saved locally',
+    );
   }
 
   Future<bool> _photoQueue = Future.value(true);
 
   Future<bool> syncProductPhotos() {
     final company = _localDb.activeCompanyId;
-    bool active() => company.isNotEmpty && _sqlite.isOpenForCompany(company) &&
+    bool active() =>
+        company.isNotEmpty &&
+        _sqlite.isOpenForCompany(company) &&
         _api.activeCompanyId == company;
     return _photoQueue = _photoQueue.then((_) async {
       try {
@@ -426,19 +426,35 @@ class PosDataService {
           final id = job['id'] as String;
           final source = job['image'] as String;
           if (!MasterSqliteDb.isPickerPhoto(source)) return false;
-          final file = File(path.join(docs.path, 'bisonstechs_pos', 'media', path.basename(source)));
-          if (await FileSystemEntity.type(file.path, followLinks: false) != FileSystemEntityType.file ||
+          final file = File(
+            path.join(
+              docs.path,
+              'bisonstechs_pos',
+              'media',
+              path.basename(source),
+            ),
+          );
+          if (await FileSystemEntity.type(file.path, followLinks: false) !=
+                  FileSystemEntityType.file ||
               await file.length() > 5 * 1024 * 1024) {
             ok = false;
             continue;
           }
           final encoded = base64Encode(await file.readAsBytes());
           if (!active()) return false;
-          final res = await _api.uploadProductPhoto(token, company, id, encoded);
+          final res = await _api.uploadProductPhoto(
+            token,
+            company,
+            id,
+            encoded,
+          );
           final data = res.data;
           if (!active()) return false;
-          if (!res.success || data is! Map || data['companyId'] != company ||
-              data['id'] != id || data['url'] is! String) {
+          if (!res.success ||
+              data is! Map ||
+              data['companyId'] != company ||
+              data['id'] != id ||
+              data['url'] is! String) {
             if (res.retryable) return false;
             ok = false;
             continue;
@@ -454,15 +470,26 @@ class PosDataService {
 
   /// Product saves stay local. Only attached photos upload automatically.
   Future<ApiResponse<dynamic>> saveProduct(Map<String, dynamic> product) async {
-    final id = (product['id'] ??
-            'local-prod-${DateTime.now().millisecondsSinceEpoch}')
-        .toString();
-    final syncId = (product['syncId'] ?? id).toString();
+    final id =
+        (product['id'] ?? 'local-prod-${DateTime.now().millisecondsSinceEpoch}')
+            .toString();
+    final previous = await _sqlite.productSyncState(id);
+    final syncId = (product['syncId'] ?? previous?['syncId'] ?? id).toString();
+    final active = (product['isActive'] ?? previous?['isActive']) != false;
+    final wasInactive = previous?['isActive'] == false;
+    final wasSynced = previous?['syncStatus'] == 'SYNCED';
+    final version = previous?['updatedAt'];
+    final pendingActivation = previous?['reactivateFrom'];
+    final from = wasSynced
+        ? (wasInactive && active ? version : null)
+        : pendingActivation;
     final record = {
       ...product,
       'id': id,
       'syncId': syncId,
       'syncStatus': 'PENDING',
+      'isActive': active,
+      'reactivateFrom': active ? from : null,
       'updatedAt': DateTime.now().toIso8601String(),
       // Explicit local image edit — may clear; cloud sync must not wipe otherwise.
       '_localImageUpdate': true,
@@ -483,10 +510,12 @@ class PosDataService {
   }
 
   /// Local-first category save — never waits on API.
-  Future<ApiResponse<dynamic>> saveCategory(Map<String, dynamic> category) async {
-    final id = (category['id'] ??
-            'local-cat-${DateTime.now().millisecondsSinceEpoch}')
-        .toString();
+  Future<ApiResponse<dynamic>> saveCategory(
+    Map<String, dynamic> category,
+  ) async {
+    final id =
+        (category['id'] ?? 'local-cat-${DateTime.now().millisecondsSinceEpoch}')
+            .toString();
     final parentId = (category['parentId'] ?? category['categoryId'] ?? '')
         .toString()
         .trim();
@@ -502,11 +531,7 @@ class PosDataService {
     if (parentId.isNotEmpty) {
       // Subcategories live in their own table (Sell sidebar + master sync).
       await _sqlite.upsertSubcategories([
-        {
-          ...record,
-          'categoryId': parentId,
-          'parentId': parentId,
-        },
+        {...record, 'categoryId': parentId, 'parentId': parentId},
       ]);
     } else {
       await _sqlite.upsertCategories([record]);
@@ -523,15 +548,18 @@ class PosDataService {
     // Deletion stays PENDING locally; Push to Cloud uploads it.
   }
 
-  Future<ApiResponse<dynamic>> submitStockIn(Map<String, dynamic> payload) async {
+  Future<ApiResponse<dynamic>> submitStockIn(
+    Map<String, dynamic> payload,
+  ) async {
     final productId = (payload['productId'] ?? '').toString();
     final qty = double.tryParse('${payload['quantity'] ?? 0}') ?? 0;
     final localPayload = {
       ...payload,
       'reference': (payload['reference'] ?? '').toString(),
-      'idempotencyKey': (payload['idempotencyKey'] ??
-              'stockin-$productId-${DateTime.now().millisecondsSinceEpoch}')
-          .toString(),
+      'idempotencyKey':
+          (payload['idempotencyKey'] ??
+                  'stockin-$productId-${DateTime.now().millisecondsSinceEpoch}')
+              .toString(),
     };
 
     if (productId.isNotEmpty && qty > 0) {
@@ -558,7 +586,9 @@ class PosDataService {
     Map<String, dynamic> supplier, {
     bool isEdit = false,
   }) async {
-    final id = (supplier['id'] ?? 'local-sup-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final id =
+        (supplier['id'] ?? 'local-sup-${DateTime.now().millisecondsSinceEpoch}')
+            .toString();
     final record = {...supplier, 'id': id};
     final cached = await _localDb.getSuppliersCache();
     final idx = cached.indexWhere((s) => s['id'].toString() == id);
@@ -582,7 +612,11 @@ class PosDataService {
       'id': id,
       'payload': record,
     });
-    return ApiResponse(success: true, data: record, message: 'Supplier saved locally');
+    return ApiResponse(
+      success: true,
+      data: record,
+      message: 'Supplier saved locally',
+    );
   }
 
   Future<void> deleteSupplier(String id) async {
@@ -612,6 +646,46 @@ class PosDataService {
     }
     return _localDb.getSuppliersCache();
   }
+
+  Future<List<Map<String, dynamic>>> listPurchases({
+    String? supplierId,
+    bool unpaid = false,
+  }) async {
+    final response = await _api.listPurchases(await _token(), {
+      if (supplierId != null) 'supplierId': supplierId,
+      if (unpaid) 'unpaid': 'true',
+    });
+    if (!response.success || response.data is! List)
+      throw StateError(response.message);
+    return (response.data as List)
+        .whereType<Map>()
+        .map(Map<String, dynamic>.from)
+        .toList();
+  }
+
+  Future<ApiResponse<dynamic>> createPurchase(
+    Map<String, dynamic> payload,
+  ) async {
+    final token = await _token();
+    final response = await _api.createPurchase(token, payload);
+    if (response.success) {
+      unawaited(
+        MasterSyncService.instance
+            .refreshCatalog(token)
+            .then<void>(
+              (_) {},
+              onError: (Object error) {
+                debugPrint('[Purchase] catalog refresh failed: $error');
+              },
+            ),
+      );
+    }
+    return response;
+  }
+
+  Future<ApiResponse<dynamic>> payPurchase(
+    Map<String, dynamic> payload,
+  ) async => _api.payPurchase(await _token(), payload);
 
   // ─── Sales, Held Sales & Returns ───────────────────────────────────────────
   Future<Map<String, dynamic>?> versionedSale(Map<String, dynamic> sale) async {
@@ -764,6 +838,21 @@ class PosDataService {
     }
     _changingSales = true;
     try {
+      final items = (payload['items'] as List? ?? const []).whereType<Map>();
+      for (final id in {
+        for (final item in items)
+          if (item['isCustom'] != true && item['productId'] != null)
+            item['productId'].toString(),
+      }) {
+        final product = await _sqlite.productSyncState(id);
+        if (product?['isActive'] == false || product?['isDeleted'] == true) {
+          return ApiResponse(
+            success: false,
+            message:
+                '${product?['name'] ?? 'Item'} is inactive. Remove it before checkout.',
+          );
+        }
+      }
       final cloud = CloudSales(_api, await _token());
       final result = await cloud.create(payload);
       if (result.success) {
@@ -789,8 +878,10 @@ class PosDataService {
     if (rawItems is! List) return;
     for (final item in rawItems.whereType<Map>()) {
       final pid = (item['productId'] ?? '').toString();
-      final qty = double.tryParse('${item['quantity'] ?? item['qty'] ?? 0}') ?? 0;
-      final factor = double.tryParse(
+      final qty =
+          double.tryParse('${item['quantity'] ?? item['qty'] ?? 0}') ?? 0;
+      final factor =
+          double.tryParse(
             '${item['conversionFactor'] ?? item['salesConversionFactor'] ?? 1}',
           ) ??
           1;
@@ -798,7 +889,12 @@ class PosDataService {
           ? (double.tryParse('${item['baseQuantity']}') ?? qty * factor)
           : qty * (factor <= 0 ? 1 : factor);
       if (pid.isNotEmpty && baseQty > 0) {
-        await _sqlite.adjustProductStock(pid, -baseQty, policy: policy, sale: true);
+        await _sqlite.adjustProductStock(
+          pid,
+          -baseQty,
+          policy: policy,
+          sale: true,
+        );
       }
     }
     unawaited(StockAlertService.instance.checkAndNotify());
@@ -825,8 +921,10 @@ class PosDataService {
       if (token.isNotEmpty) {
         final res = await _api.getHeldSales(token);
         if (res.success) {
-          final list =
-              _asMapList(res.data, keys: ['heldSales', 'sales', 'data']);
+          final list = _asMapList(
+            res.data,
+            keys: ['heldSales', 'sales', 'data'],
+          );
           await _localDb.saveHeldQueue(list);
         }
       }
@@ -877,17 +975,15 @@ class PosDataService {
   }
 
   /// Company shift history from cloud (paginated).
-  Future<List<Map<String, dynamic>>> loadShiftHistory({
-    int limit = 100,
-  }) async {
+  Future<List<Map<String, dynamic>>> loadShiftHistory({int limit = 100}) async {
     final token = await _token();
     if (token.isEmpty) return const [];
     final out = <Map<String, dynamic>>[];
     for (var page = 1; page <= 20; page += 1) {
-      final res = await _api.getShiftHistory(token, query: {
-        'page': '$page',
-        'limit': '$limit',
-      });
+      final res = await _api.getShiftHistory(
+        token,
+        query: {'page': '$page', 'limit': '$limit'},
+      );
       if (!res.success) break;
       List rows = const [];
       if (res.data is List) {
@@ -912,8 +1008,10 @@ class PosDataService {
     List<Map<String, dynamic>> queued,
     List<Map<String, dynamic>> remote,
   ) {
-    String invOf(Map s) =>
-        (s['invoiceNumber'] ?? s['orderNumber'] ?? '').toString().trim().toLowerCase();
+    String invOf(Map s) => (s['invoiceNumber'] ?? s['orderNumber'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
     String idOf(Map s) => (s['id'] ?? s['_id'] ?? '').toString().trim();
 
     final byKey = <String, Map<String, dynamic>>{};
@@ -941,16 +1039,20 @@ class PosDataService {
 
     final merged = byKey.values.toList();
     merged.sort((a, b) {
-      final da = DateTime.tryParse('${a['createdAt'] ?? a['date'] ?? ''}') ??
+      final da =
+          DateTime.tryParse('${a['createdAt'] ?? a['date'] ?? ''}') ??
           DateTime.fromMillisecondsSinceEpoch(0);
-      final db = DateTime.tryParse('${b['createdAt'] ?? b['date'] ?? ''}') ??
+      final db =
+          DateTime.tryParse('${b['createdAt'] ?? b['date'] ?? ''}') ??
           DateTime.fromMillisecondsSinceEpoch(0);
       return db.compareTo(da);
     });
     return merged;
   }
 
-  Future<ApiResponse<dynamic>> processReturn(Map<String, dynamic> payload) async {
+  Future<ApiResponse<dynamic>> processReturn(
+    Map<String, dynamic> payload,
+  ) async {
     // Restock locally if requested
     if (payload['restock'] == true && payload['items'] is List) {
       for (final item in (payload['items'] as List).whereType<Map>()) {
@@ -980,7 +1082,9 @@ class PosDataService {
 
     final token = await _token();
     if (token.isNotEmpty) {
-      final res = await _api.syncSales(token, {'returns': [localRet]});
+      final res = await _api.syncSales(token, {
+        'returns': [localRet],
+      });
       if (res.success) {
         final synced = _returnWasAccepted(res.data, id);
         if (synced != null) {
@@ -1165,7 +1269,10 @@ class PosDataService {
   /// `receipt` or `token` — what New Sale opens/prints after checkout.
   Future<String> getPostSalePrintFlow() async {
     final pos = await getPosSettings();
-    final flow = (pos['postSalePrintFlow'] ?? '').toString().trim().toLowerCase();
+    final flow = (pos['postSalePrintFlow'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
     if (flow == 'token' || flow == 'receipt') return flow;
     final token = await getRestaurantTokenSettings();
     return token['enabled'] == true ? 'token' : 'receipt';
@@ -1198,7 +1305,9 @@ class PosDataService {
   }
 
   Future<int> getPendingSyncCount() async =>
-      await _localDb.getPendingSyncCount() + (await _sqlite.pendingProductPhotos()).length;
+      await _localDb.getPendingSyncCount() +
+      await _sqlite.pendingCatalogCount() +
+      (await _sqlite.pendingProductPhotos()).length;
 
   Future<bool> checkOnline() async {
     final token = await _token();
@@ -1233,38 +1342,10 @@ class PosDataService {
       debugPrint('[GetCloud] push-before-pull failed: $err');
     }
 
-    var categories = 0;
-    try {
-      final cats = await loadCategories(forceRefresh: true);
-      categories = cats.length;
-    } catch (err) {
-      debugPrint('[GetCloud] categories: $err');
-    }
-
-    List custs = const [];
-    List sups = const [];
-    try {
-      custs = await loadCustomers(forceRefresh: true);
-    } catch (err) {
-      debugPrint('[GetCloud] customers: $err');
-    }
-    try {
-      sups = await loadSuppliers(forceRefresh: true);
-    } catch (err) {
-      debugPrint('[GetCloud] suppliers: $err');
-    }
-
-    var products = 0;
-    var productSyncFailed = false;
-    try {
-      // After categories + suppliers so each item keeps cloud assignment.
-      await loadProducts(forceRefresh: true, limit: 1);
-      products = (await _sqlite.getCatalogCounts())['products'] ?? 0;
-      debugPrint('[GetCloud] products pulled=$products');
-    } catch (err) {
-      productSyncFailed = true;
-      debugPrint('[GetCloud] products: $err');
-    }
+    final sync = MasterSyncService.instance;
+    await sync.refreshCatalog(token);
+    final changes = Map<String, int>.from(sync.received);
+    await _refreshCredit();
     var returnsPulled = 0;
     try {
       returnsPulled = await pullReturnsFromCloud();
@@ -1275,36 +1356,30 @@ class PosDataService {
     var accountsPulled = 0;
     try {
       accountsPulled = await pullAccountsFromCloud();
+      final scope = _sqlite.catalogCompany;
+      for (final key in await _sqlite.statementKeys()) {
+        if (!_sqlite.isOpenForCompany(scope)) break;
+        final parts = key.split(':');
+        if (parts.length != 3) continue;
+        try {
+          final statement = await partyStatement(parts[1], parts[2]);
+          if (statement['offline'] == true) break;
+        } catch (e) {
+          debugPrint('[GetCloud] Statement refresh failed: $e');
+        }
+      }
     } catch (err) {
       debugPrint('[GetCloud] accounts: $err');
     }
 
-    if (products == 0) {
-      products = (await _sqlite.getCatalogCounts())['products'] ?? 0;
-    }
-    if (categories == 0) {
-      categories = (await _sqlite.getCategories()).length;
-    }
-    final customers = custs.length;
-
-    final ok = customers > 0 ||
-        returnsPulled > 0 ||
-        accountsPulled > 0 ||
-        sups.isNotEmpty ||
-        products > 0 ||
-        categories > 0;
-
     return {
-      'ok': ok && !productSyncFailed,
-      'message': productSyncFailed
-          ? 'Product download incomplete. Retry Get from Cloud.'
-          : ok
-          ? 'Updated from cloud (returns, accounts, parties, categories & products)'
-          : 'Cloud returned little/no operational data',
-      'products': products,
-      'categories': categories,
-      'customers': customers,
-      'suppliers': sups.length,
+      'ok': true,
+      'message': 'Cloud changes checked',
+      'products': changes['products'] ?? 0,
+      'categories':
+          (changes['categories'] ?? 0) + (changes['subcategories'] ?? 0),
+      'customers': changes['customers'] ?? 0,
+      'suppliers': changes['suppliers'] ?? 0,
       'returns': returnsPulled,
       'accounts': accountsPulled,
       'pending': await getPendingSyncCount(),
@@ -1357,10 +1432,11 @@ class PosDataService {
     };
   }
 
-  /// Pushes queued operational data (returns, stock, parties, shifts,
-  /// accounts). **Does not** push products/categories — inventory is local-only
-  /// (MJ Load menu) so cloud catalog never conflicts.
-  Future<bool> pushAllPendingLocalData({String? tokenOverride}) async {
+  /// Login and pull only flush operational queues. Explicit pushes include items.
+  Future<bool> pushAllPendingLocalData({
+    String? tokenOverride,
+    bool includeCatalog = false,
+  }) async {
     final token = (tokenOverride ?? await _token()).trim();
     if (token.isEmpty) return false;
 
@@ -1370,7 +1446,11 @@ class PosDataService {
     var allOk = await syncProductPhotos();
     _lastPushDetail = allOk ? '' : 'Item photos pending';
 
-    // Catalog / inventory is never pushed from mobile (MJ local menu).
+    if (includeCatalog &&
+        !await MasterSyncService.instance.pushPendingMasterData(token)) {
+      allOk = false;
+      _lastPushDetail = 'Items or categories pending';
+    }
 
     // Completed sales use the direct API. Leave legacy invoices untouched.
     // 3. Offline returns — same idempotent sales/sync path as desktop (type RETURN).
@@ -1469,7 +1549,9 @@ class PosDataService {
             ? Map<String, dynamic>.from(item['payload'] as Map)
             : <String, dynamic>{};
         ApiResponse<dynamic> res;
-        if (action == 'delete' && id.isNotEmpty && !id.startsWith('local-sup-')) {
+        if (action == 'delete' &&
+            id.isNotEmpty &&
+            !id.startsWith('local-sup-')) {
           res = await _api.deleteSupplier(token, id);
         } else if (action == 'update' &&
             id.isNotEmpty &&
@@ -1558,21 +1640,26 @@ class PosDataService {
   }
 
   /// Push to Cloud — upload pending local queues only (no catalog download).
-  Future<void> syncAllPending() async {
+  Future<bool>? _pushInFlight;
+
+  Future<bool> syncAllPending() {
+    return _pushInFlight ??= _pushChanges().whenComplete(
+      () => _pushInFlight = null,
+    );
+  }
+
+  Future<bool> _pushChanges() async {
+    _lastPushDetail = '';
     final token = await _token();
-    if (token.isEmpty) return;
-    final pushed = await pushAllPendingLocalData(tokenOverride: token);
-    if (!pushed) {
-      debugPrint('[Sync] some pending local items could not be pushed');
-    }
+    if (token.isEmpty) return false;
+    return pushAllPendingLocalData(tokenOverride: token, includeCatalog: true);
   }
 
   Future<List<Map<String, dynamic>>> _mergePendingCustomers(
     List<Map<String, dynamic>> cloud,
   ) async {
     final names = <String>{
-      for (final c in cloud)
-        (c['name'] ?? '').toString().trim().toLowerCase(),
+      for (final c in cloud) (c['name'] ?? '').toString().trim().toLowerCase(),
     };
     final queue = await _localDb.getCustomerQueue();
     final kept = <Map<String, dynamic>>[];
@@ -1605,8 +1692,7 @@ class PosDataService {
     List<Map<String, dynamic>> cloud,
   ) async {
     final names = <String>{
-      for (final s in cloud)
-        (s['name'] ?? '').toString().trim().toLowerCase(),
+      for (final s in cloud) (s['name'] ?? '').toString().trim().toLowerCase(),
     };
     final queue = await _localDb.getSupplierQueue();
     final kept = <Map<String, dynamic>>[];
@@ -1708,10 +1794,10 @@ class PosDataService {
     final remote = <Map<String, dynamic>>[];
     const pageSize = 200;
     for (var page = 1; page <= 20; page += 1) {
-      final res = await _api.listReturns(token, query: {
-        'page': '$page',
-        'limit': '$pageSize',
-      });
+      final res = await _api.listReturns(
+        token,
+        query: {'page': '$page', 'limit': '$pageSize'},
+      );
       if (!res.success) break;
       final chunk = _asMapList(res.data, keys: ['data', 'returns', 'items']);
       if (chunk.isEmpty) break;
@@ -1741,10 +1827,10 @@ class PosDataService {
     if (existing.isNotEmpty) return existing;
     final voucher = (row['voucher'] ?? '').toString();
     final date = (row['date'] ?? '').toString();
-    final debit =
-        (double.tryParse('${row['debit'] ?? 0}') ?? 0).toStringAsFixed(2);
-    final credit =
-        (double.tryParse('${row['credit'] ?? 0}') ?? 0).toStringAsFixed(2);
+    final debit = (double.tryParse('${row['debit'] ?? 0}') ?? 0)
+        .toStringAsFixed(2);
+    final credit = (double.tryParse('${row['credit'] ?? 0}') ?? 0)
+        .toStringAsFixed(2);
     final party = (row['party'] ?? '').toString().trim().toLowerCase();
     final type = (row['type'] ?? '').toString();
     return '$voucher|$date|$debit|$credit|$party|$type';
@@ -1752,7 +1838,10 @@ class PosDataService {
 
   bool _isSyncableAccount(Map row) {
     final type = (row['type'] ?? '').toString().toLowerCase();
-    if (type.isEmpty || type == 'sale' || type == 'sale_link' || type == 'refund') {
+    if (type.isEmpty ||
+        type == 'sale' ||
+        type == 'sale_link' ||
+        type == 'refund') {
       return false;
     }
     final debit = double.tryParse('${row['debit'] ?? 0}') ?? 0;
@@ -1773,6 +1862,94 @@ class PosDataService {
       'description': row['particular'] ?? row['description'] ?? row['notes'],
       'partyName': row['party'] ?? row['partyName'],
     };
+  }
+
+  Future<Map<String, dynamic>> partyStatement(String kind, String id) async {
+    final company = _sqlite.catalogCompany;
+    final key = 'statement:$kind:$id';
+    final cached = jsonDecode(await _sqlite.getSyncMeta(key) ?? 'null') as Map?;
+    final res = await _api.partyLedger(
+      await _token(),
+      kind,
+      id,
+      cached?['version'] ?? '',
+    );
+    if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed');
+    if (!res.success &&
+        (cached == null || [401, 403, 404].contains(res.status))) {
+      throw StateError(res.message);
+    }
+    final source = res.success && res.data?['unchanged'] != true
+        ? res.data
+        : cached;
+    final data = Map<String, dynamic>.from(source as Map);
+    if (data['party']['id'] != id) throw StateError('Invalid statement');
+    if (res.success) {
+      data['checked'] = DateTime.now().toIso8601String();
+      await _sqlite.setSyncMeta(key, jsonEncode(data));
+    }
+    final rows = List<Map<String, dynamic>>.from(data['rows']);
+    for (final p in await _localDb.getAccountsQueue()) {
+      if (p['partyId'] != id || p['type'] != '${kind}_payment') continue;
+      final uid = "account:${p['clientId']}";
+      if (rows.any((r) => r['id'] == uid)) continue;
+      final amount = ((p['amount'] as num) * 100).round();
+      rows.add({
+        'id': uid,
+        'date': p['date'],
+        'reference': p['voucher'] ?? uid,
+        'label': 'Payment · pending sync',
+        'pending': true,
+        'saleEntryId': p['saleEntryId'],
+        'debit': kind == 'supplier' ? amount : 0,
+        'credit': kind == 'customer' ? amount : 0,
+      });
+    }
+    rows.sort(
+      (a, b) => DateTime.parse(a['date']).compareTo(DateTime.parse(b['date'])),
+    );
+    if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed');
+    return {...data, 'rows': rows, 'offline': !res.success};
+  }
+
+  Future<void> recordPartyPayment(
+    String kind,
+    String id,
+    String name,
+    double amount,
+    String method,
+    String note, {
+    String? saleEntryId,
+    DateTime? paymentDate,
+    String? billingName,
+  }) async {
+    if (!amount.isFinite || amount <= 0 || id.isEmpty)
+      throw ArgumentError('Invalid payment');
+    final now = DateTime.now();
+    final key = 'POS-${now.microsecondsSinceEpoch}';
+    final rows = await _localDb.getAccountsLedger();
+    await saveAccountLedger([
+      {
+        'clientId': key,
+        'voucher': key,
+        'date': (paymentDate ?? now).toIso8601String(),
+        if (saleEntryId != null) 'saleEntryId': saleEntryId,
+        if (billingName != null) 'billingName': billingName,
+        'partyId': id,
+        'party': name,
+        'type': '${kind}_payment',
+        'particular': note.isEmpty ? 'Payment · $name' : note,
+        'method': method,
+        'account': method,
+        'syncStatus': 'pending',
+        'debit': kind == 'customer' ? amount : 0,
+        'credit': kind == 'supplier' ? amount : 0,
+      },
+      ...rows,
+    ]);
+    if (!(await _localDb.getAccountsQueue()).any((r) => r['clientId'] == key)) {
+      throw StateError('Could not queue the payment');
+    }
   }
 
   /// Persist the on-device ledger and queue anything not yet on the cloud.

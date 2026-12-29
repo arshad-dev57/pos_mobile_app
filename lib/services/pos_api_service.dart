@@ -20,10 +20,34 @@ class PosApiService {
   String setActiveCompanyId(String? companyId) =>
       _api.setActiveCompanyId(companyId);
 
+  Future<ApiResponse<dynamic>> listPurchases(
+    String token,
+    Map<String, dynamic> query,
+  ) => _api.authRequest(token, 'GET', '/api/pos/purchases${_qs(query)}');
+
+  Future<ApiResponse<dynamic>> createPurchase(
+    String token,
+    Map<String, dynamic> body,
+  ) => _api.authRequest(token, 'POST', '/api/pos/purchases', body: body);
+
+  Future<ApiResponse<dynamic>> payPurchase(
+    String token,
+    Map<String, dynamic> body,
+  ) =>
+      _api.authRequest(token, 'POST', '/api/pos/purchase-payments', body: body);
+
   Future<ApiResponse<dynamic>> uploadProductPhoto(
-      String token, String company, String id, String image) =>
-      _api.authRequest(token, 'PUT', '/api/pos/products/${Uri.encodeComponent(id)}/image',
-          companyIdOverride: company, body: {'imageBase64': image});
+    String token,
+    String company,
+    String id,
+    String image,
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/pos/products/${Uri.encodeComponent(id)}/image',
+    companyIdOverride: company,
+    body: {'imageBase64': image},
+  );
 
   String get activeCompanyId => _api.activeCompanyId;
 
@@ -42,30 +66,27 @@ class PosApiService {
   Future<ApiResponse<dynamic>> listTerminals(
     String token, {
     String? locationId,
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/terminals${_qs({'locationId': locationId})}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/terminals${_qs({'locationId': locationId})}',
+  );
 
   Future<ApiResponse<dynamic>> createTerminal(
     String token,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(token, 'POST', '/api/pos/terminals', body: body);
+  ) => _api.authRequest(token, 'POST', '/api/pos/terminals', body: body);
 
   Future<ApiResponse<dynamic>> updateTerminal(
     String token,
     String id,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(
-        token,
-        'PUT',
-        '/api/pos/terminals/${Uri.encodeComponent(id)}',
-        body: body,
-      );
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/pos/terminals/${Uri.encodeComponent(id)}',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> deleteTerminal(String token, String id) =>
       _api.authRequest(
@@ -81,37 +102,34 @@ class PosApiService {
   Future<ApiResponse<dynamic>> getShiftHistory(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(token, 'GET', '/api/pos/shifts${_qs(query)}');
+  }) => _api.authRequest(token, 'GET', '/api/pos/shifts${_qs(query)}');
 
   Future<ApiResponse<dynamic>> openShift(
     String token, {
     required String terminalId,
     required double openingCash,
     String notes = '',
-  }) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/shifts/open',
-        body: {
-          'terminalId': terminalId,
-          'openingCash': openingCash,
-          'notes': notes,
-        },
-      );
+  }) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/shifts/open',
+    body: {
+      'terminalId': terminalId,
+      'openingCash': openingCash,
+      'notes': notes,
+    },
+  );
 
   Future<ApiResponse<dynamic>> closeShift(
     String token,
     String shiftId,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/shifts/${Uri.encodeComponent(shiftId)}/close',
-        body: payload,
-      );
+  ) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/shifts/${Uri.encodeComponent(shiftId)}/close',
+    body: payload,
+  );
 
   Future<ApiResponse<dynamic>> suspendShift(String token, String shiftId) =>
       _api.authRequest(
@@ -137,8 +155,7 @@ class PosApiService {
   Future<ApiResponse<dynamic>> recordCashFlow(
     String token,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(token, 'POST', '/api/pos/cash-flow', body: payload);
+  ) => _api.authRequest(token, 'POST', '/api/pos/cash-flow', body: payload);
 
   // ─── Products & Categories & Stock ─────────────────────────────────────────
   Future<ApiResponse<dynamic>> searchProducts(
@@ -148,29 +165,21 @@ class PosApiService {
     String? locationId,
     int limit = 100,
     bool includeZeroStock = true,
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/products/search${_qs({
-          'q': q,
-          'categoryId': categoryId,
-          'locationId': locationId,
-          'limit': limit,
-          'includeZeroStock': includeZeroStock,
-        })}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/products/search${_qs({'q': q, 'categoryId': categoryId, 'locationId': locationId, 'limit': limit, 'includeZeroStock': includeZeroStock})}',
+  );
 
   Future<ApiResponse<dynamic>> byBarcode(
     String token,
     String code, {
     String? locationId,
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/products/barcode/${Uri.encodeComponent(code)}${_qs({'locationId': locationId})}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/products/barcode/${Uri.encodeComponent(code)}${_qs({'locationId': locationId})}',
+  );
 
   /// Fetches warehouse products. When [locationId] is set, uses `scope=company`
   /// so the full catalog is returned with **location stock** overlaid onto
@@ -231,7 +240,10 @@ class PosApiService {
       }
       if (ids.length == expected && meta['hasNext'] != true) {
         inactive.removeWhere((row) => ids.contains(row['id']));
-        return ApiResponse(success: true, data: (active: all, inactive: inactive));
+        return ApiResponse(
+          success: true,
+          data: (active: all, inactive: inactive),
+        );
       }
       if (rows.isEmpty || ids.length >= expected || meta['hasNext'] == false) {
         return incomplete;
@@ -296,21 +308,15 @@ class PosApiService {
   Future<ApiResponse<dynamic>> completeSale(
     String token,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(token, 'POST', '/api/pos/sales', body: payload);
+  ) => _api.authRequest(token, 'POST', '/api/pos/sales', body: payload);
 
   Future<ApiResponse<dynamic>> listSales(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(token, 'GET', '/api/pos/sales${_qs(query)}');
+  }) => _api.authRequest(token, 'GET', '/api/pos/sales${_qs(query)}');
 
-  Future<ApiResponse<dynamic>> getSale(String token, String id) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/sales/${Uri.encodeComponent(id)}',
-      );
+  Future<ApiResponse<dynamic>> getSale(String token, String id) => _api
+      .authRequest(token, 'GET', '/api/pos/sales/${Uri.encodeComponent(id)}');
 
   Future<ApiResponse<dynamic>> updateSale(
     String token,
@@ -327,13 +333,12 @@ class PosApiService {
     String token,
     String id,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/sales/${Uri.encodeComponent(id)}/void',
-        body: body,
-      );
+  ) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/sales/${Uri.encodeComponent(id)}/void',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> deleteSale(String token, String id) =>
       _api.authRequest(
@@ -346,25 +351,22 @@ class PosApiService {
     String token,
     String id, [
     Map<String, dynamic> body = const {},
-  ]) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/sales/${Uri.encodeComponent(id)}/convert-to-invoice',
-        body: body,
-      );
+  ]) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/sales/${Uri.encodeComponent(id)}/convert-to-invoice',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> syncSales(
     String token,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(token, 'POST', '/api/pos/sales/sync', body: payload);
+  ) => _api.authRequest(token, 'POST', '/api/pos/sales/sync', body: payload);
 
   Future<ApiResponse<dynamic>> holdSale(
     String token,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(token, 'POST', '/api/pos/sales/hold', body: payload);
+  ) => _api.authRequest(token, 'POST', '/api/pos/sales/hold', body: payload);
 
   Future<ApiResponse<dynamic>> getHeldSales(String token) =>
       _api.authRequest(token, 'GET', '/api/pos/sales/held');
@@ -379,18 +381,18 @@ class PosApiService {
   Future<ApiResponse<dynamic>> createReturn(
     String token,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(token, 'POST', '/api/pos/returns', body: payload);
+  ) => _api.authRequest(token, 'POST', '/api/pos/returns', body: payload);
 
   Future<ApiResponse<dynamic>> listReturns(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(token, 'GET', '/api/pos/returns${_qs(query)}');
+  }) => _api.authRequest(token, 'GET', '/api/pos/returns${_qs(query)}');
 
   // ─── Customers & Suppliers ─────────────────────────────────────────────────
   Future<ApiResponse<dynamic>> customerCredit(String token) => _api.authRequest(
-    token, 'GET', '/api/warehouse/customers/pos-credit',
+    token,
+    'GET',
+    '/api/warehouse/customers/pos-credit',
     timeout: const Duration(seconds: 5),
   );
 
@@ -431,35 +433,32 @@ class PosApiService {
     String token,
     String q, {
     int limit = 20,
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/warehouse/customers/search?q=${Uri.encodeQueryComponent(q)}&limit=$limit',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/warehouse/customers/search?q=${Uri.encodeQueryComponent(q)}&limit=$limit',
+  );
 
   Future<ApiResponse<dynamic>> createCustomer(
     String token,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/warehouse/customers',
-        body: payload,
-      );
+  ) => _api.authRequest(
+    token,
+    'POST',
+    '/api/warehouse/customers',
+    body: payload,
+  );
 
   Future<ApiResponse<dynamic>> updateCustomer(
     String token,
     String customerId,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(
-        token,
-        'PUT',
-        '/api/warehouse/customers/${Uri.encodeComponent(customerId)}',
-        body: payload,
-      );
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/warehouse/customers/${Uri.encodeComponent(customerId)}',
+    body: payload,
+  );
 
   Future<ApiResponse<dynamic>> getNextCustomerNumber(String token) =>
       _api.authRequest(token, 'GET', '/api/warehouse/customers/next-number');
@@ -467,12 +466,11 @@ class PosApiService {
   Future<ApiResponse<dynamic>> getCustomerCreditInfo(
     String token,
     String customerId,
-  ) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/warehouse/customers/${Uri.encodeComponent(customerId)}/credit-info',
-      );
+  ) => _api.authRequest(
+    token,
+    'GET',
+    '/api/warehouse/customers/${Uri.encodeComponent(customerId)}/credit-info',
+  );
 
   Future<ApiResponse<List<Map<String, dynamic>>>> fetchAllSuppliers(
     String token,
@@ -511,24 +509,18 @@ class PosApiService {
     String token,
     Map<String, dynamic> payload,
   ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/warehouse/supplier',
-        body: payload,
-      );
+      _api.authRequest(token, 'POST', '/api/warehouse/supplier', body: payload);
 
   Future<ApiResponse<dynamic>> updateSupplier(
     String token,
     String id,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(
-        token,
-        'PUT',
-        '/api/warehouse/supplier/${Uri.encodeComponent(id)}',
-        body: payload,
-      );
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/warehouse/supplier/${Uri.encodeComponent(id)}',
+    body: payload,
+  );
 
   Future<ApiResponse<dynamic>> deleteSupplier(String token, String id) =>
       _api.authRequest(
@@ -549,23 +541,21 @@ class PosApiService {
     String token, {
     String? date,
     String? locationId,
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/reports/daily${_qs({'date': date, 'locationId': locationId})}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/reports/daily${_qs({'date': date, 'locationId': locationId})}',
+  );
 
   Future<ApiResponse<dynamic>> verifyManager(
     String token,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/auth/verify-manager',
-        body: payload,
-      );
+  ) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/auth/verify-manager',
+    body: payload,
+  );
 
   Future<ApiResponse<dynamic>> listCompanyUsers(String token) =>
       _api.authRequest(token, 'GET', '/api/admin/users');
@@ -573,55 +563,62 @@ class PosApiService {
   Future<ApiResponse<dynamic>> createCompanyUser(
     String token,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/admin/users',
-        body: body,
-      );
+  ) => _api.authRequest(token, 'POST', '/api/admin/users', body: body);
 
   Future<ApiResponse<dynamic>> updateCompanyUser(
     String token,
     String userId,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(
-        token,
-        'PUT',
-        '/api/admin/users/${Uri.encodeComponent(userId)}',
-        body: body,
-      );
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/admin/users/${Uri.encodeComponent(userId)}',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> listAuditLogs(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(token, 'GET', '/api/pos/audit-logs${_qs(query)}');
+  }) => _api.authRequest(token, 'GET', '/api/pos/audit-logs${_qs(query)}');
 
-  Future<ApiResponse<dynamic>> saveItemCodes(String token, String company, bool enabled) =>
-      _api.authRequest(token, 'PUT', '/api/pos/item-codes',
-          companyIdOverride: company, body: {'itemCodesEnabled': enabled},
-          timeout: const Duration(seconds: 12));
+  Future<ApiResponse<dynamic>> saveItemCodes(
+    String token,
+    String company,
+    bool enabled,
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/pos/item-codes',
+    companyIdOverride: company,
+    body: {'itemCodesEnabled': enabled},
+    timeout: const Duration(seconds: 12),
+  );
 
   Future<ApiResponse<dynamic>> saveCharges(
-    String token, String companyId, Map<String,bool> flags,
-  ) => _api.authRequest(token, 'PUT', '/api/pos/additional-charges',
-      companyIdOverride: companyId, body: flags, timeout: const Duration(seconds:12));
+    String token,
+    String companyId,
+    Map<String, bool> flags,
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/pos/additional-charges',
+    companyIdOverride: companyId,
+    body: flags,
+    timeout: const Duration(seconds: 12),
+  );
 
   Future<ApiResponse<dynamic>> printSettings(
     String token,
     String companyId,
     String? mode,
-  ) =>
-      _api.authRequest(
-        token,
-        mode == null ? 'GET' : 'PUT',
-        '/api/pos/print-settings',
-        companyIdOverride: companyId,
-        body: mode == null ? null : {'salePrintMode': mode},
-        timeout: Duration(seconds: mode == null ? 4 : 12),
-      );
+  ) => _api.authRequest(
+    token,
+    mode == null ? 'GET' : 'PUT',
+    '/api/pos/print-settings',
+    companyIdOverride: companyId,
+    body: mode == null ? null : {'salePrintMode': mode},
+    timeout: Duration(seconds: mode == null ? 4 : 12),
+  );
 
   Future<ApiResponse<dynamic>> getReceiptSettings(String token) =>
       _api.authRequest(token, 'GET', '/api/pos/receipt-settings');
@@ -629,13 +626,7 @@ class PosApiService {
   Future<ApiResponse<dynamic>> updateReceiptSettings(
     String token,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(
-        token,
-        'PUT',
-        '/api/pos/receipt-settings',
-        body: body,
-      );
+  ) => _api.authRequest(token, 'PUT', '/api/pos/receipt-settings', body: body);
 
   Future<ApiResponse<dynamic>> getProfile(String token) =>
       _api.authRequest(token, 'GET', '/api/profile');
@@ -643,8 +634,7 @@ class PosApiService {
   Future<ApiResponse<dynamic>> updateProfile(
     String token,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(token, 'PUT', '/api/profile', body: body);
+  ) => _api.authRequest(token, 'PUT', '/api/profile', body: body);
 
   Future<ApiResponse<dynamic>> getCurrentCompany(String token) =>
       _api.authRequest(token, 'GET', '/api/companies/current');
@@ -652,8 +642,7 @@ class PosApiService {
   Future<ApiResponse<dynamic>> updateCurrentCompany(
     String token,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(token, 'PATCH', '/api/companies/current', body: body);
+  ) => _api.authRequest(token, 'PATCH', '/api/companies/current', body: body);
 
   Future<ApiResponse<dynamic>> fetchSessionStatus(String token) =>
       _api.authRequest(token, 'GET', '/api/users/session-status');
@@ -676,66 +665,81 @@ class PosApiService {
   Future<ApiResponse<dynamic>> getCatalogSnapshot(
     String token, {
     String since = '',
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/catalog${_qs({'since': since})}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/catalog${_qs({'since': since})}',
+  );
+
+  Future<ApiResponse<dynamic>> partyLedger(
+    String token,
+    String kind,
+    String id,
+    String version,
+  ) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/ledger/$kind/${Uri.encodeComponent(id)}?version=$version',
+  );
+
+  Future<ApiResponse<dynamic>> checkCatalog(
+    String token,
+    Map<String, dynamic> body,
+  ) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/sync/master-data/check',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> pullMasterData(
     String token, {
     String? cursor,
     int? limit,
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/sync/master-data${_qs({'cursor': cursor, 'limit': limit})}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/sync/master-data${_qs({'cursor': cursor, 'limit': limit})}',
+  );
 
   Future<ApiResponse<dynamic>> pushMasterData(
     String token,
     Map<String, dynamic> records,
-  ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/sync/master-data/push',
-        body: {'records': records},
-      );
+  ) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/sync/master-data/push',
+    body: {'records': records},
+  );
 
   Future<ApiResponse<dynamic>> publishMasterData(
     String token,
     Map<String, dynamic> records,
-  ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/sync/master-data/sync',
-        body: {'records': records},
-      );
+  ) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/sync/master-data/sync',
+    body: {'records': records},
+  );
 
   // ─── Restaurant, Recipes & Notifications ───────────────────────────────────
   Future<ApiResponse<dynamic>> getKitchenOrders(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/restaurant/orders/kitchen${_qs(query)}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/restaurant/orders/kitchen${_qs(query)}',
+  );
 
   Future<ApiResponse<dynamic>> getReadyOrders(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/restaurant/orders/ready${_qs(query)}',
-      );
+  }) => _api.authRequest(
+    token,
+    'GET',
+    '/api/pos/restaurant/orders/ready${_qs(query)}',
+  );
 
   Future<ApiResponse<dynamic>> getKitchenStations(String token) =>
       _api.authRequest(token, 'GET', '/api/pos/restaurant/kitchen-stations');
@@ -744,59 +748,47 @@ class PosApiService {
     String token,
     String orderId, [
     Map<String, dynamic> body = const {},
-  ]) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/restaurant/orders/${Uri.encodeComponent(orderId)}/preparing',
-        body: body,
-      );
+  ]) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/restaurant/orders/${Uri.encodeComponent(orderId)}/preparing',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> markOrderReady(
     String token,
     String orderId, [
     Map<String, dynamic> body = const {},
-  ]) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/restaurant/orders/${Uri.encodeComponent(orderId)}/ready',
-        body: body,
-      );
+  ]) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/restaurant/orders/${Uri.encodeComponent(orderId)}/ready',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> markOrderPaid(
     String token,
     String orderId, [
     Map<String, dynamic> body = const {},
-  ]) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/restaurant/orders/${Uri.encodeComponent(orderId)}/paid',
-        body: body,
-      );
+  ]) => _api.authRequest(
+    token,
+    'POST',
+    '/api/pos/restaurant/orders/${Uri.encodeComponent(orderId)}/paid',
+    body: body,
+  );
 
   Future<ApiResponse<dynamic>> createRestaurantOrder(
     String token,
     Map<String, dynamic> body,
   ) =>
-      _api.authRequest(
-        token,
-        'POST',
-        '/api/pos/restaurant/orders',
-        body: body,
-      );
+      _api.authRequest(token, 'POST', '/api/pos/restaurant/orders', body: body);
 
   Future<ApiResponse<dynamic>> getNotifications(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(token, 'GET', '/api/notifications${_qs(query)}');
+  }) => _api.authRequest(token, 'GET', '/api/notifications${_qs(query)}');
 
-  Future<ApiResponse<dynamic>> getRecipe(
-    String token,
-    String menuProductId,
-  ) =>
+  Future<ApiResponse<dynamic>> getRecipe(String token, String menuProductId) =>
       _api.authRequest(
         token,
         'GET',
@@ -807,30 +799,27 @@ class PosApiService {
     String token,
     String menuProductId,
     Map<String, dynamic> payload,
-  ) =>
-      _api.authRequest(
-        token,
-        'PUT',
-        '/api/pos/recipes/${Uri.encodeComponent(menuProductId)}',
-        body: payload,
-      );
+  ) => _api.authRequest(
+    token,
+    'PUT',
+    '/api/pos/recipes/${Uri.encodeComponent(menuProductId)}',
+    body: payload,
+  );
 
   Future<ApiResponse<dynamic>> deleteRecipe(
     String token,
     String menuProductId,
-  ) =>
-      _api.authRequest(
-        token,
-        'DELETE',
-        '/api/pos/recipes/${Uri.encodeComponent(menuProductId)}',
-      );
+  ) => _api.authRequest(
+    token,
+    'DELETE',
+    '/api/pos/recipes/${Uri.encodeComponent(menuProductId)}',
+  );
 
   // ─── POS Accounts Sync ─────────────────────────────────────────────────────
   Future<ApiResponse<dynamic>> syncPosAccounts(
     String token,
     Map<String, dynamic> body,
-  ) =>
-      _api.authRequest(token, 'POST', '/api/pos/accounts/sync', body: body);
+  ) => _api.authRequest(token, 'POST', '/api/pos/accounts/sync', body: body);
 
   Future<ApiResponse<dynamic>> getPosAccountMappings(String token) =>
       _api.authRequest(token, 'GET', '/api/pos/accounts/mappings');
@@ -838,23 +827,21 @@ class PosApiService {
   Future<ApiResponse<dynamic>> getSyncedPosAccounts(
     String token, {
     Map<String, dynamic> query = const {},
-  }) =>
-      _api.authRequest(
-        token,
-        'GET',
-        '/api/pos/accounts/synced${_qs(query)}',
-      );
+  }) => _api.authRequest(token, 'GET', '/api/pos/accounts/synced${_qs(query)}');
 
   // ─── Connectivity Probe ────────────────────────────────────────────────────
   /// The device can reach localhost even in airplane mode. Check the public
   /// backend without credentials and bypass any cached response.
   Future<bool> salesReachable() async {
     final uri = Uri.parse(AppConfig.defaultApiUrl).replace(
-      queryParameters: {'probe': DateTime.now().microsecondsSinceEpoch.toString()},
+      queryParameters: {
+        'probe': DateTime.now().microsecondsSinceEpoch.toString(),
+      },
     );
     try {
       final response = await http.get(uri).timeout(const Duration(seconds: 4));
-      return response.statusCode == 200 && response.body.contains('API is running');
+      return response.statusCode == 200 &&
+          response.body.contains('API is running');
     } catch (_) {
       return false;
     }
@@ -864,13 +851,15 @@ class PosApiService {
     final base = AppConfig.resolveApiUrl();
     for (final path in ['/', '/api/health/prisma']) {
       try {
-        final res = await http.get(
-          Uri.parse('$base$path'),
-          headers: {
-            'Accept': 'application/json',
-            if (token.isNotEmpty) 'Authorization': 'Bearer $token',
-          },
-        ).timeout(const Duration(seconds: 12));
+        final res = await http
+            .get(
+              Uri.parse('$base$path'),
+              headers: {
+                'Accept': 'application/json',
+                if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+              },
+            )
+            .timeout(const Duration(seconds: 12));
         if (res.statusCode > 0) return true;
       } catch (_) {
         // try next probe

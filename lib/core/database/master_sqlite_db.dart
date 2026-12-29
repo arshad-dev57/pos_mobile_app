@@ -145,16 +145,26 @@ class MasterSqliteDb {
         if (oldVersion < 6) {
           await db.execute('ALTER TABLE products ADD COLUMN qr_code TEXT');
           final batch = db.batch();
-          for (final row in await db.query('products', columns: ['id', 'raw_json'],
-              where: "raw_json LIKE '%qrCode%' OR raw_json LIKE '%qr_code%'")) {
+          for (final row in await db.query(
+            'products',
+            columns: ['id', 'raw_json'],
+            where: "raw_json LIKE '%qrCode%' OR raw_json LIKE '%qr_code%'",
+          )) {
             try {
               final raw = jsonDecode(row['raw_json'] as String);
               if (raw is! Map) continue;
               final code = raw['qrCode'] ?? raw['qr_code'];
               if (code is String && code.isNotEmpty) {
-                batch.update('products', {'qr_code': code}, where: 'id = ?', whereArgs: [row['id']]);
+                batch.update(
+                  'products',
+                  {'qr_code': code},
+                  where: 'id = ?',
+                  whereArgs: [row['id']],
+                );
               }
-            } on FormatException { continue; }
+            } on FormatException {
+              continue;
+            }
           }
           await batch.commit(noResult: true);
         }
@@ -230,6 +240,16 @@ class MasterSqliteDb {
     );
   }
 
+  Future<List<String>> statementKeys() async {
+    if (!isOpen) return [];
+    final rows = await _db!.query(
+      'sync_meta',
+      columns: ['key'],
+      where: "key LIKE 'statement:%'",
+    );
+    return rows.map((r) => r['key'] as String).toList();
+  }
+
   Future<String?> getSyncMeta(String key) async {
     if (!isOpen) return null;
     final rows = await _db!.query(
@@ -283,11 +303,15 @@ class MasterSqliteDb {
     String? categoryId,
     List<String>? categoryIds,
     String stockFilter = 'all',
+    bool activeOnly = false,
     int limit = 200,
     int offset = 0,
   }) async {
     if (!isOpen) return const [];
-    final whereParts = <String>['is_deleted = 0'];
+    final whereParts = <String>[
+      'is_deleted = 0',
+      if (activeOnly) 'is_active = 1',
+    ];
     final args = <Object?>[];
     if (query.trim().isNotEmpty) {
       whereParts.add(productSearchClause(query, args));
@@ -319,6 +343,26 @@ class MasterSqliteDb {
       offset: offset,
     );
     return rows.map(_decodeRow).toList();
+  }
+
+  Future<Map<String, dynamic>?> productSyncState(String id) async {
+    if (!isOpen) return null;
+    final rows = await _db!.query(
+      'products',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    return {
+      ..._decodeRow(row),
+      'syncId': row['sync_id'],
+      'isActive': row['is_active'] == 1,
+      'isDeleted': row['is_deleted'] == 1,
+      'syncStatus': row['sync_status'],
+      'updatedAt': row['updated_at'],
+    };
   }
 
   Future<Map<String, Map<String, dynamic>>> getProductsById(
@@ -356,11 +400,14 @@ class MasterSqliteDb {
       final id = row['id']?.toString();
       final updated = DateTime.tryParse(row['updatedAt']?.toString() ?? '');
       if (id == null || id.isEmpty || updated == null) continue;
-      batch.rawUpdate('''
+      batch.rawUpdate(
+        '''
         UPDATE products SET is_active = 0, is_deleted = 1, sync_status = 'SYNCED'
         WHERE id = ? AND is_deleted = 0
           AND (sync_status = 'SYNCED' OR julianday(updated_at) < julianday(?))
-      ''', [id, updated.toUtc().toIso8601String()]);
+      ''',
+        [id, updated.toUtc().toIso8601String()],
+      );
     }
     await batch.commit(noResult: true);
   }
@@ -414,7 +461,8 @@ class MasterSqliteDb {
     if (!isOpen || barcode.trim().isEmpty) return null;
     final rows = await _db!.query(
       'products',
-      where: 'is_deleted = 0 AND (barcode = ? OR sku = ? OR qr_code = ?)',
+      where:
+          'is_deleted = 0 AND is_active = 1 AND (barcode = ? OR sku = ? OR qr_code = ?)',
       whereArgs: [barcode.trim(), barcode.trim(), barcode.trim()],
       limit: 1,
     );
@@ -470,12 +518,14 @@ class MasterSqliteDb {
     List<Object?>? args;
     if (query.trim().isNotEmpty) {
       final term = query.trim().toLowerCase();
-      where = 'instr(lower(name), ?) > 0 OR instr(lower(email), ?) > 0 '
+      where =
+          'instr(lower(name), ?) > 0 OR instr(lower(email), ?) > 0 '
           'OR instr(phone, ?) > 0';
       args = [term, term, term];
       final digits = term.replaceAll(RegExp(r'[+()\s-]'), '');
       if (RegExp(r'^\d+$').hasMatch(digits)) {
-        where += " OR instr(replace(replace(replace(replace(replace(phone, "
+        where +=
+            " OR instr(replace(replace(replace(replace(replace(phone, "
             "' ', ''), '-', ''), '+', ''), '(', ''), ')', ''), ?) > 0";
         args.add(digits);
       }
@@ -520,11 +570,13 @@ class MasterSqliteDb {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
           final map = Map<String, dynamic>.from(decoded);
-          if (sale && (map['trackInventory'] == false ||
-              map['trackStock'] == false ||
-              const {'MENU_ITEM', 'MODIFIER'}.contains(
-                '${map['itemType']}'.toUpperCase(),
-              ))) {
+          if (sale &&
+              (map['trackInventory'] == false ||
+                  map['trackStock'] == false ||
+                  const {
+                    'MENU_ITEM',
+                    'MODIFIER',
+                  }.contains('${map['itemType']}'.toUpperCase()))) {
             return;
           }
           map['stockQuantity'] = nextQty;
@@ -669,10 +721,15 @@ class MasterSqliteDb {
   }
 
   static String _incomingImageOf(Map<String, dynamic> item) {
-    final fromList = item['images'] is List && (item['images'] as List).isNotEmpty
+    final fromList =
+        item['images'] is List && (item['images'] as List).isNotEmpty
         ? (item['images'] as List).first
         : '';
-    return (item['mainImage'] ?? item['image'] ?? item['imageUrl'] ?? fromList ?? '')
+    return (item['mainImage'] ??
+            item['image'] ??
+            item['imageUrl'] ??
+            fromList ??
+            '')
         .toString()
         .trim();
   }
@@ -763,6 +820,10 @@ class MasterSqliteDb {
     // inventory look higher again after every login/decode.
     final colStock = double.tryParse('${row['stock_quantity'] ?? ''}');
     final best = colStock ?? parseStockOf(map, fallback: 0);
+    if (row.containsKey('stock_quantity')) {
+      map['isActive'] = row['is_active'] == 1;
+      map['isDeleted'] = row['is_deleted'] == 1;
+    }
     map['currentStock'] = best;
     map['availableStock'] = best;
     map['stockQuantity'] = best;
@@ -943,8 +1004,10 @@ class MasterSqliteDb {
       if (allowClear && image != existingImages[id]) {
         final key = 'product-photo:$id';
         if (isPickerPhoto(image)) {
-          batch.insert('sync_meta', {'key': key, 'value': image},
-              conflictAlgorithm: ConflictAlgorithm.replace);
+          batch.insert('sync_meta', {
+            'key': key,
+            'value': image,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
         } else {
           batch.delete('sync_meta', where: 'key = ?', whereArgs: [key]);
         }
@@ -968,11 +1031,16 @@ class MasterSqliteDb {
 
   Future<void> finishProductPhoto(String id, String path, String url) async {
     await _db!.transaction((txn) async {
-      final removed = await txn.delete('sync_meta',
-          where: 'key = ? AND value = ?', whereArgs: ['product-photo:$id', path]);
+      final removed = await txn.delete(
+        'sync_meta',
+        where: 'key = ? AND value = ?',
+        whereArgs: ['product-photo:$id', path],
+      );
       if (removed > 0) {
-        await txn.insert('sync_meta', {'key': 'product-photo-url:$id', 'value': url},
-            conflictAlgorithm: ConflictAlgorithm.replace);
+        await txn.insert('sync_meta', {
+          'key': 'product-photo-url:$id',
+          'value': url,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
   }
@@ -1015,7 +1083,8 @@ class MasterSqliteDb {
         final snap = (snaps[id] ?? '').trim();
         if (snap.isEmpty) continue;
         final current = (row['image'] ?? '').toString().trim();
-        final shouldRestore = current.isEmpty ||
+        final shouldRestore =
+            current.isEmpty ||
             (isPickerPhoto(snap) && !isPickerPhoto(current)) ||
             (isLocalOnlyImage(snap) && !_isCloudImage(current));
         if (!shouldRestore) continue;
@@ -1029,17 +1098,15 @@ class MasterSqliteDb {
               if (decoded is Map) {
                 payload = Map<String, dynamic>.from(decoded);
               }
-            } catch (_) {/* ignore */}
+            } catch (_) {
+              /* ignore */
+            }
           }
           payload['image'] = snap;
           payload['mainImage'] = snap;
           batch.update(
             table,
-            {
-              'image': snap,
-              'raw_json': jsonEncode(payload),
-              'updated_at': now,
-            },
+            {'image': snap, 'raw_json': jsonEncode(payload), 'updated_at': now},
             where: 'id = ?',
             whereArgs: [id],
           );
@@ -1093,26 +1160,77 @@ class MasterSqliteDb {
     await batch.commit(noResult: true);
   }
 
-  /// Returns all local categories, subcategories, and products that have not
-  /// yet been synced to the cloud (`PENDING`, `FAILED`, or device-only `LOCAL`).
-  /// `LOCAL` (e.g. MJ BBQ menu) is included so Settings → Push to Cloud uploads them.
-  Future<Map<String, List<Map<String, dynamic>>>> getPendingMasterData() async {
+  String get catalogCompany => _activeCompanyId;
+
+  Future<Map<String, String>> catalogChanges(
+    String table,
+    List versions,
+  ) async {
+    if (versions.isEmpty) return {};
+    if (!const [
+      'categories',
+      'subcategories',
+      'products',
+      'customers',
+    ].contains(table)) {
+      throw ArgumentError.value(table);
+    }
+    final rows = await _db!.query(
+      table,
+      columns: [
+        'id',
+        'updated_at',
+        'sync_status',
+        if (table != 'customers') 'sync_id',
+        if (table == 'products') ...['is_active', 'is_deleted'],
+      ],
+    );
+    final byId = {for (final r in rows) r['id']: r};
+    final bySync = {for (final r in rows) r['sync_id']: r};
+    final changes = <String, String>{};
+    for (final v in versions) {
+      final row = byId[v[0]] ?? (v[2] == null ? null : bySync[v[2]]);
+      if (row != null) {
+        if (row['sync_status'] != 'SYNCED') continue;
+        final old = DateTime.tryParse('${row['updated_at']}');
+        final statusChanged =
+            table == 'products' &&
+            v.length > 3 &&
+            v[3] is bool &&
+            ((row['is_deleted'] == 1) != (v.length > 4 && v[4] == true) ||
+                (row['is_active'] == 1) != v[3]);
+        if (!statusChanged && old?.millisecondsSinceEpoch == v[1]) continue;
+      }
+      changes[v[0] as String] = (row?['id'] ?? v[0]) as String;
+    }
+    return changes;
+  }
+
+  static const _uploadable = "sync_status IN ('PENDING', 'FAILED')";
+
+  Future<int> pendingCatalogCount() async {
+    if (!isOpen) return 0;
+    final rows = await _db!.rawQuery('''
+      SELECT (SELECT COUNT(*) FROM categories WHERE $_uploadable)
+           + (SELECT COUNT(*) FROM subcategories WHERE $_uploadable)
+           + (SELECT COUNT(*) FROM products WHERE $_uploadable) AS pending
+    ''');
+    return rows.first['pending'] as int;
+  }
+
+  /// Include device-only menu entries for pull protection, never for upload.
+  Future<Map<String, List<Map<String, dynamic>>>> getPendingMasterData({
+    bool forUpload = false,
+  }) async {
     if (!isOpen) {
       return const {'categories': [], 'subcategories': [], 'products': []};
     }
-    const pendingWhere = "sync_status IN ('PENDING', 'FAILED', 'LOCAL')";
-    final catRows = await _db!.query(
-      'categories',
-      where: pendingWhere,
-    );
-    final subRows = await _db!.query(
-      'subcategories',
-      where: pendingWhere,
-    );
-    final prodRows = await _db!.query(
-      'products',
-      where: pendingWhere,
-    );
+    final pendingWhere = forUpload
+        ? _uploadable
+        : "sync_status IN ('PENDING', 'FAILED', 'LOCAL')";
+    final catRows = await _db!.query('categories', where: pendingWhere);
+    final subRows = await _db!.query('subcategories', where: pendingWhere);
+    final prodRows = await _db!.query('products', where: pendingWhere);
 
     final categories = catRows.map((r) {
       final id = (r['id'] ?? '').toString();
@@ -1148,6 +1266,7 @@ class MasterSqliteDb {
       // Keep local file/data-URL images on device; push only cloud-safe URLs.
       return sanitizeRecordForPush({
         ...decoded,
+        'updatedAt': r['updated_at'],
         'id': id,
         'syncId': (decoded['syncId'] ?? r['sync_id'] ?? id).toString(),
         'isActive': (r['is_active'] ?? 1) == 1,
@@ -1162,40 +1281,37 @@ class MasterSqliteDb {
     };
   }
 
-  /// Marks pending master-data rows as `SYNCED` after a successful cloud push.
-  /// Pass [tables] to limit which tables are updated (e.g. categories only).
-  Future<void> markMasterDataSynced({
-    List<String> failedIds = const [],
-    List<String> tables = const ['categories', 'subcategories', 'products'],
-  }) async {
+  Future<void> markMasterDataSynced(
+    Map<String, List<Map<String, dynamic>>> sent,
+    Map pushed,
+  ) async {
     if (!isOpen) return;
+    final batch = _db!.batch();
     final now = DateTime.now().toIso8601String();
-    final failedSet = failedIds.toSet();
-
-    for (final table in tables) {
-      final rows = await _db!.query(
-        table,
-        columns: ['id', 'sync_id'],
-        where: "sync_status IN ('PENDING', 'FAILED', 'LOCAL')",
-      );
-      if (rows.isEmpty) continue;
-      final batch = _db!.batch();
-      for (final r in rows) {
-        final id = (r['id'] ?? '').toString();
-        final syncId = (r['sync_id'] ?? id).toString();
-        final isFailed = failedSet.contains(id) || failedSet.contains(syncId);
+    for (final table in const ['categories', 'subcategories', 'products']) {
+      final accepted = pushed[table];
+      if (accepted is! List) continue;
+      final confirmed = {
+        for (final r in accepted.whereType<Map>())
+          if (r['action'] != 'failed') r['syncId']: r['updatedAt'],
+      };
+      for (final row in sent[table]!) {
+        if (!confirmed.containsKey(row['syncId'])) continue;
+        final stamp = confirmed[row['syncId']];
+        // An edit made during the request must remain queued.
         batch.update(
           table,
           {
-            'sync_status': isFailed ? 'FAILED' : 'SYNCED',
-            if (!isFailed) 'last_synced_at': now,
+            'sync_status': 'SYNCED',
+            'last_synced_at': now,
+            if (stamp is String) 'updated_at': stamp,
           },
-          where: 'id = ?',
-          whereArgs: [id],
+          where: 'id = ? AND updated_at IS ? AND $_uploadable',
+          whereArgs: [row['id'], row['updatedAt']],
         );
       }
-      await batch.commit(noResult: true);
     }
+    await batch.commit(noResult: true);
   }
 
   // ─── Local sales history (desktop local_sales parity) ─────────────────────
@@ -1296,16 +1412,15 @@ class MasterSqliteDb {
 
   Future<List<Map<String, dynamic>>> listAllLocalSales() async {
     if (!isOpen) return const [];
-    final rows = await _db!.query(
-      'local_sales',
-      orderBy: 'created_at DESC',
-    );
+    final rows = await _db!.query('local_sales', orderBy: 'created_at DESC');
     return rows.map((row) {
       Map<String, dynamic> sale = {};
       try {
         final decoded = jsonDecode((row['payload'] ?? '{}').toString());
         if (decoded is Map) sale = Map<String, dynamic>.from(decoded);
-      } catch (_) {/* ignore */}
+      } catch (_) {
+        /* ignore */
+      }
       final id = (row['id'] ?? '').toString();
       return {
         ...sale,
@@ -1328,11 +1443,7 @@ class MasterSqliteDb {
 
   Future<void> deleteLocalSale(String id) async {
     if (!isOpen || id.trim().isEmpty) return;
-    await _db!.delete(
-      'local_sales',
-      where: 'id = ?',
-      whereArgs: [id.trim()],
-    );
+    await _db!.delete('local_sales', where: 'id = ?', whereArgs: [id.trim()]);
   }
 
   /// Deletes every row in local_sales history.
@@ -1344,11 +1455,7 @@ class MasterSqliteDb {
   /// Hard-clear catalog tables so a menu can be reseeded cleanly.
   Future<Map<String, int>> clearCatalog() async {
     if (!isOpen) {
-      return const {
-        'products': 0,
-        'categories': 0,
-        'subcategories': 0,
-      };
+      return const {'products': 0, 'categories': 0, 'subcategories': 0};
     }
     final products = await _db!.delete('products');
     final categories = await _db!.delete('categories');
@@ -1502,7 +1609,8 @@ class MasterSqliteDb {
     final rows = await _db!.query(
       'products',
       columns: ['id', 'stock_quantity', 'raw_json'],
-      where: 'is_deleted = 0 AND (stock_quantity IS NULL OR stock_quantity <= 0)',
+      where:
+          'is_deleted = 0 AND (stock_quantity IS NULL OR stock_quantity <= 0)',
     );
     if (rows.isEmpty) return 0;
     final batch = _db!.batch();
@@ -1523,17 +1631,16 @@ class MasterSqliteDb {
       map['quantity'] = best;
       batch.update(
         'products',
-        {
-          'stock_quantity': best,
-          'raw_json': jsonEncode(map),
-        },
+        {'stock_quantity': best, 'raw_json': jsonEncode(map)},
         where: 'id = ?',
         whereArgs: [(row['id'] ?? '').toString()],
       );
       fixed += 1;
     }
     if (fixed > 0) await batch.commit(noResult: true);
-    debugPrint('[MasterSqliteDb] repaired stock from companyStock on $fixed products');
+    debugPrint(
+      '[MasterSqliteDb] repaired stock from companyStock on $fixed products',
+    );
     return fixed;
   }
 }

@@ -1,4 +1,3 @@
-/// Auth, company, and API response models mirroring `accounting-desktop`.
 class AuthSession {
   final String accessToken;
   final String refreshToken;
@@ -35,13 +34,13 @@ class AuthSession {
   }
 
   Map<String, dynamic> toJson() => {
-        'accessToken': accessToken,
-        'refreshToken': refreshToken,
-        'expiresAt': expiresAtMs,
-        'user': user,
-        'activeCompanyId': activeCompanyId,
-        'savedAt': savedAtMs,
-      };
+    'accessToken': accessToken,
+    'refreshToken': refreshToken,
+    'expiresAt': expiresAtMs,
+    'user': user,
+    'activeCompanyId': activeCompanyId,
+    'savedAt': savedAtMs,
+  };
 
   factory AuthSession.fromJson(Map<String, dynamic> json) {
     final rawExp = json['expiresAt'];
@@ -69,8 +68,9 @@ class AuthSession {
       refreshToken: (json['refreshToken'] ?? '').toString().trim(),
       expiresAtMs: expMs,
       user: userMap,
-      activeCompanyId:
-          (json['activeCompanyId'] ?? companyFromUser).toString().trim(),
+      activeCompanyId: (json['activeCompanyId'] ?? companyFromUser)
+          .toString()
+          .trim(),
       savedAtMs: savedMs,
     );
   }
@@ -98,29 +98,34 @@ class CompanyOption {
   });
 
   factory CompanyOption.fromJson(Map<String, dynamic> json) {
-    final rawMode = (json['posMode'] ?? 'retail').toString().toLowerCase().trim();
+    final rawMode = (json['posMode'] ?? 'retail')
+        .toString()
+        .toLowerCase()
+        .trim();
     return CompanyOption(
       id: (json['id'] ?? json['_id'] ?? '').toString().trim(),
       name: (json['name'] ?? 'Company').toString(),
       logo: (json['logo'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
       businessType: (json['businessType'] ?? '').toString(),
-      posMode: rawMode == 'restaurant' || rawMode == 'optical' ? rawMode : 'retail',
+      posMode: rawMode == 'restaurant' || rawMode == 'optical'
+          ? rawMode
+          : 'retail',
       isPrimary: json['isPrimary'] == true,
       raw: Map<String, dynamic>.from(json),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        ...raw,
-        'id': id,
-        'name': name,
-        'logo': logo,
-        'email': email,
-        'businessType': businessType,
-        'posMode': posMode,
-        'isPrimary': isPrimary,
-      };
+    ...raw,
+    'id': id,
+    'name': name,
+    'logo': logo,
+    'email': email,
+    'businessType': businessType,
+    'posMode': posMode,
+    'isPrimary': isPrimary,
+  };
 }
 
 class ApiResponse<T> {
@@ -172,4 +177,3 @@ class SessionAccessResult {
     this.data,
   });
 }
-

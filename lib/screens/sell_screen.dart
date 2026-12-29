@@ -1,4 +1,6 @@
+import '../widgets/sale_ui.dart';
 import '../core/utils/catalog_search.dart';
+import '../core/utils/party_search.dart';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 import '../widgets/sale_done_sheet.dart';
@@ -32,6 +34,8 @@ import 'package:bisonstechs_pos_mobile/widgets/language_picker.dart';
 import 'package:bisonstechs_pos_mobile/widgets/pos_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+part 'full_sale_item_page.dart';
 
 // ── Colors aligned with desktop sell + Flutter POS shell ──────────────
 class SellColors {
@@ -125,6 +129,7 @@ class CartLine {
   final String name;
   final String? sku;
   double qty;
+  int count;
   int priceRevision = 0;
   double unitPrice;
   final double retailPrice;
@@ -149,6 +154,7 @@ class CartLine {
     required this.name,
     this.sku,
     required this.qty,
+    this.count = 0,
     required this.unitPrice,
     double? retailPrice,
     this.wholesalePrice = 0,
@@ -181,9 +187,14 @@ class CartLine {
       qty * salesConversionFactor(productRaw ?? const {});
 
   double get lineGross => qty * unitPrice;
-  double get lineTotal => fixedTotal ?? (discount.percent
-      ? lineGross * (1 - discountPct / 100)
-      : (lineGross - discount.amount(lineGross)).clamp(0.0, double.infinity));
+  double get lineTotal =>
+      fixedTotal ??
+      (discount.percent
+          ? lineGross * (1 - discountPct / 100)
+          : (lineGross - discount.amount(lineGross)).clamp(
+              0.0,
+              double.infinity,
+            ));
 }
 
 // ── Dummy catalog ─────────────────────────────────────────────────────
@@ -200,8 +211,16 @@ double _money(double v) => (v * 100).round() / 100;
 class SellScreen extends StatefulWidget {
   /// When true, screen is embedded inside PosHomePage (no extra Scaffold chrome).
   final bool embedded;
+  final bool purchase;
   final Map<String, dynamic>? editSale;
-  const SellScreen({super.key, this.embedded = true, this.editSale});
+  final Map<String, dynamic>? initialCustomer;
+  const SellScreen({
+    super.key,
+    this.embedded = true,
+    this.purchase = false,
+    this.editSale,
+    this.initialCustomer,
+  });
 
   @override
   State<SellScreen> createState() => _SellScreenState();
@@ -279,8 +298,16 @@ class _SellScreenState extends State<SellScreen>
       });
     });
     _loadSaleSettings();
+    if (widget.purchase) return;
     _loadCatalog();
     if (widget.editSale != null) return;
+    if (widget.initialCustomer case final customer?) {
+      _customerId = customer['id']?.toString();
+      _customerName = customer['name']?.toString();
+      _partyBalance = double.tryParse('${customer['accountBalance']}');
+      _customerRecord(customer);
+      return;
+    }
     final recall = HeldStore.pendingRecall;
     if (recall != null) {
       HeldStore.pendingRecall = null;
@@ -431,6 +458,7 @@ class _SellScreenState extends State<SellScreen>
       const pageSize = 200;
       final offset = reset ? 0 : _liveProducts.length;
       final prods = await PosDataService.instance.loadProducts(
+        activeOnly: true,
         query: _search,
         categoryIds: _activeCategoryIds(),
         limit: pageSize,
@@ -474,7 +502,7 @@ class _SellScreenState extends State<SellScreen>
   PosStockPolicy _stockPolicy = const PosStockPolicy();
 
   final _originalQty = <String, double>{};
-  bool _updated = false, _openedEdit = false, _browseEdit = false;
+  bool _editReady = false;
   Future<void> _restoreSale(Map<String, dynamic> sale) async {
     double number(dynamic value, [double fallback = 0]) =>
         double.tryParse('$value') ?? fallback;
@@ -510,6 +538,7 @@ class _SellScreenState extends State<SellScreen>
           qty: qty,
           unitPrice: price,
           unitName: unit,
+          count: int.tryParse('${l['count']}') ?? 0,
           discountPct: number(l['discountPct'] ?? l['discount']),
           deal: deal,
           fixedTotal: deal == null
@@ -547,6 +576,12 @@ class _SellScreenState extends State<SellScreen>
     }
 
     final details = section('invoiceDetails');
+    final counts = details['lineCounts'];
+    if (counts is List && counts.length == _cart.length) {
+      for (var i = 0; i < counts.length; i++) {
+        _cart[i].count = int.tryParse('${counts[i]}') ?? 0;
+      }
+    }
     final charges = section('additionalCharges');
     final customer = sale['customer'] is Map
         ? sale['customer'] as Map
@@ -617,7 +652,7 @@ class _SellScreenState extends State<SellScreen>
       }
     }
     _invoiceDraft = draft;
-    await _checkout();
+    setState(() => _editReady = true);
   }
 
   double _saleLimit(PosProduct product) {
@@ -629,32 +664,47 @@ class _SellScreenState extends State<SellScreen>
   }
 
   bool _invoiceMode = false;
+  bool _fullSale = false;
+  bool _fullTaxEnabled = false;
+  Map<String, dynamic> _saleSettings = {};
+
+  Future<void> _chooseSaleMode(bool full) async {
+    if (full == _fullSale || widget.editSale != null) return;
+    await PosDataService.instance.savePosSettings({
+      'saleEntryMode': full ? 'full' : 'mobile',
+    });
+    if (mounted) await _loadSaleSettings();
+  }
+
   bool _settingsReady = false;
 
   Future<void> _loadSaleSettings() async {
     final settings = await PosDataService.instance.getPosSettings();
     if (!mounted) return;
+    final full =
+        widget.purchase ||
+        widget.editSale != null ||
+        settings['saleEntryMode'] == 'full';
+    final tax = full ? await LocalDb.instance.getTaxContext() : null;
     final invoice =
         settings['salePrintMode'] == 'report' &&
         await PosDataService.instance.getPostSalePrintFlow() != 'token';
     if (!mounted) return;
     setState(() {
       _stockPolicy = PosStockPolicy.fromSettings(settings);
-      _invoiceMode = invoice || widget.editSale != null;
+      _fullSale = full;
+      _saleSettings = settings;
+      _fullTaxEnabled = tax?['enabled'] == true;
+      _invoiceMode = full || invoice || widget.editSale != null;
       _settingsReady = true;
     });
     if (widget.editSale case final sale?) {
-      if (!_openedEdit) {
-        _openedEdit = true;
-        try {
-          await _restoreSale(sale);
-        } catch (error) {
-          if (!mounted) return;
-          _toast('Could not load sale. Refresh the register and try again.');
-          if (ModalRoute.of(context)?.isCurrent == true) {
-            Navigator.pop(context, false);
-          }
-        }
+      try {
+        await _restoreSale(sale);
+      } catch (_) {
+        if (!mounted) return;
+        _toast('Could not load sale. Refresh and try again.');
+        Navigator.pop(context, false);
       }
     }
   }
@@ -1195,7 +1245,7 @@ class _SellScreenState extends State<SellScreen>
   void _removeCartLine(CartLine line) {
     setState(() {
       _cart.remove(line);
-      if (_cart.isEmpty) _invoiceDraft = null;
+      if (_cart.isEmpty && !_fullSale) _invoiceDraft = null;
     });
   }
 
@@ -1380,6 +1430,7 @@ class _SellScreenState extends State<SellScreen>
       'productName': l.name,
       'sku': l.sku ?? '',
       'quantity': l.qty,
+      if (l.count > 0) 'count': l.count,
       'baseQuantity': l.stockQuantity,
       'unitPrice': l.unitPrice,
       'discountPct': l.discountPct,
@@ -1420,369 +1471,21 @@ class _SellScreenState extends State<SellScreen>
     final invoice = _invoiceMode;
     final taxContext = invoice ? await LocalDb.instance.getTaxContext() : null;
     if (!mounted || _cart.isEmpty) return;
-    Future<void> submit(
-      String method,
-      double amount, {
-      InvoiceDraft? draft,
-      bool another = false,
-    }) async {
-      final dealGroups = <String, List<CartLine>>{};
-      for (final line in _cart) {
-        if (line.deal case final deal?) {
-          (dealGroups[deal.groupId] ??= []).add(line);
-        }
-      }
-      final dealSnapshot = [
-        for (final lines in dealGroups.values)
-          {
-            ...lines.first.deal!.toJson(),
-            'price': lines.fold(0.0, (total, line) => total + line.lineTotal),
-          },
-      ];
-      final itemsSnapshot = _cart.map(_saleItemPayload).toList();
-      final subtotalSnapshot = _subtotal;
-      final totalSnapshot = draft?.total(subtotalSnapshot) ?? _grandTotal;
-      final isCredit = draft != null
-          ? draft.due(subtotalSnapshot) > 0
-          : credit || method == 'Credit';
-      final discount = draft?.discount ?? _orderDiscount;
-      final invoicePayments = draft?.payments(subtotalSnapshot);
-      final paymentLabel = invoicePayments == null
-          ? (isCredit ? 'Credit' : method)
-          : invoicePayments.map((p) => p['paymentMethod']).join(' + ');
-      final need = _money(totalSnapshot);
-      final paid = _money(amount);
-      // Allow exact match after 2dp rounding (deal float noise).
-      if (!isCredit && paid + 0.001 < need) {
-        _toast('Insufficient payment — need ${_pkr(need)}');
-        return;
-      }
-      final dealProductIds = {
-        for (final line in _cart)
-          if (line.deal != null) line.productId,
-      };
-      final currentProducts = await MasterSqliteDb.instance.getProductsById({
-        for (final line in _cart)
-          if (line.productId.isNotEmpty) line.productId,
-      });
-      if (!mounted) return;
-      final checked = <String>{};
-      for (final line in _cart) {
-        if (!checked.add(line.productId)) continue;
-        final inDeal = dealProductIds.contains(line.productId);
-        final raw =
-            currentProducts[line.productId] ??
-            (inDeal ? null : line.productRaw);
-        if (inDeal && (raw == null || !isDealComponent(raw))) {
-          _toast(
-            '${line.name} is no longer available. Remove its deal to continue.',
-          );
-          return;
-        }
-        if (raw == null) continue;
-        final product = _mapProduct(
-          raw,
-          stock: inDeal ? (raw['stockQuantity'] as num).toDouble() : null,
-        );
-        final available = product.stock;
-        if (_totalCartQty(product) > _saleLimit(product) + 1e-9) {
-          _toast(
-            'Insufficient stock for "${line.name}" — only ${_formatSellQty(available, product.salesUnit)} available',
-          );
-          return;
-        }
-      }
-      final paidAmount =
-          draft?.paid(subtotalSnapshot) ?? (isCredit ? 0.0 : amount);
-      final shift = await LocalDb.instance.getActiveShift();
-      final printFlow = await PosDataService.instance.getPostSalePrintFlow();
-      String? tokenNumber;
-      if (printFlow == 'token' && widget.editSale == null) {
-        try {
-          tokenNumber = await PosDataService.instance.allocateTokenNumber();
-        } catch (err) {
-          debugPrint('[Sale] token allocate failed: $err');
-          _toast('Could not allocate token number');
-          return;
-        }
-      }
-      debugPrint('SALE shift=$shift');
-      debugPrint('SALE locationId=${shift?['locationId']}');
-      debugPrint(
-        'SALE items=${itemsSnapshot.map((e) => '${e['productId']} | ${e['sku']} | qty ${e['quantity']}').toList()}',
-      );
-      final payload = <String, dynamic>{
-        'shiftId': shift?['id'],
-        'terminalId': shift?['terminalId'],
-        'locationId': shift?['locationId'],
-        'customerName': _customerName ?? 'Walk-in Customer',
-        if (_customerId != null) 'customerId': _customerId,
-        if (_customerPhone.isNotEmpty) 'customerPhone': _customerPhone,
-        'paymentMethod': paymentLabel,
-        'isCredit': isCredit,
-        'total': totalSnapshot,
-        'grandTotal': totalSnapshot,
-        'subtotal': subtotalSnapshot,
-        'discountTotal': discount,
-        'taxTotal': draft?.tax(subtotalSnapshot) ?? 0,
-        if (draft != null) ...{
-          'additionalCharges': {...draft.charges},
-          'invoiceDetails': {
-            'invoiceTaxRate': draft.taxRate,
-            if (_partyBalance != null) 'previousBalance': _partyBalance,
-            if (_availablePoints != null) 'availablePoints': _availablePoints,
-            if (draft.transport.isNotEmpty) 'transport': {...draft.transport},
-            'paymentMethod': paymentLabel,
-          },
-          'balanceDue': draft.due(subtotalSnapshot),
-          'notes': draft.note.trim(),
-        },
-        'paidAmount': paidAmount,
-        'amountPaid': paidAmount,
-        'changeAmount': isCredit
-            ? 0.0
-            : (amount - totalSnapshot).clamp(0.0, double.infinity),
-        'payments':
-            invoicePayments ??
-            [
-              {
-                'paymentMethod': isCredit ? 'Credit' : method,
-                'amount': isCredit ? totalSnapshot : amount,
-                'reference': '',
-              },
-            ],
-        'items': itemsSnapshot,
-        if (dealSnapshot.isNotEmpty) 'deals': dealSnapshot,
-        'tokenNumber': ?tokenNumber,
-      };
-      final service = PosDataService.instance;
-      if (widget.editSale == null) {
-        final fingerprint = jsonEncode({...payload, 'tokenNumber': null});
-        if (_saleFingerprint != fingerprint) {
-          _saleFingerprint = fingerprint;
-          _saleRequestId = const Uuid().v4();
-        }
-        payload['id'] = _saleRequestId;
-      }
-      final res = widget.editSale == null
-          ? await service.completeSale(payload, stockPolicy: _stockPolicy)
-          : await service.updateSale(
-              widget.editSale!,
-              payload,
-              stockPolicy: _stockPolicy,
-            );
-      debugPrint('SALE result success=${res.success} message=${res.message}');
-      if (!mounted) return;
-      if (!res.success) {
-        _toast(
-          res.message.isNotEmpty
-              ? res.message
-              : 'Sale failed — please try again',
-        );
-        return;
-      }
-      if (widget.editSale != null) {
-        _updated = true;
-        Navigator.pop(context);
-        return;
-      }
-      final saleMap = res.data is Map
-          ? Map<String, dynamic>.from(res.data as Map)
-          : <String, dynamic>{};
-      final receiptSale = _buildReceiptSale(
-        saleMap: {
-          ...saleMap,
-          'customerPhone': saleMap['customerPhone'] ?? _customerPhone,
-          'invoiceDetails': {
-            ...ReceiptSaleData.detailsFrom(payload),
-            ...ReceiptSaleData.detailsFrom(saleMap),
-          },
-          'additionalCharges': {
-            ...ReceiptSaleData.chargesFrom(payload),
-            ...ReceiptSaleData.chargesFrom(saleMap),
-          },
-        },
-        shift: shift,
-        customerName: _customerName ?? 'Walk-in Customer',
-        paymentMethod: paymentLabel,
-        subtotal: subtotalSnapshot,
-        discount: discount,
-        total: totalSnapshot,
-        paidAmount: paidAmount,
-        changeAmount: isCredit
-            ? 0.0
-            : (amount - totalSnapshot).clamp(0.0, double.infinity),
-        items: itemsSnapshot,
-      );
-      Navigator.pop(context);
-      _clearCart();
-      _loadCatalog();
-      if (!_invoiceMode && !_isWide(context)) _mobileTab.animateTo(0);
-      if (!mounted) return;
-      if (another) return;
-      if (printFlow == 'token' &&
-          (tokenNumber ?? '').toString().trim().isNotEmpty) {
-        await _openSaleToken(
-          receiptSale,
-          (tokenNumber ?? saleMap['tokenNumber'] ?? '').toString(),
-        );
-      } else {
-        await _openSaleReceipt(receiptSale);
-      }
-    }
-
     if (invoice) {
-      final draft = _invoiceDraft ??= InvoiceDraft(
-        credit: credit,
-        discount: _orderDiscount,
-      );
-      if (credit) draft.credit = true;
-      if (!draft.editedDiscount) draft.discount = _orderDiscount;
-      final original = widget.editSale;
-      final number = original == null
-          ? 'Assigned on save'
-          : (original['invoiceNumber'] ?? original['id']).toString();
-      final browse = await Navigator.push<bool>(
+      await Navigator.push<bool>(
         context,
         MaterialPageRoute(
           builder: (routeContext) => StatefulBuilder(
-            builder: (_, refresh) => InvoiceCheckoutScreen(
-              onDiscount: (i, discount) {
-                setState(() => _cart[i].discount = discount);
-                refresh(() {});
-              },
-              lineDiscounts: [for (final line in _cart) line.discount],
-              onPrice: (i, price) {
-                setState(() {
-                  final line = _cart[i];
-                  line.manualPriceOverride = true;
-                  line.unitPrice = price;
-                  line.priceRevision++;
-                });
-                refresh(() {});
-              },
-              onEdit: (i) async {
-                final line = _cart[i];
-                final raw = line.productRaw;
-                final product = raw == null
-                    ? PosProduct(
-                        id: line.productId,
-                        name: line.name,
-                        sku: line.sku ?? '',
-                        categoryId: '',
-                        price: line.unitPrice,
-                        trackStock: false,
-                        salesUnit: line.unitName,
-                      )
-                    : _mapProduct(raw);
-                final result = await _askQtyAndPrice(product, editing: line);
-                if (!mounted || !routeContext.mounted || result == null) return;
-                setState(() {
-                  line.qty = result.qty;
-                  if (line.unitPrice != result.unitPrice) {
-                    line.manualPriceOverride = true;
-                  }
-                  line.unitPrice = result.unitPrice;
-                  line.priceRevision++;
-                });
-                refresh(() {});
-              },
-              onStepQty: (i, delta) {
-                final line = _cart[i];
-                final uom = _resolveUomFromLine(line);
-                final step = delta < 0 ? -uom.step : uom.step;
-                final next = _normalizeCartQty(line.qty + step);
-                if (next <= 0) {
-                  _removeCartLine(line);
-                  if (_cart.isEmpty) {
-                    _clearCart();
-                    Navigator.pop(routeContext);
-                    return;
-                  }
-                } else {
-                  final raw = line.productRaw;
-                  if (raw != null && delta > 0) {
-                    final product = _mapProduct(raw);
-                    if (_totalCartQty(product, excluding: line) + next >
-                        _saleLimit(product) + 1e-9) {
-                      _toast(
-                        'Only ${_formatSellQty(product.stock, product.salesUnit)} available',
-                      );
-                      return;
-                    }
-                  }
-                  setState(() => line.applyQtyPricing(next));
-                }
-                refresh(() {});
-              },
-              onRemove: (i) {
-                final line = _cart[i];
-                final group = line.deal?.groupId;
-                if (group == null) {
-                  _removeCartLine(line);
-                } else {
-                  setState(
-                    () => _cart.removeWhere((l) => l.deal?.groupId == group),
-                  );
-                }
-                if (_cart.isEmpty) {
-                  _clearCart();
-                  Navigator.pop(routeContext);
-                } else {
-                  refresh(() {});
-                }
-              },
-              draft: draft,
-              items: _cart.map(_saleItemPayload).toList(),
-              subtotal: _subtotal,
-              invoiceNumber: number,
-              editDate: original == null
-                  ? null
-                  : DateTime.tryParse(
-                          '${original['createdAt'] ?? original['date']}',
-                        )?.toLocal() ??
-                        DateTime.now(),
-              flags: {
-                ...PrintPreferenceService.flags(settings),
-                if (original != null)
-                  for (final e in draft.charges.entries)
-                    if (e.value != 0) e.key: true,
-              },
-              taxEnabled: taxContext?['enabled'] == true || draft.taxRate != 0,
-              canConfigure: AuthController.instance.canViewNavIndex(14),
-              partyBalance: _partyBalance,
-              showTransport: true,
-              onBalance: (balance) => _partyBalance = balance,
-              onRecord: _customerRecord,
-              customer: _customerName,
-              createCustomer: AuthController.instance.canViewNavIndex(5)
-                  ? _createCartCustomer
-                  : null,
-              onCustomer: (name, id) => setState(() {
-                _customerName = name;
-                _customerId = id;
-                if (name == null) _customerRecord({});
-                _customerCtrl.clear();
-              }),
-              onSubmit: (another) => submit(
-                draft.method,
-                draft.paid(_subtotal),
-                draft: draft,
-                another: another,
-              ),
+            builder: (_, refresh) => _invoicePage(
+              routeContext,
+              refresh,
+              settings,
+              taxContext?['enabled'] == true,
+              credit,
             ),
           ),
         ),
       );
-      if (mounted && original != null && browse == true) {
-        setState(() => _browseEdit = true);
-      }
-      if (mounted &&
-          original != null &&
-          browse != true &&
-          ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.pop(context, _updated);
-      }
       return;
     }
     await showModalBottomSheet(
@@ -1795,7 +1498,495 @@ class _SellScreenState extends State<SellScreen>
         total: _grandTotal,
         customer: _customerName,
         creditMode: credit,
-        onSubmit: submit,
+        onSubmit: (method, amount) =>
+            _submitSale(method, amount, credit: credit),
+      ),
+    );
+  }
+
+  Future<void> _submitSale(
+    String method,
+    double amount, {
+    bool credit = false,
+    InvoiceDraft? draft,
+    bool another = false,
+  }) async {
+    final dealGroups = <String, List<CartLine>>{};
+    for (final line in _cart) {
+      if (line.deal case final deal?) {
+        (dealGroups[deal.groupId] ??= []).add(line);
+      }
+    }
+    final dealSnapshot = [
+      for (final lines in dealGroups.values)
+        {
+          ...lines.first.deal!.toJson(),
+          'price': lines.fold(0.0, (total, line) => total + line.lineTotal),
+        },
+    ];
+    final itemsSnapshot = _cart.map(_saleItemPayload).toList();
+    final subtotalSnapshot = _subtotal;
+    final totalSnapshot = draft?.total(subtotalSnapshot) ?? _grandTotal;
+    final isCredit = draft != null
+        ? draft.due(subtotalSnapshot) > 0
+        : credit || method == 'Credit';
+    final discount = draft?.discount ?? _orderDiscount;
+    final invoicePayments = draft?.payments(subtotalSnapshot);
+    final paymentLabel = invoicePayments == null
+        ? (isCredit ? 'Credit' : method)
+        : invoicePayments.map((p) => p['paymentMethod']).join(' + ');
+    final need = _money(totalSnapshot);
+    final paid = _money(amount);
+    // Allow exact match after 2dp rounding (deal float noise).
+    if (!isCredit && paid + 0.001 < need) {
+      _toast('Insufficient payment — need ${_pkr(need)}');
+      return;
+    }
+    final dealProductIds = {
+      for (final line in _cart)
+        if (line.deal != null) line.productId,
+    };
+    final currentProducts = await MasterSqliteDb.instance.getProductsById({
+      for (final line in _cart)
+        if (line.productId.isNotEmpty) line.productId,
+    });
+    if (!mounted) return;
+    final checked = <String>{};
+    for (final line in _cart) {
+      if (!checked.add(line.productId)) continue;
+      final inDeal = dealProductIds.contains(line.productId);
+      final raw =
+          currentProducts[line.productId] ?? (inDeal ? null : line.productRaw);
+      if (inDeal && (raw == null || !isDealComponent(raw))) {
+        _toast(
+          '${line.name} is no longer available. Remove its deal to continue.',
+        );
+        return;
+      }
+      if (raw == null) continue;
+      final product = _mapProduct(
+        raw,
+        stock: inDeal ? (raw['stockQuantity'] as num).toDouble() : null,
+      );
+      final available = product.stock;
+      if (_totalCartQty(product) > _saleLimit(product) + 1e-9) {
+        _toast(
+          'Insufficient stock for "${line.name}" — only ${_formatSellQty(available, product.salesUnit)} available',
+        );
+        return;
+      }
+    }
+    final paidAmount =
+        draft?.paid(subtotalSnapshot) ?? (isCredit ? 0.0 : amount);
+    final shift = await LocalDb.instance.getActiveShift();
+    final printFlow = await PosDataService.instance.getPostSalePrintFlow();
+    String? tokenNumber;
+    if (printFlow == 'token' && widget.editSale == null) {
+      try {
+        tokenNumber = await PosDataService.instance.allocateTokenNumber();
+      } catch (err) {
+        debugPrint('[Sale] token allocate failed: $err');
+        _toast('Could not allocate token number');
+        return;
+      }
+    }
+    debugPrint('SALE shift=$shift');
+    debugPrint('SALE locationId=${shift?['locationId']}');
+    debugPrint(
+      'SALE items=${itemsSnapshot.map((e) => '${e['productId']} | ${e['sku']} | qty ${e['quantity']}').toList()}',
+    );
+    final payload = <String, dynamic>{
+      'shiftId': shift?['id'],
+      'terminalId': shift?['terminalId'],
+      'locationId': shift?['locationId'],
+      'customerName': _customerName ?? 'Walk-in Customer',
+      if (_customerId != null) 'customerId': _customerId,
+      if (_customerPhone.isNotEmpty) 'customerPhone': _customerPhone,
+      'paymentMethod': paymentLabel,
+      'isCredit': isCredit,
+      'total': totalSnapshot,
+      'grandTotal': totalSnapshot,
+      'subtotal': subtotalSnapshot,
+      'discountTotal': discount,
+      'taxTotal': draft?.tax(subtotalSnapshot) ?? 0,
+      if (draft != null) ...{
+        'additionalCharges': {...draft.charges},
+        'invoiceDetails': {
+          'invoiceTaxRate': draft.taxRate,
+          if (_cart.any((line) => line.count > 0))
+            'lineCounts': [for (final line in _cart) line.count],
+          if (_partyBalance != null) 'previousBalance': _partyBalance,
+          if (_availablePoints != null) 'availablePoints': _availablePoints,
+          if (draft.transport.isNotEmpty) 'transport': {...draft.transport},
+          'paymentMethod': paymentLabel,
+        },
+        'balanceDue': draft.due(subtotalSnapshot),
+        'notes': draft.note.trim(),
+      },
+      'paidAmount': paidAmount,
+      'amountPaid': paidAmount,
+      'changeAmount': isCredit
+          ? 0.0
+          : (amount - totalSnapshot).clamp(0.0, double.infinity),
+      'payments':
+          invoicePayments ??
+          [
+            {
+              'paymentMethod': isCredit ? 'Credit' : method,
+              'amount': isCredit ? totalSnapshot : amount,
+              'reference': '',
+            },
+          ],
+      'items': itemsSnapshot,
+      if (dealSnapshot.isNotEmpty) 'deals': dealSnapshot,
+      'tokenNumber': ?tokenNumber,
+    };
+    final service = PosDataService.instance;
+    if (widget.editSale == null) {
+      final fingerprint = jsonEncode({...payload, 'tokenNumber': null});
+      if (_saleFingerprint != fingerprint) {
+        _saleFingerprint = fingerprint;
+        _saleRequestId = const Uuid().v4();
+      }
+      payload['id'] = _saleRequestId;
+    }
+    final res = widget.editSale == null
+        ? await service.completeSale(payload, stockPolicy: _stockPolicy)
+        : await service.updateSale(
+            widget.editSale!,
+            payload,
+            stockPolicy: _stockPolicy,
+          );
+    debugPrint('SALE result success=${res.success} message=${res.message}');
+    if (!mounted) return;
+    if (!res.success) {
+      _toast(
+        res.message.isNotEmpty ? res.message : 'Sale failed — please try again',
+      );
+      return;
+    }
+    if (widget.editSale != null) {
+      Navigator.pop(context, true);
+      return;
+    }
+    final saleMap = res.data is Map
+        ? Map<String, dynamic>.from(res.data as Map)
+        : <String, dynamic>{};
+    final receiptSale = _buildReceiptSale(
+      saleMap: {
+        ...saleMap,
+        'customerPhone': saleMap['customerPhone'] ?? _customerPhone,
+        'invoiceDetails': {
+          ...ReceiptSaleData.detailsFrom(payload),
+          ...ReceiptSaleData.detailsFrom(saleMap),
+        },
+        'additionalCharges': {
+          ...ReceiptSaleData.chargesFrom(payload),
+          ...ReceiptSaleData.chargesFrom(saleMap),
+        },
+      },
+      shift: shift,
+      customerName: _customerName ?? 'Walk-in Customer',
+      paymentMethod: paymentLabel,
+      subtotal: subtotalSnapshot,
+      discount: discount,
+      total: totalSnapshot,
+      paidAmount: paidAmount,
+      changeAmount: isCredit
+          ? 0.0
+          : (amount - totalSnapshot).clamp(0.0, double.infinity),
+      items: itemsSnapshot,
+    );
+    if (!_fullSale) Navigator.pop(context);
+    _clearCart();
+    _loadCatalog();
+    if (!_invoiceMode && !_isWide(context)) _mobileTab.animateTo(0);
+    if (!mounted) return;
+    if (another) return;
+    if (printFlow == 'token' &&
+        (tokenNumber ?? '').toString().trim().isNotEmpty) {
+      await _openSaleToken(
+        receiptSale,
+        (tokenNumber ?? saleMap['tokenNumber'] ?? '').toString(),
+      );
+    } else {
+      await _openSaleReceipt(receiptSale);
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _findSuppliers(String query) async {
+    final suppliers = await PosDataService.instance.loadSuppliers();
+    final matches = PartySearch(query);
+    return suppliers
+        .where(
+          (row) => matches.matches(
+            [row['name'], row['email'], row['code']],
+            phones: [row['phone']],
+          ),
+        )
+        .map((row) => {...row, 'id': row['id'] ?? row['_id']})
+        .toList();
+  }
+
+  Future<void> _savePurchase(InvoiceDraft draft, bool another) async {
+    if (_customerId == null || _cart.isEmpty) return;
+    if (_cart.any((line) => line.qty != line.qty.roundToDouble())) {
+      _toast('Enter whole stock quantities.');
+      return;
+    }
+    final shift = await LocalDb.instance.getActiveShift();
+    final payload = {
+      'supplierId': _customerId,
+      'payCash': !draft.credit,
+      'notes': draft.note,
+      'locationId': shift?['locationId'],
+      'items': [
+        for (final line in _cart)
+          {
+            'productId': line.productId,
+            'quantity': line.qty,
+            'unitPrice': line.unitPrice,
+            'discount': line.discountPct,
+          },
+      ],
+    };
+    final fingerprint = jsonEncode(payload);
+    if (fingerprint != _saleFingerprint) {
+      _saleFingerprint = fingerprint;
+      _saleRequestId = const Uuid().v4();
+    }
+    final response = await PosDataService.instance.createPurchase({
+      ...payload,
+      'id': _saleRequestId,
+    });
+    if (!mounted) return;
+    if (!response.success) {
+      _toast(
+        response.message.isEmpty
+            ? 'Could not save purchase invoice.'
+            : response.message,
+      );
+      return;
+    }
+    _toast('Purchase invoice saved.');
+    if (!another) {
+      Navigator.pop(context, true);
+      return;
+    }
+    setState(() {
+      _cart.clear();
+      _customerId = _customerName = null;
+      _invoiceDraft = null;
+      _saleFingerprint = _saleRequestId = null;
+    });
+  }
+
+  PosProduct _purchaseProduct(Map<String, dynamic> raw) {
+    final unit = (raw['stockUnitName'] ?? raw['stockUnit'] ?? 'Pcs').toString();
+    return _mapProduct({
+      ...raw,
+      'sellingPrice': raw['costPrice'] ?? 0,
+      'price': raw['costPrice'] ?? 0,
+      'salesUnitName': unit,
+      'salesUnit': unit,
+      'salesConversionFactor': 1,
+      'conversionFactor': 1,
+      'allowFractionalQty': false,
+      'wholesalePrice': 0,
+      'minWholesaleQty': 0,
+      'units': [],
+      'productUnits': [],
+    });
+  }
+
+  Widget _invoicePage(
+    BuildContext routeContext,
+    StateSetter refresh,
+    Map<String, dynamic> settings,
+    bool taxEnabled,
+    bool credit,
+  ) {
+    final draft = _invoiceDraft ??= InvoiceDraft(
+      credit: widget.purchase || credit,
+      discount: _orderDiscount,
+    );
+    if (credit) draft.credit = true;
+    if (!draft.editedDiscount) draft.discount = _orderDiscount;
+    final original = widget.editSale;
+    final number = original == null
+        ? 'Assigned on save'
+        : (original['invoiceNumber'] ?? original['id']).toString();
+    return InvoiceCheckoutScreen(
+      key: ObjectKey(draft),
+      purchase: widget.purchase,
+      searchSuppliers: widget.purchase ? _findSuppliers : null,
+      onChargeSettings: (flags) {
+        _saleSettings = {..._saleSettings, 'additionalCharges': flags};
+      },
+      onAddItems: _fullSale ? () => _openFullItem() : null,
+      onScan: _fullSale ? () => _openFullItem(scan: true) : null,
+      onMobileMode: _fullSale && original == null && !widget.purchase
+          ? () => _chooseSaleMode(false)
+          : null,
+      onDiscount: (i, discount) {
+        setState(() => _cart[i].discount = discount);
+        refresh(() {});
+      },
+      lineDiscounts: [for (final line in _cart) line.discount],
+      onPrice: (i, price) {
+        setState(() {
+          final line = _cart[i];
+          line.manualPriceOverride = true;
+          line.unitPrice = price;
+          line.priceRevision++;
+        });
+        refresh(() {});
+      },
+      onEdit: (i) async {
+        final line = _cart[i];
+        if (_fullSale && line.deal == null) {
+          await _openFullItem(editing: line);
+          return;
+        }
+        final raw = line.productRaw;
+        final product = raw == null
+            ? PosProduct(
+                id: line.productId,
+                name: line.name,
+                sku: line.sku ?? '',
+                categoryId: '',
+                price: line.unitPrice,
+                trackStock: false,
+                salesUnit: line.unitName,
+              )
+            : _mapProduct(raw);
+        final result = await _askQtyAndPrice(product, editing: line);
+        if (!mounted || !routeContext.mounted || result == null) return;
+        setState(() {
+          line.qty = result.qty;
+          if (line.unitPrice != result.unitPrice) {
+            line.manualPriceOverride = true;
+          }
+          line.unitPrice = result.unitPrice;
+          line.priceRevision++;
+        });
+        refresh(() {});
+      },
+      onStepQty: (i, delta) {
+        final line = _cart[i];
+        final uom = _resolveUomFromLine(line);
+        final step = delta < 0 ? -uom.step : uom.step;
+        final next = _normalizeCartQty(line.qty + step);
+        if (next <= 0) {
+          _removeCartLine(line);
+          if (_cart.isEmpty && !_fullSale) {
+            _clearCart();
+            Navigator.pop(routeContext);
+            return;
+          }
+        } else {
+          final raw = line.productRaw;
+          if (raw != null && delta > 0) {
+            final product = _mapProduct(raw);
+            if (_totalCartQty(product, excluding: line) + next >
+                _saleLimit(product) + 1e-9) {
+              _toast(
+                'Only ${_formatSellQty(product.stock, product.salesUnit)} available',
+              );
+              return;
+            }
+          }
+          setState(() => line.applyQtyPricing(next));
+        }
+        refresh(() {});
+      },
+      onRemove: (i) {
+        final line = _cart[i];
+        final group = line.deal?.groupId;
+        if (group == null) {
+          _removeCartLine(line);
+        } else {
+          setState(() => _cart.removeWhere((l) => l.deal?.groupId == group));
+        }
+        if (_cart.isEmpty && !_fullSale) {
+          _clearCart();
+          Navigator.pop(routeContext);
+        } else {
+          refresh(() {});
+        }
+      },
+      draft: draft,
+      items: _cart.map(_saleItemPayload).toList(),
+      subtotal: _subtotal,
+      invoiceNumber: number,
+      editDate: original == null
+          ? null
+          : DateTime.tryParse(
+                  '${original['createdAt'] ?? original['date']}',
+                )?.toLocal() ??
+                DateTime.now(),
+      flags: {
+        if (!widget.purchase) ...PrintPreferenceService.flags(settings),
+        if (original != null)
+          for (final e in draft.charges.entries)
+            if (e.value != 0) e.key: true,
+      },
+      taxEnabled: !widget.purchase && (taxEnabled || draft.taxRate != 0),
+      canConfigure:
+          !widget.purchase && AuthController.instance.canViewNavIndex(14),
+      partyBalance: _partyBalance,
+      showTransport: !widget.purchase,
+      onBalance: (balance) => _partyBalance = balance,
+      onRecord: _customerRecord,
+      customer: _customerName,
+      createCustomer:
+          !widget.purchase && AuthController.instance.canViewNavIndex(5)
+          ? _createCartCustomer
+          : null,
+      onCustomer: (name, id) => setState(() {
+        _customerName = name;
+        _customerId = id;
+        if (name == null) _customerRecord({});
+        _customerCtrl.clear();
+      }),
+      onSubmit: (another) => widget.purchase
+          ? _savePurchase(draft, another)
+          : _submitSale(
+              draft.method,
+              draft.paid(_subtotal),
+              draft: draft,
+              another: another,
+            ),
+    );
+  }
+
+  Future<void> _openFullItem({CartLine? editing, bool scan = false}) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _FullSaleItemPage(
+          editing: editing,
+          purchase: widget.purchase,
+          scan: scan,
+          create: !widget.purchase && AuthController.instance.canViewNavIndex(8)
+              ? (query) => _showAddSheet(item: true, initialName: query)
+              : null,
+          product: widget.purchase ? _purchaseProduct : _mapProduct,
+          available: (p) => widget.purchase
+              ? double.infinity
+              : _saleLimit(p) - _totalCartQty(p, excluding: editing),
+          save: (line) {
+            if (!mounted) return;
+            setState(() {
+              if (editing == null) {
+                _cart.add(line);
+              } else {
+                final index = _cart.indexOf(editing);
+                if (index >= 0) _cart[index] = line;
+              }
+            });
+          },
+        ),
       ),
     );
   }
@@ -2549,9 +2740,18 @@ class _SellScreenState extends State<SellScreen>
     return ListenableBuilder(
       listenable: LocaleController.instance,
       builder: (context, _) {
-        if (widget.editSale != null && !_browseEdit) {
+        if (widget.editSale != null && !_editReady) {
           return const Scaffold(
             body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (_settingsReady && _fullSale) {
+          return _invoicePage(
+            context,
+            (_) {},
+            _saleSettings,
+            _fullTaxEnabled,
+            false,
           );
         }
         final wide = _isWide(context);
@@ -2575,21 +2775,37 @@ class _SellScreenState extends State<SellScreen>
             foregroundColor: SellColors.ink,
             centerTitle: false,
             titleSpacing: 0,
-            title: Text(
-              context.t(
-                _invoiceMode
-                    ? 'Browse'
-                    : _isRestaurant
-                    ? 'New Order'
-                    : 'Mobile POS',
-              ),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.t(
+                    _invoiceMode
+                        ? 'Browse'
+                        : _isRestaurant
+                        ? 'New Order'
+                        : 'Mobile POS',
+                  ),
+                ),
+                if (_invoiceMode && _customerName != null)
+                  Text(
+                    _customerName!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: Color(0xff08786a),
+                    ),
+                  ),
+              ],
             ),
             actions: [
-              PopupMenuButton<String>(
-                icon: const Icon(Icons.settings_outlined),
+              SaleMenu(
                 tooltip: context.t('Settings'),
                 onSelected: (action) async {
-                  if (action == 'charges') {
+                  if (action == 'full' || action == 'mobile') {
+                    await _chooseSaleMode(action == 'full');
+                  } else if (action == 'charges') {
                     await openChargeSettings(context);
                   } else if (action == 'shift') {
                     ShiftActions.promptCloseShift(context);
@@ -2605,26 +2821,20 @@ class _SellScreenState extends State<SellScreen>
                     if (mounted) await _loadSaleSettings();
                   }
                 },
-                itemBuilder: (_) => [
+                full: widget.editSale == null ? false : null,
+                canConfigure: AuthController.instance.canViewNavIndex(14),
+                extra: {
                   if (AuthController.instance.canViewNavIndex(14))
-                    const PopupMenuItem(
-                      value: 'charges',
-                      child: Text('Additional Charges'),
+                    'settings': (
+                      Icons.settings_outlined,
+                      context.t('Settings'),
                     ),
-                  if (AuthController.instance.canViewNavIndex(14))
-                    PopupMenuItem(
-                      value: 'settings',
-                      child: Text(context.t('Settings')),
-                    ),
-                  PopupMenuItem(
-                    value: 'language',
-                    child: Text(context.t('Language')),
+                  'language': (Icons.language_rounded, context.t('Language')),
+                  'shift': (
+                    Icons.schedule_rounded,
+                    context.t('SHIFT OPEN · CLOSE'),
                   ),
-                  PopupMenuItem(
-                    value: 'shift',
-                    child: Text(context.t('SHIFT OPEN · CLOSE')),
-                  ),
-                ],
+                },
               ),
             ],
           ),
@@ -2734,7 +2944,11 @@ class _SellScreenState extends State<SellScreen>
     return bool.tryParse(await db.getSyncMeta(key) ?? '');
   }
 
-  Future<void> _showAddSheet({required bool item}) async {
+  Future<PosProduct?> _showAddSheet({
+    required bool item,
+    String initialName = '',
+  }) async {
+    PosProduct? created;
     final categories = <String, String>{
       for (final root in _rootCats) ...{
         root.id: root.name,
@@ -2756,6 +2970,7 @@ class _SellScreenState extends State<SellScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => SaleAddSheet(
+        initialName: initialName,
         categories: categories,
         initialCategory: categories.containsKey(_categoryId)
             ? _categoryId
@@ -2805,16 +3020,18 @@ class _SellScreenState extends State<SellScreen>
             },
           });
           if (!result.success) throw StateError(result.message);
+          created = _mapProduct(Map<String, dynamic>.from(result.data as Map));
         },
       ),
     );
-    if (!mounted || saved != true) return;
+    if (!mounted || saved != true) return null;
     _searchCtrl.clear();
     _searchDebounce?.cancel();
     setState(() => _categoryId = selected);
     if (_productScrollCtrl.hasClients) _productScrollCtrl.jumpTo(0);
     await _loadCatalog();
     _toast(item ? 'Item saved' : 'Category saved');
+    return created;
   }
 
   Widget _productBrowser() {

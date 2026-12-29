@@ -70,6 +70,7 @@ class _PriceListScreenState extends State<PriceListScreen> {
     const limit = 400;
     while (true) {
       final batch = await PosDataService.instance.loadProducts(
+        activeOnly: true,
         limit: limit,
         offset: offset,
       );

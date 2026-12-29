@@ -1256,6 +1256,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
   late String _itemType;
   late final ItemOptions _options;
   late bool _showInPos;
+  late bool _isActive;
   late bool _allowFractionalQty;
 
   bool get _isRestaurant => AuthController.instance.isRestaurantPos;
@@ -1330,6 +1331,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
       qrCode: p?.qrCode ?? '',
     );
     _showInPos = p?.showInPos ?? true;
+    _isActive = p?.isActive ?? true;
     _allowFractionalQty = p?.allowFractionalQty ?? false;
 
     _categoryId = p?.categoryId ?? '';
@@ -1428,6 +1430,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
     if (_isNew) {
       target.currentStock = double.tryParse(_curStockCtrl.text.trim()) ?? 0;
     }
+    target.isActive = _isActive;
     target.minimumStock = double.tryParse(_minStockCtrl.text.trim()) ?? 0;
     target.categoryId = _categoryId;
     target.categoryName = _category;
@@ -1994,6 +1997,15 @@ class _ProductFormPageState extends State<ProductFormPage> {
                               ],
                             ),
                           ),
+                        SwitchListTile.adaptive(
+                          title: const Text('Active item'),
+                          subtitle: const Text(
+                            'Available for sale when active',
+                          ),
+                          value: _isActive,
+                          onChanged: (value) =>
+                              setState(() => _isActive = value),
+                        ),
                         _field(
                           'Tax Rate (%)',
                           _taxRateCtrl,

@@ -1,3 +1,4 @@
+import 'party_ledger_screen.dart';
 import '../core/utils/party_search.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
@@ -607,6 +608,11 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                           fontWeight: FontWeight.w800,
                         ),
                       ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => PartyLedgerScreen.open(context, 'supplier', s.id),
+                      icon: const Icon(Icons.receipt_long_outlined),
+                      label: const Text('Ledger'),
                     ),
                     IconButton(
                       onPressed: () => Navigator.pop(ctx),

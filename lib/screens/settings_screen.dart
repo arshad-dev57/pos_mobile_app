@@ -103,6 +103,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// After checkout: `receipt` opens full bill, `token` prints queue slip.
   String _postSalePrintFlow = 'receipt';
   String _salePrintMode = 'receipt';
+  bool _fullSale = false;
   bool _savingPrintMode = false;
   bool _printModeLoaded = false;
   String? _syncedPrintMode;
@@ -149,6 +150,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     setState(() {
       _itemCodes = pos['itemCodesEnabled'] == true;
+      _fullSale = pos['saleEntryMode'] == 'full';
       _allowNegativeStock = PosStockPolicy.fromSettings(pos).allowNegative;
       _salePrintMode = pos['salePrintMode'] == 'report' ? 'report' : 'receipt';
       _syncedPrintMode = pos['syncedPrintMode']?.toString();
@@ -589,8 +591,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await _confirmCloudSync(
       title: 'Push to Cloud?',
       body:
-          'Upload pending returns, accounts, shifts, stock movements and parties.\n\n'
-          'Inventory and categories are not uploaded.',
+          'Upload pending items, categories, returns, accounts, shifts, '
+          'stock movements and parties. The built-in MJ menu stays local.',
       confirmLabel: 'Push',
     );
     if (!confirmed || !mounted) return;
@@ -603,10 +605,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _connectionStatus = 'Offline';
           _syncLogs.insert(0, 'Push skipped — device is offline.');
         });
-        _toast('Offline — queued items will sync when online', isError: true);
+        _toast('Check your connection and try again.', isError: true);
         return;
       }
-      await PosDataService.instance.syncAllPending();
+      final pushed = await PosDataService.instance.syncAllPending();
       final pending = await PosDataService.instance.getPendingSyncCount();
       final detail = PosDataService.instance.lastPushDetail.trim();
       if (!mounted) return;
@@ -616,21 +618,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _lastPush = 'Just now';
         _syncLogs.insert(
           0,
-          pending == 0
-              ? 'Pushed returns, accounts, shifts and parties (inventory skipped).'
-              : 'Push incomplete — $pending still pending${detail.isEmpty ? '' : ': $detail'}',
+          pushed && pending == 0
+              ? 'Pushed all pending changes.'
+              : 'Push incomplete — pending records: $pending${detail.isEmpty ? '' : ': $detail'}',
         );
       });
       _toast(
-        pending == 0
-            ? 'Pushed to cloud — nothing pending'
-            : 'Pushed to cloud — $pending still pending${detail.isEmpty ? '' : ': $detail'}',
-        isError: pending != 0,
+        pushed && pending == 0
+            ? 'Data uploaded successfully.'
+            : 'Upload incomplete. Please try again.',
+        isError: !pushed || pending != 0,
       );
     } catch (err) {
       if (!mounted) return;
       setState(() => _syncLogs.insert(0, 'Push failed: $err'));
-      _toast('Push failed: $err', isError: true);
+      _toast('Upload failed. Please try again.', isError: true);
     } finally {
       if (mounted) setState(() => _pushing = false);
     }
@@ -675,14 +677,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
       _toast(
         ok
-            ? 'Updated from cloud — $products products, $categories categories'
-            : (msg.isNotEmpty ? msg : 'Get from cloud incomplete'),
+            ? 'Data downloaded successfully.'
+            : offline
+            ? 'Check your connection and try again.'
+            : 'Download incomplete. Please try again.',
         isError: !ok,
       );
     } catch (err) {
       if (!mounted) return;
       setState(() => _syncLogs.insert(0, 'Get failed: $err'));
-      _toast('Get failed: $err', isError: true);
+      _toast('Download failed. Please try again.', isError: true);
     } finally {
       if (mounted) setState(() => _getting = false);
     }
@@ -967,6 +971,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // ══════════════════════════════════════════════════════════════════
   //  1. PRINTING & SLIPS
   // ══════════════════════════════════════════════════════════════════
+  Future<void> _setSaleEntryMode(bool full) async {
+    await PosDataService.instance.savePosSettings({
+      'saleEntryMode': full ? 'full' : 'mobile',
+    });
+    if (mounted) setState(() => _fullSale = full);
+  }
+
   Widget _printingSection() {
     final tokenFlow = _postSalePrintFlow == 'token';
     return Column(
@@ -975,6 +986,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _sectionHead(
           'Printing & slips',
           'Choose a bill or a numbered token after checkout.',
+        ),
+        _settingsCard(
+          title: 'New Sale layout',
+          tag: 'This device',
+          tagColor: SetColors.blue,
+          tagBg: SetColors.blueBg,
+          badgeText: _fullSale ? 'FULL' : 'MOBILE',
+          badgeOn: true,
+          subtitle: _fullSale
+              ? 'Start with an invoice, choose a customer, then add items.'
+              : 'Browse items first, then continue to checkout.',
+          children: [
+            Row(children: [
+              Expanded(child: _flowChoiceChip(label: 'Mobile POS',
+                  selected: !_fullSale, onTap: () => _setSaleEntryMode(false))),
+              const SizedBox(width: 10),
+              Expanded(child: _flowChoiceChip(label: 'Full Sale',
+                  selected: _fullSale, onTap: () => _setSaleEntryMode(true))),
+            ]),
+          ],
         ),
         _settingsCard(
           title: 'After-sale print',
@@ -1481,16 +1512,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (_retrying || _pushing || _getting) return;
                     setState(() => _retrying = true);
                     try {
-                      await PosDataService.instance.syncAllPending();
+                      final pushed =
+                          await PosDataService.instance.syncAllPending();
                       final pending =
                           await PosDataService.instance.getPendingSyncCount();
                       if (!mounted) return;
                       setState(() {
                         _pendingSync = pending;
-                        _failedSync = 0;
+                        _failedSync = pending;
                         _syncLogs.insert(0, 'Retried pending sync items.');
                       });
-                      _toast('Sync retry completed');
+                      final ok = pushed && pending == 0;
+                      _toast(
+                        ok ? 'Sync retry completed' : 'Retry incomplete',
+                        isError: !ok,
+                      );
                     } finally {
                       if (mounted) setState(() => _retrying = false);
                     }

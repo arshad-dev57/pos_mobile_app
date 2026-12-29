@@ -1,3 +1,5 @@
+import 'sell_screen.dart';
+import 'party_ledger_screen.dart';
 import '../core/utils/party_search.dart';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
@@ -212,25 +214,40 @@ class PosCustomer {
   double get avgTicket => visits > 0 ? totalSpent / visits : 0;
 }
 
-final _customers = <PosCustomer>[];
-
 // ── Customers Screen ──────────────────────────────────────────────────
 class CustomersScreen extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onBack;
-  const CustomersScreen({super.key, this.embedded = true, this.onBack});
+  final bool accountList, receivablesOnly;
+  final Future<void> Function(String customerId)? onCustomerTap;
+
+  const CustomersScreen({super.key, this.embedded = true, this.onBack})
+    : accountList = false,
+      receivablesOnly = false,
+      onCustomerTap = null;
+
+  const CustomersScreen.accountList({
+    super.key,
+    this.receivablesOnly = false,
+    this.onCustomerTap,
+  }) : embedded = true,
+       onBack = null,
+       accountList = true;
 
   @override
   State<CustomersScreen> createState() => _CustomersScreenState();
 }
 
 class _CustomersScreenState extends State<CustomersScreen> {
+  final _customers = <PosCustomer>[];
   final _searchCtrl = TextEditingController();
   final _detailRev = ValueNotifier<int>(0);
   String _search = '';
   String _filter = 'all'; // all | owes | credit | points
   PosCustomer? _selected;
   bool _searching = false;
+  bool _openingParty = false;
+  bool _loadingCustomers = true;
 
   static const _ink = Color(0xff393c50),
       _hint = Color(0xff797f95),
@@ -250,10 +267,24 @@ class _CustomersScreenState extends State<CustomersScreen> {
     _loadCustomers();
   }
 
-  Future<void> _loadCustomers() async {
-    final rows = await PosDataService.instance.loadCustomers(limit: null, refreshCredit: true);
-    if (!mounted || rows.isEmpty) return;
+  Future<void> _loadCustomers({bool forceRefresh = false}) async {
+    final List<Map<String, dynamic>> rows;
+    try {
+      rows = await PosDataService.instance.loadCustomers(
+        limit: null,
+        refreshCredit: true,
+        forceRefresh: forceRefresh,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingCustomers = false);
+        _toast('Could not load customers. Pull down to retry.');
+      }
+      return;
+    }
+    if (!mounted) return;
     setState(() {
+      _loadingCustomers = false;
       _customers
         ..clear()
         ..addAll(
@@ -277,7 +308,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
                 for (final inv in (c['posCreditInvoices'] as List? ?? const []).whereType<Map>())
                   CustLedger(
                     date: DateTime.tryParse('${inv['createdAt']}')?.toLocal() ?? DateTime.now(),
-                    label: 'Sale on account',
+                    label: inv['payment'] == true
+                        ? 'Payment received'
+                        : 'Sale on account',
                     reference: '${inv['reference']}',
                     kind: 'ACCOUNT',
                     amount: (inv['charge'] as num).toDouble() - (inv['refunded'] as num).toDouble(),
@@ -313,7 +346,10 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final optical = AuthController.instance.isOpticalPos;
     return _customers.where((r) {
       final b = r;
-      if (_filter == 'owes' && b.accountBalance <= 0.009) return false;
+      if ((widget.receivablesOnly || _filter == 'owes') &&
+          b.accountBalance <= 0.009) {
+        return false;
+      }
       if (_filter == 'credit' && b.storeCredit <= 0.009) return false;
       if (_filter == 'points' && b.points <= 0) return false;
       if (_search.isEmpty) return true;
@@ -325,11 +361,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
       ], phones: [r.phone, ...r.extraPhones]);
     }).toList();
   }
-
-  double _receivables() => _customers.fold(
-    0.0,
-    (s, c) => s + (c.accountBalance > 0 ? c.accountBalance : 0),
-  );
 
   void _toast(String msg) {
     if (!mounted) return;
@@ -345,6 +376,10 @@ class _CustomersScreenState extends State<CustomersScreen> {
 
   int get _owingCount =>
       _customers.where((c) => c.accountBalance > 0.009).length;
+
+  double get _receivablesTotal => _customers
+      .where((customer) => customer.accountBalance > 0.009)
+      .fold(0.0, (sum, customer) => sum + customer.accountBalance);
 
   int _filterCount(String key) {
     if (key == 'owes') return _owingCount;
@@ -412,66 +447,61 @@ class _CustomersScreenState extends State<CustomersScreen> {
   // ── Build ───────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    Widget total(String label, String value) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
-        Text(
-          value,
-          style: const TextStyle(
-            color: _ink,
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ],
-    );
     return Scaffold(
       backgroundColor: const Color(0xffe5f3ff),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
-        foregroundColor: _ink,
-        titleSpacing: 0,
-        centerTitle: false,
-        leading: BackButton(onPressed: widget.onBack),
-        title: _searching
-            ? TextField(
-                controller: _searchCtrl,
-                autofocus: true,
-                onChanged: (v) =>
-                    setState(() => _search = v.trim().toLowerCase()),
-                decoration: const InputDecoration(
-                  hintText: 'Name, phone, email or customer no.',
-                  hintStyle: TextStyle(fontSize: 14),
-                  border: InputBorder.none,
+      appBar: widget.accountList
+          ? null
+          : AppBar(
+              backgroundColor: Colors.white,
+              surfaceTintColor: Colors.white,
+              foregroundColor: _ink,
+              titleSpacing: 0,
+              centerTitle: false,
+              leading: BackButton(onPressed: widget.onBack),
+              title: _searching
+                  ? TextField(
+                      controller: _searchCtrl,
+                      autofocus: true,
+                      onChanged: (v) =>
+                          setState(() => _search = v.trim().toLowerCase()),
+                      decoration: const InputDecoration(
+                        hintText: 'Name, phone, email or customer no.',
+                        hintStyle: TextStyle(fontSize: 14),
+                        border: InputBorder.none,
+                      ),
+                    )
+                  : const Text(
+                      'All Parties',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+              actions: [
+                IconButton(
+                  tooltip: _searching ? 'Close search' : 'Search',
+                  icon: Icon(
+                    _searching ? Icons.close : Icons.search,
+                    color: _hint,
+                  ),
+                  onPressed: () {
+                    if (_searching) {
+                      _searchCtrl.clear();
+                      _search = '';
+                    }
+                    setState(() => _searching = !_searching);
+                  },
                 ),
-              )
-            : const Text(
-                'Customers',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-              ),
-        actions: [
-          IconButton(
-            tooltip: _searching ? 'Close search' : 'Search',
-            icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
-            onPressed: () {
-              if (_searching) {
-                _searchCtrl.clear();
-                _search = '';
-              }
-              setState(() => _searching = !_searching);
-            },
-          ),
-          IconButton(
-            tooltip: 'Loyalty program',
-            onPressed: _openLoyaltySettings,
-            icon: const Icon(Icons.card_giftcard_rounded, color: _blue),
-          ),
-        ],
-      ),
+                IconButton(
+                  tooltip: 'Loyalty program',
+                  onPressed: _openLoyaltySettings,
+                  icon: const Icon(Icons.card_giftcard_rounded, color: _blue),
+                ),
+              ],
+            ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+      floatingActionButton:
+          widget.accountList || MediaQuery.viewInsetsOf(context).bottom > 0
           ? null
           : FloatingActionButton.extended(
               shape: const StadiumBorder(),
@@ -480,7 +510,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
               onPressed: () => _openCustomerForm(null),
               icon: const Icon(Icons.add),
               label: const Text(
-                'Add Customer',
+                'Add new party',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
@@ -504,35 +534,51 @@ class _CustomersScreenState extends State<CustomersScreen> {
                     horizontal: 11,
                     vertical: 7,
                   ),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
+                  child: Row(
                     children: [
-                      total('Total Customers', '${_customers.length}'),
-                      total('Receivables', _pkr(_receivables())),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          backgroundColor: const Color(0xffedf6ff),
-                          foregroundColor: _blue,
-                          minimumSize: const Size(0, 32),
-                          textStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                      const Icon(Icons.search, color: _blue),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          onChanged: (v) =>
+                              setState(() => _search = v.trim().toLowerCase()),
+                          decoration: const InputDecoration(
+                            hintText: 'Search Parties',
+                            border: InputBorder.none,
                           ),
                         ),
-                        onPressed: _chooseFilter,
-                        icon: const Icon(Icons.tune, size: 16),
-                        label: Text(
-                          _filter == 'all' ? 'Filter' : _filters[_filter]!,
-                        ),
                       ),
+                      if (!widget.accountList)
+                        IconButton(
+                          onPressed: _chooseFilter,
+                          tooltip: 'Filter parties',
+                          icon: const Icon(
+                            Icons.filter_alt_outlined,
+                            color: _blue,
+                          ),
+                        ),
                     ],
                   ),
                 ),
               ),
             ),
-            Expanded(child: _wide ? _tabletBody() : _customerList()),
+            if (widget.receivablesOnly && !_loadingCustomers)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                child: Text(
+                  '$_owingCount ${_owingCount == 1 ? 'customer' : 'customers'} · ${_pkr(_receivablesTotal)} due',
+                  style: const TextStyle(
+                    color: _ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            Expanded(
+              child: _wide && !widget.accountList
+                  ? _tabletBody()
+                  : _customerList(),
+            ),
           ],
         ),
       ),
@@ -556,187 +602,118 @@ class _CustomersScreenState extends State<CustomersScreen> {
   // ── List ────────────────────────────────────────────────────────────
   Widget _customerList() {
     final rows = _visible;
+    if (_loadingCustomers) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (rows.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.people_alt_outlined, size: 48, color: CustColors.line),
-              const SizedBox(height: 10),
-              Text(
-                _customers.isEmpty
-                    ? 'No customers yet. Add Customer se add karein.'
-                    : 'No customers match this filter.',
+      return RefreshIndicator(
+        onRefresh: () => _loadCustomers(forceRefresh: true),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                _search.isNotEmpty
+                    ? 'No matching customers.'
+                    : widget.receivablesOnly
+                    ? 'No customers with an outstanding balance.'
+                    : 'No customers found.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: CustColors.muted),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }
     return RefreshIndicator(
-      onRefresh: _loadCustomers,
+      onRefresh: () => _loadCustomers(forceRefresh: true),
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
         itemCount: rows.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 11),
+        separatorBuilder: (_, _) => const SizedBox(height: 1),
         itemBuilder: (_, i) => _customerTile(rows[i]),
       ),
     );
   }
 
   Widget _customerTile(PosCustomer c) {
-    final owed = c.accountBalance;
-    const detail = TextStyle(fontSize: 12, color: _hint);
-    final selected = _selected?.id == c.id && _wide;
-    return _panel(
-      InkWell(
-        onTap: () {
-          setState(() => _selected = c);
-          if (!_wide) _openDetailSheet(c);
+    final balance = c.accountBalance;
+    final color = balance > 0.009
+        ? const Color(0xff08ae81)
+        : balance < -0.009
+        ? const Color(0xffe34b52)
+        : _ink;
+    return Material(
+      color: Colors.white,
+      child: InkWell(
+        onLongPress: widget.accountList ? null : () => _openDetailSheet(c),
+        onTap: () async {
+          if (_openingParty) return;
+          _openingParty = true;
+          try {
+            final select = widget.onCustomerTap;
+            if (select != null) {
+              await select(c.id);
+            } else {
+              await PartyLedgerScreen.open(context, 'customer', c.id);
+            }
+            if (mounted) await _loadCustomers();
+          } finally {
+            _openingParty = false;
+          }
         },
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            border: selected
-                ? Border.all(color: _blue, width: 1.5)
-                : Border.all(color: Colors.transparent),
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
-            child: Column(
-              children: [
-                Row(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 17),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _avatar(c.name, size: 44),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            c.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _ink,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            _pkr(c.totalSpent),
-                            style: const TextStyle(
-                              color: _ink,
-                              fontSize: 15,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
+                    Text(
+                      c.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.sizeOf(context).width * .34,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          if (owed > 0.009)
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: const Color(0xffffe6eb),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 4,
-                                ),
-                                child: Text(
-                                  'OWES',
-                                  style: TextStyle(
-                                    color: Color(0xffbf3650),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            )
-                          else if (c.storeCredit > 0.009)
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: const Color(0xffd2f3ea),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 4,
-                                ),
-                                child: Text(
-                                  'CREDIT',
-                                  style: TextStyle(
-                                    color: Color(0xff008c69),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              c.phone.isNotEmpty
-                                  ? c.phone
-                                  : (c.email.isNotEmpty
-                                        ? c.email
-                                        : (c.companyName.isNotEmpty
-                                              ? c.companyName
-                                              : '—')),
-                              style: detail,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.right,
-                            ),
-                          ),
-                        ],
-                      ),
+                    const SizedBox(height: 5),
+                    Text(
+                      c.lastVisit == null ? c.phone : _dateOnly(c.lastVisit!),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: _hint, fontSize: 13),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        [
-                          '${c.visits} visits',
-                          if (c.points > 0) '${c.points.round()} pts',
-                          if (owed > 0.009) 'Owes ${_pkr(owed)}',
-                          if (c.lastVisit != null) _dateOnly(c.lastVisit!),
-                        ].join(' · '),
-                        style: detail,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+              ),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    _pkr(balance.abs()),
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
                     ),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      size: 20,
-                      color: _hint,
+                  ),
+                  if (balance.abs() > 0.009)
+                    Text(
+                      balance > 0 ? "You'll Get" : "You'll Pay",
+                      style: TextStyle(color: color, fontSize: 13),
                     ),
-                  ],
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -829,7 +806,8 @@ class _CustomersScreenState extends State<CustomersScreen> {
               Expanded(
                 child: ValueListenableBuilder<int>(
                   valueListenable: _detailRev,
-                  builder: (_, _, _) => _detailBody(c),
+                  builder: (_, _, _) =>
+                      _detailBody(_selected?.id == c.id ? _selected! : c),
                 ),
               ),
             ],
@@ -949,13 +927,37 @@ class _CustomersScreenState extends State<CustomersScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _actionBtn(
-                'Start sale',
-                Icons.point_of_sale_rounded,
-                () => _toast(
-                  'Sale started for ${c.name} — customer select ho gaya',
-                ),
-              ),
+              _actionBtn('Start sale', Icons.point_of_sale_rounded, () async {
+                if (!AuthController.instance.canViewNavIndex(1)) {
+                  _toast('You do not have permission for New Sale');
+                  return;
+                }
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => SellScreen(
+                      embedded: false,
+                      initialCustomer: {
+                        'id': c.id,
+                        'name': c.name,
+                        'phone': c.phone,
+                        'accountBalance': c.accountBalance,
+                        'loyaltyPoints': c.points,
+                      },
+                    ),
+                  ),
+                );
+                if (!mounted) return;
+                await _loadCustomers();
+                if (!mounted) return;
+                final updated = _customers
+                    .where((row) => row.id == c.id)
+                    .firstOrNull;
+                if (updated != null) {
+                  setState(() => _selected = updated);
+                  _detailRev.value++;
+                }
+              }),
               _actionBtn(
                 'Receive payment',
                 Icons.payments_outlined,
@@ -972,9 +974,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
                 () => _openLedgerSheet(c, 'POINTS'),
               ),
               _actionBtn(
-                'Print statement',
-                Icons.print_outlined,
-                () => _toast('${c.name} ka statement print ho raha hai…'),
+                'View ledger',
+                Icons.receipt_long_outlined,
+                () => PartyLedgerScreen.open(context, 'customer', c.id),
               ),
             ],
           ),
@@ -1741,6 +1743,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final pointsCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
     var method = 'Cash';
+    var saving = false;
     var action = kind == 'CREDIT' ? 'ISSUE' : 'ADD';
 
     final title = kind == 'PAYMENT'
@@ -1945,8 +1948,37 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       width: double.infinity,
                       height: 48,
                       child: ElevatedButton(
-                        onPressed: () {
+                        onPressed: () async {
+                          if (saving) return;
                           final note = noteCtrl.text.trim();
+                          if (kind == 'PAYMENT') {
+                            final amount =
+                                double.tryParse(amountCtrl.text.trim()) ?? 0;
+                            if (!amount.isFinite ||
+                                amount <= 0 ||
+                                amount > c.accountBalance + .001) {
+                              _toast(
+                                'Enter an amount up to the outstanding balance',
+                              );
+                              return;
+                            }
+                            saving = true;
+                            try {
+                              await PosDataService.instance.recordPartyPayment(
+                                'customer',
+                                c.id,
+                                c.name,
+                                amount,
+                                method,
+                                note,
+                              );
+                            } catch (e) {
+                              saving = false;
+                              _toast(e.toString());
+                              return;
+                            }
+                            if (!mounted || !ctx.mounted) return;
+                          }
                           setState(() {
                             if (kind == 'PAYMENT') {
                               final amt =

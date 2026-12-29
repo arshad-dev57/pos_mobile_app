@@ -10,10 +10,12 @@ class SaleDoneSheet extends StatefulWidget {
     required this.sale,
     required this.pdf,
     required this.onPrint,
+    this.readOnly = false,
   });
   final ReceiptSaleData sale;
   final Future<Uint8List> pdf;
   final Future<void> Function() onPrint;
+  final bool readOnly;
   @override
   State<SaleDoneSheet> createState() => _SaleDoneSheetState();
 }
@@ -96,9 +98,9 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
-                                'Sale Done',
-                                style: TextStyle(
+                              Text(
+                                widget.readOnly ? 'Sale Details' : 'Sale Done',
+                                style: const TextStyle(
                                   fontSize: 22,
                                   fontWeight: FontWeight.w800,
                                 ),
@@ -255,7 +257,7 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
                       child: FilledButton(
                         style: FilledButton.styleFrom(backgroundColor: blue),
                         onPressed: () => Navigator.pop(context),
-                        child: const Text('New Sale'),
+                        child: Text(widget.readOnly ? 'Close' : 'New Sale'),
                       ),
                     ),
                   ],

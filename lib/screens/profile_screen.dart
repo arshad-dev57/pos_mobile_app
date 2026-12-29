@@ -120,6 +120,11 @@ class _PersonalProfileState extends State<_PersonalProfile> {
       }
       if (!mounted) return;
       _fillForm(profile);
+      // Keep the last server response locally so the profile remains
+      // available immediately when the app is opened offline.
+      if (_token.isNotEmpty && profile.isNotEmpty) {
+        await AuthController.instance.applyLocalUser(profile);
+      }
       setState(() {
         _profile = profile;
         _activeShift = shift;
@@ -131,6 +136,15 @@ class _PersonalProfileState extends State<_PersonalProfile> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<void> _refreshFromCloud() async {
+    if (_loading) return;
+    await _loadData();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Profile refreshed successfully')),
+    );
   }
 
   Future<void> _save() async {
@@ -310,7 +324,7 @@ class _PersonalProfileState extends State<_PersonalProfile> {
           if (!_editing)
             IconButton(
               tooltip: 'Refresh',
-              onPressed: _loading ? null : _loadData,
+              onPressed: _loading ? null : _refreshFromCloud,
               icon: const Icon(Icons.refresh_rounded, color: _blue),
             ),
           if (!_editing)

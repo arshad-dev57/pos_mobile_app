@@ -1,3 +1,4 @@
+import '../widgets/sale_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/pos_data_service.dart';
@@ -74,6 +75,10 @@ class InvoiceCheckoutScreen extends StatefulWidget {
     required this.canConfigure,
     this.createCustomer,
     this.onEdit,
+    this.onAddItems,
+    this.onScan,
+    this.onMobileMode,
+    this.onChargeSettings,
     this.onPrice,
     this.onDiscount,
     this.lineDiscounts = const [],
@@ -84,10 +89,14 @@ class InvoiceCheckoutScreen extends StatefulWidget {
     this.onRecord,
     this.showTransport = false,
     this.editDate,
+    this.purchase = false,
+    this.searchSuppliers,
   });
   final void Function(int index, SaleDiscount discount)? onDiscount;
   final List<SaleDiscount> lineDiscounts;
   final ValueChanged<int>? onEdit;
+  final VoidCallback? onAddItems, onScan, onMobileMode;
+  final ValueChanged<Map<String, bool>>? onChargeSettings;
   final void Function(int index, double price)? onPrice;
   final ValueChanged<int>? onRemove;
   final void Function(int index, double delta)? onStepQty;
@@ -103,6 +112,8 @@ class InvoiceCheckoutScreen extends StatefulWidget {
   final ValueChanged<Map<String, dynamic>>? onRecord;
   final bool showTransport;
   final DateTime? editDate;
+  final bool purchase;
+  final Future<List<Map<String, dynamic>>> Function(String)? searchSuppliers;
   final void Function(String?, String?) onCustomer;
   final Future<Map<String, dynamic>> Function(String, String)? createCustomer;
   final Future<void> Function(bool) onSubmit;
@@ -137,7 +148,9 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
     final chosen = await showSaleDiscountSheet(
       context,
       base: subtotal,
-      initial: d.discountChoice ?? SaleDiscount(d.discount, percent: d.discount == 0),
+      initial:
+          d.discountChoice ??
+          SaleDiscount(d.discount, percent: d.discount == 0),
     );
     if (!mounted || chosen == null) return;
     setState(() {
@@ -231,7 +244,10 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
 
   Future<void> settings() async {
     final next = await openChargeSettings(context);
-    if (mounted && next != null) setState(() => applyFlags(next));
+    if (mounted && next != null) {
+      widget.onChargeSettings?.call(next);
+      setState(() => applyFlags(next));
+    }
   }
 
   void message(String text) => ScaffoldMessenger.of(context)
@@ -240,10 +256,17 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
   Future<void> save(bool another) async {
     if (busy || !form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
+    if (widget.items.isEmpty) return message('Add an item before saving.');
     if (search.text.trim().isNotEmpty) {
-      return message('Select a customer or clear the search.');
+      return message(
+        widget.purchase
+            ? 'Select a supplier from the search.'
+            : 'Select a customer or clear the search.',
+      );
     }
-    if (d.credit && customer == null) {
+    if (widget.purchase && customer == null)
+      return message('Select a supplier.');
+    if (!widget.purchase && d.credit && customer == null) {
       return message('Select a customer for a credit sale.');
     }
     if (d.discount > subtotal || d.total(subtotal) < 0) {
@@ -272,12 +295,18 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
 
   Widget panel(List<Widget> children, {Color color = Colors.white}) =>
       Container(
-        color: color,
-        padding: const EdgeInsets.all(16),
-        margin: const EdgeInsets.only(bottom: 9),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
+        decoration: salePanel(color),
+        padding: EdgeInsets.symmetric(
+          horizontal: MediaQuery.sizeOf(context).width < 360 ? 6 : 14,
+          vertical: 14,
+        ),
+        margin: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
         ),
       );
   Widget pair(String label, String value, {Color? color, bool bold = false}) =>
@@ -340,11 +369,14 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                     : old,
               ),
             ],
-            decoration: InputDecoration(
+            decoration: saleField(null).copyWith(
               isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 12,
+              ),
               hintText: '0.00',
               prefixText: rate ? '%  ' : 'Rs  ',
-              border: const OutlineInputBorder(),
             ),
             validator: (text) {
               if (text == null || text.isEmpty) return null;
@@ -363,11 +395,9 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
         key: ValueKey(method),
         initialValue: method,
         isExpanded: true,
-        decoration: const InputDecoration(
-          labelText: 'Payment Type',
-          prefixIcon: Icon(Icons.payments_outlined, color: green),
-          border: OutlineInputBorder(),
-        ),
+        decoration: saleField(
+          'Payment Type',
+        ).copyWith(prefixIcon: Icon(Icons.payments_outlined, color: green)),
         items: [
           for (final m in {...methods, method})
             DropdownMenuItem(value: m, child: Text(m)),
@@ -399,10 +429,7 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(
-                labelText: 'Unit price',
-                prefixText: 'Rs ',
-              ),
+              decoration: saleField('Unit price').copyWith(prefixText: 'Rs '),
               onChanged: (text) => value = text.trim(),
               validator: (_) {
                 final amount = double.tryParse(value);
@@ -443,14 +470,18 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
     return PopScope(
       canPop: !busy,
       child: Scaffold(
-        backgroundColor: const Color(0xfff1f3f5),
+        backgroundColor: const Color(0xfff3f6fa),
         appBar: AppBar(
           backgroundColor: Colors.white,
           surfaceTintColor: Colors.white,
           centerTitle: false,
           titleSpacing: 0,
           title: Text(
-            widget.editDate == null ? 'Sale' : 'Edit Sale',
+            widget.purchase
+                ? 'Purchase Invoice'
+                : widget.editDate == null
+                ? 'Sale'
+                : 'Edit Sale',
             style: const TextStyle(fontSize: 18),
           ),
           actions: [
@@ -494,7 +525,19 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                 ],
               ),
             ),
-            if (widget.canConfigure)
+            if (widget.onMobileMode != null)
+              SaleMenu(
+                tooltip: 'Sale settings',
+                enabled: !busy,
+
+                onSelected: (v) {
+                  if (v == 'mobile') widget.onMobileMode!();
+                  if (v == 'charges') settings();
+                },
+                full: true,
+                canConfigure: widget.canConfigure,
+              )
+            else if (widget.canConfigure)
               IconButton(
                 tooltip: 'Additional Charges',
                 onPressed: busy ? null : settings,
@@ -507,6 +550,7 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
           child: Form(
             key: form,
             child: SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 14),
               child: Column(
                 children: [
                   panel([
@@ -546,30 +590,42 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                       pair('Party Balance', _rs(balance!), color: green),
                     if (customer != null)
                       InputDecorator(
-                        decoration: InputDecoration(
-                          labelText: 'Customer',
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            icon: const Icon(Icons.close),
-                            onPressed: () {
-                              updateBalance(null);
-                              widget.onCustomer(null, null);
-                              setState(() => customer = null);
-                            },
-                          ),
-                        ),
+                        decoration:
+                            saleField(
+                              widget.purchase ? 'Supplier' : 'Customer',
+                            ).copyWith(
+                              prefixIcon: const Icon(Icons.person_outline),
+                              suffixIcon: IconButton(
+                                icon: const Icon(Icons.close),
+                                onPressed: () {
+                                  updateBalance(null);
+                                  widget.onCustomer(null, null);
+                                  setState(() => customer = null);
+                                },
+                              ),
+                            ),
                         child: Text(customer!),
                       )
                     else
                       CartCustomerSearch(
                         controller: search,
-                        decoration: InputDecoration(
-                          labelText: d.credit ? 'Customer *' : 'Customer',
-                          hintText: 'Walk-in Customer',
-                          border: const OutlineInputBorder(),
-                        ),
-                        search: (q) =>
-                            PosDataService.instance.loadCustomers(query: q),
+                        decoration:
+                            saleField(
+                              widget.purchase
+                                  ? 'Supplier *'
+                                  : d.credit
+                                  ? 'Customer *'
+                                  : 'Customer',
+                            ).copyWith(
+                              prefixIcon: const Icon(Icons.person_outline),
+                              hintText: widget.purchase
+                                  ? 'Search supplier'
+                                  : 'Walk-in Customer',
+                            ),
+                        search:
+                            widget.searchSuppliers ??
+                            (q) =>
+                                PosDataService.instance.loadCustomers(query: q),
                         createCustomer: widget.createCustomer,
                         onBalance: updateBalance,
                         onRecord: widget.onRecord,
@@ -579,407 +635,465 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                         },
                       ),
                     const SizedBox(height: 14),
-                    Material(
-                      color: const Color(0xff267fc3),
-                      borderRadius: BorderRadius.circular(7),
-                      child: InkWell(
-                        onTap: () => setState(() => expanded = !expanded),
-                        child: Padding(
-                          padding: const EdgeInsets.all(9),
-                          child: Row(
-                            children: [
-                              Icon(
-                                expanded
-                                    ? Icons.expand_circle_down
-                                    : Icons.chevron_right,
-                                color: Colors.white,
-                                size: 18,
-                              ),
-                              const SizedBox(width: 6),
-                              const Text(
-                                'Billed Items',
-                                style: TextStyle(
+                    if (widget.items.isNotEmpty) ...[
+                      Material(
+                        color: const Color(0xff267fc3),
+                        borderRadius: BorderRadius.circular(7),
+                        child: InkWell(
+                          onTap: () => setState(() => expanded = !expanded),
+                          child: Padding(
+                            padding: const EdgeInsets.all(9),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  expanded
+                                      ? Icons.expand_circle_down
+                                      : Icons.chevron_right,
                                   color: Colors.white,
-                                  fontWeight: FontWeight.bold,
+                                  size: 18,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 6),
+                                const Text(
+                                  'Billed Items',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    if (expanded)
-                      for (final (i, item) in widget.items.indexed)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          margin: const EdgeInsets.only(top: 8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xfff6f7f9),
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(color: const Color(0xffe0e4e9)),
-                          ),
-                          child: Column(
-                            children: [
-                              pair(
-                                '#${i + 1}  ${item['name']}',
-                                _rs(item['lineTotal']),
-                                bold: true,
+                      if (expanded)
+                        for (final (i, item) in widget.items.indexed)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            margin: const EdgeInsets.only(top: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xfff6f7f9),
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(
+                                color: const Color(0xffe0e4e9),
                               ),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child:
-                                        widget.onPrice != null &&
-                                            item['deal'] == null
-                                        ? InkWell(
-                                            onTap: busy
-                                                ? null
-                                                : () => _editPrice(i),
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    vertical: 12,
+                            ),
+                            child: Column(
+                              children: [
+                                pair(
+                                  '#${i + 1}  ${item['name']}',
+                                  _rs(item['lineTotal']),
+                                  bold: true,
+                                ),
+                                if (item['count'] != null)
+                                  pair('Count', '${item['count']}'),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child:
+                                          widget.onPrice != null &&
+                                              item['deal'] == null
+                                          ? InkWell(
+                                              onTap: busy
+                                                  ? null
+                                                  : () => _editPrice(i),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      vertical: 12,
+                                                    ),
+                                                child: Text(
+                                                  _lineRate(item),
+                                                  style: const TextStyle(
+                                                    color: blue,
+                                                    decoration: TextDecoration
+                                                        .underline,
                                                   ),
-                                              child: Text(
-                                                _lineRate(item),
-                                                style: const TextStyle(
-                                                  color: blue,
-                                                  decoration:
-                                                      TextDecoration.underline,
                                                 ),
                                               ),
+                                            )
+                                          : Text(
+                                              _lineRate(item),
+                                              style: const TextStyle(
+                                                color: Colors.black54,
+                                              ),
                                             ),
-                                          )
-                                        : Text(
-                                            _lineRate(item),
-                                            style: const TextStyle(
-                                              color: Colors.black54,
-                                            ),
-                                          ),
-                                  ),
-                                  if (widget.onStepQty != null &&
-                                      item['deal'] == null) ...[
-                                    IconButton(
-                                      tooltip: 'Decrease quantity',
-                                      visualDensity: VisualDensity.compact,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints(
-                                        minWidth: 32,
-                                        minHeight: 32,
-                                      ),
-                                      icon: const Icon(
-                                        Icons.remove_circle_outline,
-                                        size: 20,
-                                        color: blue,
-                                      ),
-                                      onPressed: busy
-                                          ? null
-                                          : () => widget.onStepQty!(i, -1),
                                     ),
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
+                                    if (widget.onStepQty != null &&
+                                        item['deal'] == null) ...[
+                                      IconButton(
+                                        tooltip: 'Decrease quantity',
+                                        visualDensity: VisualDensity.compact,
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints(
+                                          minWidth: 32,
+                                          minHeight: 32,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.remove_circle_outline,
+                                          size: 20,
+                                          color: blue,
+                                        ),
+                                        onPressed: busy
+                                            ? null
+                                            : () => widget.onStepQty!(i, -1),
                                       ),
-                                      child: Text(
-                                        '${item['quantity']}',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 13.5,
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                        ),
+                                        child: Text(
+                                          '${item['quantity']}',
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 13.5,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    IconButton(
-                                      tooltip: 'Increase quantity',
-                                      visualDensity: VisualDensity.compact,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints(
-                                        minWidth: 32,
-                                        minHeight: 32,
+                                      IconButton(
+                                        tooltip: 'Increase quantity',
+                                        visualDensity: VisualDensity.compact,
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints(
+                                          minWidth: 32,
+                                          minHeight: 32,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.add_circle_outline,
+                                          size: 20,
+                                          color: blue,
+                                        ),
+                                        onPressed: busy
+                                            ? null
+                                            : () => widget.onStepQty!(i, 1),
                                       ),
-                                      icon: const Icon(
-                                        Icons.add_circle_outline,
-                                        size: 20,
-                                        color: blue,
+                                    ],
+                                    if (widget.onEdit != null &&
+                                        item['deal'] == null)
+                                      IconButton(
+                                        tooltip: 'Edit quantity and price',
+                                        icon: const Icon(
+                                          Icons.edit_outlined,
+                                          size: 19,
+                                          color: blue,
+                                        ),
+                                        onPressed: busy
+                                            ? null
+                                            : () => widget.onEdit!(i),
                                       ),
-                                      onPressed: busy
-                                          ? null
-                                          : () => widget.onStepQty!(i, 1),
-                                    ),
+                                    if (widget.onRemove != null)
+                                      IconButton(
+                                        tooltip: item['deal'] == null
+                                            ? 'Remove item'
+                                            : 'Remove deal',
+                                        icon: const Icon(
+                                          Icons.delete_outline,
+                                          size: 20,
+                                          color: Colors.red,
+                                        ),
+                                        onPressed: busy
+                                            ? null
+                                            : () => widget.onRemove!(i),
+                                      ),
                                   ],
-                                  if (widget.onEdit != null &&
-                                      item['deal'] == null)
-                                    IconButton(
-                                      tooltip: 'Edit quantity and price',
-                                      icon: const Icon(
-                                        Icons.edit_outlined,
-                                        size: 19,
-                                        color: blue,
-                                      ),
-                                      onPressed: busy
-                                          ? null
-                                          : () => widget.onEdit!(i),
-                                    ),
-                                  if (widget.onRemove != null)
-                                    IconButton(
-                                      tooltip: item['deal'] == null
-                                          ? 'Remove item'
-                                          : 'Remove deal',
-                                      icon: const Icon(
-                                        Icons.delete_outline,
-                                        size: 20,
-                                        color: Colors.red,
-                                      ),
-                                      onPressed: busy
-                                          ? null
-                                          : () => widget.onRemove!(i),
-                                    ),
-                                ],
-                              ),
-                              if (widget.onDiscount != null && item['deal'] == null)
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: TextButton.icon(
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: _lineDiscount(i).value > 0 ? green : blue,
-                                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                                    ),
-                                    onPressed: busy ? null : () => _editLineDiscount(i),
-                                    icon: const Icon(Icons.discount_outlined, size: 17),
-                                    label: Text(_lineDiscount(i).value > 0
-                                        ? 'Discount · ${_lineDiscount(i).label}'
-                                        : 'Add discount'),
-                                  ),
                                 ),
-                            ],
-                          ),
-                        ),
-                    const SizedBox(height: 10),
-                    pair(
-                      'Total Qty  ${qty.toStringAsFixed(qty % 1 == 0 ? 0 : 2)}',
-                      'Subtotal  ${_rs(subtotal)}',
-                      bold: true,
-                    ),
-                    InkWell(
-                      onTap: busy ? null : _editTotalDiscount,
-                      child: pair(
-                        'Discount  ${_rs(d.discount)}',
-                        'Tax  ${_rs(d.tax(subtotal))}',
-                        color: blue,
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: busy
-                          ? null
-                          : () => Navigator.pop(context, true),
-                      icon: const Icon(Icons.add_circle),
-                      label: const Text('Add Items'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: blue,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                    ),
-                  ]),
-                  panel([
-                    const Text(
-                      'Tax, Discount & Charges',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 16,
-                      ),
-                    ),
-                    const Divider(height: 24),
-                    TextFormField(
-                      key: ValueKey((d.discount, d.discountChoice?.label)),
-                      readOnly: true,
-                      enabled: !busy,
-                      onTap: _editTotalDiscount,
-                      initialValue: d.discountChoice?.percent == true && d.discount > 0
-                          ? '${d.discountChoice!.label}  ·  ${_rs(d.discount)}'
-                          : _rs(d.discount),
-                      decoration: InputDecoration(
-                        labelText: 'Total discount',
-                        prefixIcon: const Icon(Icons.discount_outlined, color: blue),
-                        suffixIcon: const Icon(Icons.keyboard_arrow_down, color: blue),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (widget.taxEnabled) ...[
-                      amount(
-                        'Tax',
-                        d.taxRate,
-                        (v) => d.taxRate = v,
-                        rate: true,
-                      ),
-                      pair('Tax amount', _rs(d.tax(subtotal))),
-                    ],
-                    for (final e in PrintPreferenceService.labels.entries)
-                      if (d.charges.containsKey(e.key))
-                        amount(
-                          e.value,
-                          d.charges[e.key]!,
-                          (v) => d.charges[e.key] = v,
-                          signed: e.key == 'adjustment',
-                        ),
-                  ]),
-                  panel([
-                    pair('Total Amount', _rs(total), bold: true),
-                    if (d.credit)
-                      Row(
-                        children: [
-                          Checkbox(
-                            value: d.receivePartial,
-                            onChanged: (v) => setState(() {
-                              d.receivePartial = v!;
-                              d.secondMethod = null;
-                            }),
-                          ),
-                          const Text('Payment received'),
-                        ],
-                      ),
-                    if (d.credit && d.receivePartial)
-                      amount('Received', d.received, (v) => d.received = v)
-                    else
-                      pair('Received', _rs(paid)),
-                    pair(
-                      'Balance Due',
-                      _rs(d.due(subtotal)),
-                      color: green,
-                      bold: true,
-                    ),
-                  ], color: const Color(0xfff8fafb)),
-                  panel([
-                    if (!d.credit || d.receivePartial) ...[
-                      payment(d.method, (m) => d.method = m),
-                      if (d.secondMethod == null)
-                        TextButton.icon(
-                          onPressed: () => setState(
-                            () => d.secondMethod = d.method == 'Cash'
-                                ? 'Card'
-                                : 'Cash',
-                          ),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add Payment Type'),
-                        )
-                      else ...[
-                        pair(d.method, _rs(paid - d.secondAmount)),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: payment(
-                                d.secondMethod!,
-                                (m) => d.secondMethod = m,
-                              ),
+                                if (widget.onDiscount != null &&
+                                    item['deal'] == null)
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: TextButton.icon(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor:
+                                            _lineDiscount(i).value > 0
+                                            ? green
+                                            : blue,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                        ),
+                                      ),
+                                      onPressed: busy
+                                          ? null
+                                          : () => _editLineDiscount(i),
+                                      icon: const Icon(
+                                        Icons.discount_outlined,
+                                        size: 17,
+                                      ),
+                                      label: Text(
+                                        _lineDiscount(i).value > 0
+                                            ? 'Discount · ${_lineDiscount(i).label}'
+                                            : 'Add discount',
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
-                            IconButton(
-                              onPressed: () =>
-                                  setState(() => d.secondMethod = null),
-                              icon: const Icon(Icons.close),
-                            ),
-                          ],
-                        ),
-                        amount(
-                          'Second amount',
-                          d.secondAmount,
-                          (v) => d.secondAmount = v,
-                        ),
-                      ],
-                    ],
-                    const SizedBox(height: 12),
-                    if (widget.showTransport)
-                      Material(
-                        color: Colors.white,
-                        child: ExpansionTile(
-                          title: const Text('Transportation Details'),
-                          leading: const Icon(
-                            Icons.local_shipping_outlined,
+                          ),
+                      const SizedBox(height: 10),
+                      pair(
+                        'Total Qty  ${qty.toStringAsFixed(qty % 1 == 0 ? 0 : 2)}',
+                        'Subtotal  ${_rs(subtotal)}',
+                        bold: true,
+                      ),
+                      if (!widget.purchase)
+                        InkWell(
+                          onTap: busy ? null : _editTotalDiscount,
+                          child: pair(
+                            'Discount  ${_rs(d.discount)}',
+                            'Tax  ${_rs(d.tax(subtotal))}',
                             color: blue,
                           ),
-                          tilePadding: EdgeInsets.zero,
-                          maintainState: true,
-                          children: [
-                            for (final label in [
-                              'Transport Name',
-                              'Rider Name',
-                              'Delivery Date',
-                              'Delivery Location',
-                              'Contact Number',
-                            ])
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: label == 'Delivery Date'
-                                    ? TextFormField(
-                                        controller: _deliveryDateCtrl,
-                                        readOnly: true,
-                                        onTap: _pickDeliveryDate,
-                                        decoration: InputDecoration(
-                                          labelText: label,
-                                          hintText: 'dd/mm/yyyy',
-                                          border: const OutlineInputBorder(),
-                                          suffixIcon: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (_deliveryDateCtrl
-                                                  .text.isNotEmpty)
-                                                IconButton(
-                                                  tooltip: 'Clear date',
-                                                  icon: const Icon(
-                                                    Icons.close,
-                                                    size: 18,
-                                                  ),
-                                                  onPressed: () => setState(() {
-                                                    _deliveryDateCtrl.clear();
-                                                    d.transport.remove(
-                                                      'Delivery Date',
-                                                    );
-                                                  }),
-                                                ),
-                                              IconButton(
-                                                tooltip: 'Select date',
-                                                icon: const Icon(
-                                                  Icons.calendar_today_outlined,
-                                                  size: 20,
-                                                ),
-                                                onPressed: _pickDeliveryDate,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      )
-                                    : TextFormField(
-                                        initialValue: d.transport[label],
-                                        maxLength: 80,
-                                        keyboardType: label == 'Contact Number'
-                                            ? TextInputType.phone
-                                            : TextInputType.text,
-                                        decoration: InputDecoration(
-                                          labelText: label,
-                                          border: const OutlineInputBorder(),
-                                          counterText: '',
-                                        ),
-                                        onChanged: (value) =>
-                                            d.transport[label] = value.trim(),
-                                      ),
-                              ),
-                          ],
                         ),
-                      ),
-                    TextFormField(
-                      initialValue: d.note,
-                      maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: 'Description',
-                        hintText: 'Add Note',
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (v) => d.note = v,
+                      if (widget.onAddItems != null)
+                        pair(
+                          'Total Count',
+                          '${widget.items.fold<int>(0, (n, r) => n + (r['count'] as int? ?? 0))}',
+                        ),
+                    ],
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: busy
+                                ? null
+                                : widget.onAddItems ??
+                                      () => Navigator.pop(context, true),
+                            icon: const Icon(Icons.add_circle),
+                            label: const Text('Add Items'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: blue,
+                              minimumSize: const Size(0, 48),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (widget.onScan != null) ...[
+                          const SizedBox(width: 10),
+                          IconButton.outlined(
+                            tooltip: 'Scan barcode or QR',
+                            onPressed: busy ? null : widget.onScan,
+                            icon: const Icon(
+                              Icons.qr_code_scanner,
+                              color: blue,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ]),
+                  if (!widget.purchase && widget.items.isNotEmpty)
+                    panel([
+                      const Text(
+                        'Tax, Discount & Charges',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const Divider(height: 24),
+                      TextFormField(
+                        key: ValueKey((d.discount, d.discountChoice?.label)),
+                        readOnly: true,
+                        enabled: !busy,
+                        onTap: _editTotalDiscount,
+                        initialValue:
+                            d.discountChoice?.percent == true && d.discount > 0
+                            ? '${d.discountChoice!.label}  ·  ${_rs(d.discount)}'
+                            : _rs(d.discount),
+                        decoration: saleField('Total discount').copyWith(
+                          prefixIcon: const Icon(
+                            Icons.discount_outlined,
+                            color: blue,
+                          ),
+                          suffixIcon: const Icon(
+                            Icons.keyboard_arrow_down,
+                            color: blue,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (widget.taxEnabled) ...[
+                        amount(
+                          'Tax',
+                          d.taxRate,
+                          (v) => d.taxRate = v,
+                          rate: true,
+                        ),
+                        pair('Tax amount', _rs(d.tax(subtotal))),
+                      ],
+                      for (final e in PrintPreferenceService.labels.entries)
+                        if (d.charges.containsKey(e.key))
+                          amount(
+                            e.value,
+                            d.charges[e.key]!,
+                            (v) => d.charges[e.key] = v,
+                            signed: e.key == 'adjustment',
+                          ),
+                    ]),
+                  if (widget.items.isEmpty && widget.onAddItems != null)
+                    panel([
+                      pair('Total Amount', _rs(0), bold: true),
+                    ], color: const Color(0xfff3f6fa))
+                  else ...[
+                    panel([
+                      pair('Total Amount', _rs(total), bold: true),
+                      if (!widget.purchase && d.credit)
+                        Row(
+                          children: [
+                            Checkbox(
+                              value: d.receivePartial,
+                              onChanged: (v) => setState(() {
+                                d.receivePartial = v!;
+                                d.secondMethod = null;
+                              }),
+                            ),
+                            const Expanded(child: Text('Payment received')),
+                          ],
+                        ),
+                      if (d.credit && d.receivePartial)
+                        amount('Received', d.received, (v) => d.received = v)
+                      else
+                        pair(widget.purchase ? 'Paid' : 'Received', _rs(paid)),
+                      pair(
+                        'Balance Due',
+                        _rs(d.due(subtotal)),
+                        color: green,
+                        bold: true,
+                      ),
+                    ], color: const Color(0xfff8fafb)),
+                    panel([
+                      if (widget.purchase && !d.credit)
+                        pair('Payment type', 'Cash'),
+                      if (!widget.purchase &&
+                          (!d.credit || d.receivePartial)) ...[
+                        payment(d.method, (m) => d.method = m),
+                        if (d.secondMethod == null)
+                          TextButton.icon(
+                            onPressed: () => setState(
+                              () => d.secondMethod = d.method == 'Cash'
+                                  ? 'Card'
+                                  : 'Cash',
+                            ),
+                            icon: const Icon(Icons.add),
+                            label: const Text('Add Payment Type'),
+                          )
+                        else ...[
+                          pair(d.method, _rs(paid - d.secondAmount)),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: payment(
+                                  d.secondMethod!,
+                                  (m) => d.secondMethod = m,
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: () =>
+                                    setState(() => d.secondMethod = null),
+                                icon: const Icon(Icons.close),
+                              ),
+                            ],
+                          ),
+                          amount(
+                            'Second amount',
+                            d.secondAmount,
+                            (v) => d.secondAmount = v,
+                          ),
+                        ],
+                      ],
+                      const SizedBox(height: 12),
+                      if (widget.showTransport)
+                        Material(
+                          color: Colors.white,
+                          child: ExpansionTile(
+                            title: const Text('Transportation Details'),
+                            leading: const Icon(
+                              Icons.local_shipping_outlined,
+                              color: blue,
+                            ),
+                            tilePadding: EdgeInsets.zero,
+                            maintainState: true,
+                            children: [
+                              for (final label in [
+                                'Transport Name',
+                                'Rider Name',
+                                'Delivery Date',
+                                'Delivery Location',
+                                'Contact Number',
+                              ])
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: label == 'Delivery Date'
+                                      ? TextFormField(
+                                          controller: _deliveryDateCtrl,
+                                          readOnly: true,
+                                          onTap: _pickDeliveryDate,
+                                          decoration: saleField(label).copyWith(
+                                            hintText: 'dd/mm/yyyy',
+                                            suffixIcon: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (_deliveryDateCtrl
+                                                    .text
+                                                    .isNotEmpty)
+                                                  IconButton(
+                                                    tooltip: 'Clear date',
+                                                    icon: const Icon(
+                                                      Icons.close,
+                                                      size: 18,
+                                                    ),
+                                                    onPressed: () =>
+                                                        setState(() {
+                                                          _deliveryDateCtrl
+                                                              .clear();
+                                                          d.transport.remove(
+                                                            'Delivery Date',
+                                                          );
+                                                        }),
+                                                  ),
+                                                IconButton(
+                                                  tooltip: 'Select date',
+                                                  icon: const Icon(
+                                                    Icons
+                                                        .calendar_today_outlined,
+                                                    size: 20,
+                                                  ),
+                                                  onPressed: _pickDeliveryDate,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        )
+                                      : TextFormField(
+                                          initialValue: d.transport[label],
+                                          maxLength: 80,
+                                          keyboardType:
+                                              label == 'Contact Number'
+                                              ? TextInputType.phone
+                                              : TextInputType.text,
+                                          decoration: saleField(
+                                            label,
+                                          ).copyWith(counterText: ''),
+                                          onChanged: (value) =>
+                                              d.transport[label] = value.trim(),
+                                        ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      TextFormField(
+                        initialValue: d.note,
+                        maxLines: 3,
+                        decoration: saleField(
+                          'Description',
+                        ).copyWith(hintText: 'Add Note'),
+                        onChanged: (v) => d.note = v,
+                      ),
+                    ]),
+                  ],
                 ],
               ),
             ),
@@ -989,6 +1103,7 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
           color: Colors.white,
           child: SafeArea(
             top: false,
+            minimum: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: Row(
               children: [
                 if (widget.editDate == null)
@@ -1002,7 +1117,9 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                   child: FilledButton(
                     style: FilledButton.styleFrom(
                       backgroundColor: blue,
-                      shape: const RoundedRectangleBorder(),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(13),
+                      ),
                       minimumSize: const Size.fromHeight(54),
                     ),
                     onPressed: busy ? null : () => save(false),

@@ -67,8 +67,8 @@ class _CompanyScreenState extends State<CompanyScreen> {
     _email.text = (company['email'] ?? '').toString();
     _phone.text = (company['phone'] ?? '').toString();
     _address.text = (company['address'] ?? '').toString();
-    _website.text =
-        (company['website'] ?? company['websiteLink'] ?? '').toString();
+    _website.text = (company['website'] ?? company['websiteLink'] ?? '')
+        .toString();
     _tax.text = (company['taxRegistrationNumber'] ?? '').toString();
     _businessType.text = (company['businessType'] ?? '').toString();
     _logoDraft = (company['logo'] ?? '').toString();
@@ -88,6 +88,11 @@ class _CompanyScreenState extends State<CompanyScreen> {
         final listed = await BackendApiService.instance.listMyCompanies(_token);
         if (listed.success) {
           _companies = listed.companies;
+          if (_token.isNotEmpty && listed.companies.isNotEmpty) {
+            await AuthController.instance.applyLocalUser({
+              'companies': [for (final option in listed.companies) option.raw],
+            });
+          }
           if (company.isEmpty) {
             final activeId = AuthController.instance.activeCompanyId;
             for (final c in listed.companies) {
@@ -104,6 +109,16 @@ class _CompanyScreenState extends State<CompanyScreen> {
       }
       if (company.isEmpty) {
         final user = AuthController.instance.currentUser ?? const {};
+        final cachedCompanies = user['companies'];
+        if (cachedCompanies is List && cachedCompanies.isNotEmpty) {
+          _companies = cachedCompanies
+              .whereType<Map>()
+              .map(
+                (raw) => CompanyOption.fromJson(Map<String, dynamic>.from(raw)),
+              )
+              .where((option) => option.id.isNotEmpty)
+              .toList();
+        }
         company = _asMap(user['company']);
         if (company.isEmpty) {
           company = {
@@ -116,6 +131,15 @@ class _CompanyScreenState extends State<CompanyScreen> {
       }
       if (!mounted) return;
       _fillForm(company);
+      // Cache the selected company profile, including its logo, in the
+      // session so the normal profile view works offline.
+      if (_token.isNotEmpty && company.isNotEmpty) {
+        await AuthController.instance.applyLocalUser({
+          'organizationName': company['name'] ?? '',
+          'companyName': company['name'] ?? '',
+          'company': company,
+        });
+      }
       setState(() {
         _company = company;
         _canEdit = canEdit;
@@ -126,6 +150,15 @@ class _CompanyScreenState extends State<CompanyScreen> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<void> _refreshFromCloud() async {
+    if (_loading) return;
+    await _loadData();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Company profile refreshed successfully')),
+    );
   }
 
   Future<void> _pickLogo() async {
@@ -186,14 +219,16 @@ class _CompanyScreenState extends State<CompanyScreen> {
   Future<void> _save() async {
     final name = _name.text.trim();
     if (name.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Company name is required')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Company name is required')));
       return;
     }
     if (_token.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Sign in again to update company details')),
+        const SnackBar(
+          content: Text('Sign in again to update company details'),
+        ),
       );
       return;
     }
@@ -226,40 +261,36 @@ class _CompanyScreenState extends State<CompanyScreen> {
     await AuthController.instance.applyLocalUser({
       'organizationName': saved['name'] ?? name,
       'companyName': saved['name'] ?? name,
-      'company': {
-        ...existingCompany,
-        ...saved,
-        'name': saved['name'] ?? name,
-      },
+      'company': {...existingCompany, ...saved, 'name': saved['name'] ?? name},
     });
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Company details updated')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Company details updated')));
     await _loadData();
   }
 
   Widget _panel(Widget child) => Card(
-        margin: EdgeInsets.zero,
-        color: Colors.white,
-        surfaceTintColor: Colors.white,
-        shadowColor: Colors.black38,
-        elevation: 3,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-        clipBehavior: Clip.antiAlias,
-        child: child,
-      );
+    margin: EdgeInsets.zero,
+    color: Colors.white,
+    surfaceTintColor: Colors.white,
+    shadowColor: Colors.black38,
+    elevation: 3,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
 
   InputDecoration _dec(String label) => InputDecoration(
-        labelText: label,
-        filled: true,
-        fillColor: const Color(0xfff7fbff),
-        labelStyle: const TextStyle(color: _hint, fontSize: 13),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
-          borderSide: BorderSide.none,
-        ),
-      );
+    labelText: label,
+    filled: true,
+    fillColor: const Color(0xfff7fbff),
+    labelStyle: const TextStyle(color: _hint, fontSize: 13),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(9),
+      borderSide: BorderSide.none,
+    ),
+  );
 
   Widget _infoRow(String label, String value) {
     return Padding(
@@ -340,14 +371,15 @@ class _CompanyScreenState extends State<CompanyScreen> {
           if (!_editing)
             IconButton(
               tooltip: 'Refresh',
-              onPressed: _loading ? null : _loadData,
+              onPressed: _loading ? null : _refreshFromCloud,
               icon: const Icon(Icons.refresh_rounded, color: _blue),
             ),
           if (_canEdit && !_editing)
             IconButton(
               tooltip: context.t('Edit company'),
-              onPressed:
-                  _loading ? null : () => setState(() => _editing = true),
+              onPressed: _loading
+                  ? null
+                  : () => setState(() => _editing = true),
               icon: const Icon(Icons.edit_outlined, color: _blue),
             )
           else if (_editing)
@@ -401,8 +433,9 @@ class _CompanyScreenState extends State<CompanyScreen> {
                                         padding: const EdgeInsets.all(4),
                                         decoration: BoxDecoration(
                                           color: _blue,
-                                          borderRadius:
-                                              BorderRadius.circular(999),
+                                          borderRadius: BorderRadius.circular(
+                                            999,
+                                          ),
                                           border: Border.all(
                                             color: Colors.white,
                                             width: 1.5,
@@ -610,8 +643,9 @@ class _CompanyScreenState extends State<CompanyScreen> {
                               ),
                               for (int i = 0; i < _companies.length; i++) ...[
                                 Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 10),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 10,
+                                  ),
                                   child: Row(
                                     children: [
                                       Expanded(
@@ -626,9 +660,7 @@ class _CompanyScreenState extends State<CompanyScreen> {
                                                 color: _ink,
                                               ),
                                             ),
-                                            if (_companies[i]
-                                                .email
-                                                .isNotEmpty)
+                                            if (_companies[i].email.isNotEmpty)
                                               Text(
                                                 _companies[i].email,
                                                 style: const TextStyle(
@@ -640,8 +672,7 @@ class _CompanyScreenState extends State<CompanyScreen> {
                                         ),
                                       ),
                                       _pill(
-                                        _companies[i].id ==
-                                                auth.activeCompanyId
+                                        _companies[i].id == auth.activeCompanyId
                                             ? 'Active'
                                             : _companies[i].posMode,
                                       ),

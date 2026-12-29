@@ -17,128 +17,36 @@ class MasterSyncService extends ChangeNotifier {
   bool get isSyncing => _syncing;
   int get syncedProductsCount => _syncedProductsCount;
 
-  /// Pushes local `PENDING` / `FAILED` / `LOCAL` categories, subcategories,
-  /// and products to the cloud via `/api/pos/sync/master-data/push`.
-  /// Categories first, then products (two passes) so sales can resolve SKUs.
+  /// The server processes categories before products in the same request.
   Future<bool> pushPendingMasterData(String token) async {
-    if (token.isEmpty || !MasterSqliteDb.instance.isOpen) return false;
+    final db = MasterSqliteDb.instance;
+    final company = db.catalogCompany;
+    if (token.isEmpty || !db.isOpen) return false;
     try {
-      Future<bool> pushOnce() async {
-        final pending = await MasterSqliteDb.instance.getPendingMasterData();
-        final cats = pending['categories'] ?? const [];
-        final subs = pending['subcategories'] ?? const [];
-        final prods = pending['products'] ?? const [];
-        if (cats.isEmpty && subs.isEmpty && prods.isEmpty) {
-          return true;
-        }
-
-        debugPrint(
-          '[MasterSync] pushing master pending: '
-          'cats=${cats.length} subs=${subs.length} products=${prods.length}',
-        );
-
-        // Prefer categories/subs first so product categoryId resolves on server.
-        if (cats.isNotEmpty || subs.isNotEmpty) {
-          final catRes = await PosApiService.instance.pushMasterData(token, {
-            'categories': cats,
-            'subcategories': subs,
-            'products': const [],
-          });
-          if (!catRes.success) {
-            debugPrint(
-              '[MasterSync] category push failed: ${catRes.message}',
-            );
-            return false;
-          }
-          final failedCatIds = <String>[];
-          if (catRes.data is Map) {
-            final pushed = (catRes.data as Map)['pushed'];
-            if (pushed is Map && pushed['failed'] is List) {
-              for (final item in pushed['failed'] as List) {
-                if (item is Map) {
-                  final fid = (item['syncId'] ?? item['id'] ?? '').toString();
-                  if (fid.isNotEmpty) failedCatIds.add(fid);
-                }
-              }
-            }
-          }
-          // Mark only categories/subs — products go in the next request.
-          await MasterSqliteDb.instance.markMasterDataSynced(
-            failedIds: failedCatIds,
-            tables: const ['categories', 'subcategories'],
-          );
-        }
-
-        if (prods.isEmpty) return true;
-
-        final prodRes = await PosApiService.instance.pushMasterData(token, {
-          'categories': const [],
-          'subcategories': const [],
-          'products': prods,
-        });
-        if (!prodRes.success) {
-          debugPrint(
-            '[MasterSync] product push failed: ${prodRes.message}',
-          );
-          return false;
-        }
-
-        final failedIds = <String>[];
-        if (prodRes.data is Map) {
-          final pushed = (prodRes.data as Map)['pushed'];
-          if (pushed is Map && pushed['failed'] is List) {
-            for (final item in pushed['failed'] as List) {
-              if (item is Map) {
-                final fid = (item['syncId'] ?? item['id'] ?? '').toString();
-                if (fid.isNotEmpty) failedIds.add(fid);
-                final reason =
-                    (item['reason'] ?? item['message'] ?? '').toString();
-                if (reason.isNotEmpty) {
-                  debugPrint(
-                    '[MasterSync] product push fail '
-                    '${item['syncId'] ?? item['id']}: $reason',
-                  );
-                }
-              }
-            }
-          }
-        }
-
-        await MasterSqliteDb.instance.markMasterDataSynced(
-          failedIds: failedIds,
-          tables: const ['products'],
-        );
-        debugPrint(
-          '[MasterSync] pushed ${cats.length} categories, '
-          '${subs.length} subcategories, ${prods.length} products '
-          '(failed: ${failedIds.length})',
-        );
-        return failedIds.isEmpty;
+      final records = await db.getPendingMasterData(forUpload: true);
+      if (records.values.every((rows) => rows.isEmpty)) return true;
+      final response = await PosApiService.instance.pushMasterData(
+        token,
+        records,
+      );
+      final data = response.data;
+      if (!response.success || data is! Map || data['pushed'] is! Map) {
+        return false;
       }
-
-      final ok = await pushOnce();
-      // Second pass picks up anything still LOCAL/PENDING after category create.
-      if (!ok) {
-        await pushOnce();
-      }
-      final left = await MasterSqliteDb.instance.getPendingMasterData();
-      final remaining = (left['categories']?.length ?? 0) +
-          (left['subcategories']?.length ?? 0) +
-          (left['products']?.length ?? 0);
-      return remaining == 0;
+      if (!db.isOpenForCompany(company)) return false;
+      await db.markMasterDataSynced(records, data['pushed'] as Map);
+      return await db.pendingCatalogCount() == 0;
     } catch (err) {
       debugPrint('[MasterSync] pushPendingMasterData error: $err');
       return false;
     }
   }
 
-  /// Catalog refresh for Get from Cloud: locations + full product catalog.
+  /// Refresh locations and resume the company catalog change feed.
   /// Products keep cloud category / subcategory / supplier assignment, stock
   /// and UOM fields so New Sale can filter and sell correctly.
   Future<Map<String, int>> refreshCatalog(
     String token, {
-    String since = '',
-    bool forceFull = false,
     String? locationId,
   }) async {
     if (token.isEmpty) return const {};
@@ -148,10 +56,10 @@ class MasterSyncService extends ChangeNotifier {
     if (inFlight != null && !inFlight.isCompleted) {
       try {
         await inFlight.future;
-      } catch (_) {/* continue */}
-      if (!forceFull) {
-        return MasterSqliteDb.instance.getCatalogCounts();
+      } catch (_) {
+        /* continue */
       }
+      return MasterSqliteDb.instance.getCatalogCounts();
     }
 
     _syncing = true;
@@ -191,81 +99,121 @@ class MasterSyncService extends ChangeNotifier {
     }
   }
 
+  final received = <String, int>{};
+
   Future<void> _pullProductsFromCloud(String token) async {
-    Map<String, Map<String, String>>? overlay;
-    try {
-      overlay = await MasterSqliteDb.instance.snapshotLocalPosOverlays();
-    } catch (err) {
-      debugPrint('[MasterSync] overlay snapshot failed: $err');
+    const key = 'catalog_versions_product_status_v1';
+    final db = MasterSqliteDb.instance;
+    final company = db.catalogCompany;
+    final api = PosApiService.instance;
+    void checkScope() {
+      if (!db.isOpenForCompany(company)) throw StateError('Company changed');
     }
 
-    // Company-scoped catalog — same as desktop POS. Location overlays can
-    // report 0 while company stock still has qty.
-    final res = await PosApiService.instance.fetchAllProducts(token);
-    if (!res.success) {
+    received.clear();
+    final res = await api.checkCatalog(token, {
+      'cursor': await db.getSyncMeta(key),
+    });
+    checkScope();
+    final data = res.data;
+    if (!res.success || data is! Map || data['nextCursor'] is! String) {
       throw StateError(res.message);
     }
-    final catalog = res.data!;
-    final rows = catalog.active;
-
-    final cats = await MasterSqliteDb.instance.getCategories();
-    final parentById = <String, String>{};
-    for (final c in cats) {
-      final id = (c['id'] ?? '').toString().trim();
-      if (id.isEmpty) continue;
-      final parent = (c['parentId'] ?? c['parent_id'] ?? c['categoryId'] ?? '')
-          .toString()
-          .trim();
-      parentById[id] = (parent.isEmpty || parent.toLowerCase() == 'null')
-          ? ''
-          : parent;
-    }
-
-    final pending = await MasterSqliteDb.instance.getPendingMasterData();
-    final lockedIds = <String>{
-      for (final row in pending['products'] ?? const [])
-        (row['id'] ?? '').toString().trim(),
-    }..removeWhere((id) => id.isEmpty);
-
-    final mapped = <Map<String, dynamic>>[];
-    for (final row in rows) {
-      final item = mapLiveProduct(row, parentById: parentById);
-      if (item == null) continue;
-      final id = item['id'].toString();
-      if (lockedIds.contains(id)) continue;
-      mapped.add(item);
-    }
-
-    const chunk = 200;
-    for (var i = 0; i < mapped.length; i += chunk) {
-      final end = (i + chunk < mapped.length) ? i + chunk : mapped.length;
-      await MasterSqliteDb.instance.upsertProducts(mapped.sublist(i, end));
-      _syncedProductsCount = end;
-      notifyListeners();
-    }
-
-    await MasterSqliteDb.instance.archiveInactiveProducts(catalog.inactive);
-
-    if (overlay != null) {
-      try {
-        await MasterSqliteDb.instance.restoreLocalPosOverlays(overlay);
-      } catch (err) {
-        debugPrint('[MasterSync] overlay restore failed: $err');
+    for (final table in const [
+      'categories',
+      'subcategories',
+      'products',
+      'customers',
+      'suppliers',
+    ]) {
+      final versions = data['changes'][table] as List;
+      if (versions.isEmpty) continue;
+      final suppliers = <String, Map<String, dynamic>>{};
+      final missing = <String, String>{};
+      if (table == 'suppliers') {
+        for (final row in await LocalDb.instance.getSuppliersCache()) {
+          suppliers['${row['id'] ?? row['_id']}'] = row;
+        }
+        for (final v in versions) {
+          final local = suppliers[v[0]];
+          final stamp = DateTime.tryParse('${local?['updatedAt']}');
+          if (stamp?.millisecondsSinceEpoch != v[1]) missing[v[0]] = v[0];
+        }
+      } else {
+        missing.addAll(await db.catalogChanges(table, versions));
+      }
+      final ids = missing.keys.toList();
+      for (var start = 0; start < ids.length; start += 200) {
+        final batch = ids.skip(start).take(200).toList();
+        final result = await api.checkCatalog(token, {
+          'table': table,
+          'ids': batch,
+        });
+        checkScope();
+        if (!result.success || result.data is! List) {
+          throw StateError(result.message);
+        }
+        final cloud = {for (final r in result.data as List) r['id']: r};
+        if (!batch.every(cloud.containsKey)) {
+          throw StateError('Incomplete catalog page');
+        }
+        // A local edit may have been queued during the network request.
+        if (table != 'suppliers') {
+          final active = await db.catalogChanges(
+            table,
+            versions.where((v) => cloud.containsKey(v[0])).toList(),
+          );
+          batch.removeWhere((id) => !active.containsKey(id));
+        }
+        checkScope();
+        final rows = [
+          for (final id in batch)
+            <String, dynamic>{
+              ...Map<String, dynamic>.from(cloud[id] as Map),
+              'id': missing[id],
+              'syncStatus': 'SYNCED',
+            },
+        ];
+        if (table == 'categories') {
+          await db.upsertCategories(rows);
+        } else if (table == 'subcategories') {
+          await db.upsertSubcategories(rows);
+        } else if (table == 'products') {
+          await db.upsertProducts(rows.map((r) => mapLiveProduct(r)!).toList());
+          _syncedProductsCount += rows.length;
+          notifyListeners();
+        } else if (table == 'customers') {
+          await db.deleteCustomersByIds([
+            for (final r in rows)
+              if (r['isDeleted'] == true) r['id'] as String,
+          ]);
+          await db.upsertCustomers(
+            rows.where((r) => r['isDeleted'] != true).toList(),
+          );
+        } else {
+          for (final r in rows) {
+            suppliers[r['id'] as String] = r;
+          }
+        }
+        received[table] = (received[table] ?? 0) + rows.length;
+      }
+      checkScope();
+      if (ids.isNotEmpty && table == 'suppliers') {
+        await LocalDb.instance.saveSuppliersCache(suppliers.values.toList());
+      }
+      if (ids.isNotEmpty && table == 'customers') {
+        await LocalDb.instance.saveCustomersCache(
+          await db.getCustomers(limit: null),
+        );
+      }
+      if (ids.isNotEmpty && table == 'products') {
+        await LocalDb.instance.saveProductsCache(
+          await db.getProducts(limit: -1),
+        );
       }
     }
-
-    try {
-      final stored = await MasterSqliteDb.instance.getProducts(limit: -1);
-      if (stored.isNotEmpty) {
-        await LocalDb.instance.saveProductsCache(stored);
-      }
-    } catch (err) {
-      debugPrint('[MasterSync] products cache save failed: $err');
-    }
-
-    debugPrint(
-      '[MasterSync] products pulled cloud=${rows.length} stored=${mapped.length}',
-    );
+    checkScope();
+    await db.setSyncMeta(key, data['nextCursor'] as String);
   }
 }
 
@@ -311,34 +259,34 @@ Map<String, dynamic>? mapLiveProduct(
   }
 
   final categoryName = (p['categoryName'] ?? _nameOf(p['category'])).toString();
-  final subCategoryName =
-      (p['subCategoryName'] ?? p['subcategoryName'] ?? '').toString();
+  final subCategoryName = (p['subCategoryName'] ?? p['subcategoryName'] ?? '')
+      .toString();
 
   var supplierId = _idOf(p['supplierId']);
   if (supplierId.isEmpty) supplierId = _idOf(p['supplier']);
   final supplierName = (p['supplierName'] ?? _nameOf(p['supplier'])).toString();
 
-  final stock = p['availableStock'] ??
+  final stock =
+      p['availableStock'] ??
       p['currentStock'] ??
       p['companyStock'] ??
       p['locationStock'] ??
       p['stockQuantity'] ??
       0;
   final stockNum = double.tryParse('$stock') ?? 0;
-  final stockUnit =
-      (p['stockUnitName'] ?? p['stockUnit'] ?? p['unit'] ?? 'Pcs').toString();
-  final salesUnit = (p['salesUnitName'] ??
-          p['salesUnit'] ??
-          p['unitName'] ??
-          stockUnit)
+  final stockUnit = (p['stockUnitName'] ?? p['stockUnit'] ?? p['unit'] ?? 'Pcs')
       .toString();
-  final image = (p['mainImage'] ??
-          p['image'] ??
-          (p['images'] is List && (p['images'] as List).isNotEmpty
-              ? (p['images'] as List).first
-              : '') ??
-          '')
-      .toString();
+  final salesUnit =
+      (p['salesUnitName'] ?? p['salesUnit'] ?? p['unitName'] ?? stockUnit)
+          .toString();
+  final image =
+      (p['mainImage'] ??
+              p['image'] ??
+              (p['images'] is List && (p['images'] as List).isNotEmpty
+                  ? (p['images'] as List).first
+                  : '') ??
+              '')
+          .toString();
 
   return {
     ...p,
@@ -370,13 +318,14 @@ Map<String, dynamic>? mapLiveProduct(
     'salesUnit': salesUnit.isEmpty ? stockUnit : salesUnit,
     'purchaseConversionFactor': p['purchaseConversionFactor'] ?? 1,
     'salesConversionFactor': p['salesConversionFactor'] ?? 1,
-    'conversionFactor': p['salesConversionFactor'] ?? p['conversionFactor'] ?? 1,
+    'conversionFactor':
+        p['salesConversionFactor'] ?? p['conversionFactor'] ?? 1,
     'allowFractionalQty': p['allowFractionalQty'] == true,
     'trackInventory': p['trackInventory'] != false,
     'showInPos': p['showInPos'] != false,
     'itemType': (p['itemType'] ?? 'READY_ITEM').toString().toUpperCase(),
     'isActive': p['isActive'] != false,
-    'isDeleted': p['isDeleted'] == true || p['isActive'] == false,
+    'isDeleted': p['isDeleted'] == true,
     'syncId': (p['syncId'] ?? id).toString(),
     'syncStatus': 'SYNCED',
     if (image.trim().isNotEmpty) 'mainImage': image,
