@@ -34,6 +34,12 @@ class PartyStatement {
       : '${ledgerDate(start!.toIso8601String())} – ${ledgerDate(end!.toIso8601String())}';
 
   PartyStatement(this.data, {this.start, this.end}) {
+    if (data['pagination'] != null) {
+      final summary=data['summary'];
+      opening=summary['opening']; debit=summary['debit']; credit=summary['credit'];
+      rows.addAll(List<StatementRow>.from(data['rows']));
+      return;
+    }
     opening = data['opening'];
     final allocated = <String, int>{};
     for (final row in data['rows']) {

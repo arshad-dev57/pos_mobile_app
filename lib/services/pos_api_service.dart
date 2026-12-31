@@ -419,33 +419,46 @@ class PosApiService {
     String token,
   ) async {
     final all = <Map<String, dynamic>>[];
-    for (var page = 1; page <= 100; page += 1) {
+    final ids = <String>{};
+    final company = activeCompanyId;
+    int? expected;
+    for (var page = 1; ; page++) {
       final res = await _api.authRequest(
         token,
         'GET',
-        '/api/warehouse/customers?limit=100&page=$page',
+        '/api/warehouse/customers?sortBy=customerNumber&sortOrder=asc&limit=250&page=$page',
+        companyIdOverride: company,
+        unwrapData: false,
       );
+      if (company.isEmpty || company != activeCompanyId) {
+        return const ApiResponse(success: false, message: 'Select the active company and retry.');
+      }
       if (!res.success) {
-        if (page == 1) {
-          final fallback = await _api.authRequest(
-            token,
-            'GET',
-            '/api/warehouse/customers/search?q=&limit=2000',
-          );
-          return ApiResponse(
-            success: fallback.success,
-            status: fallback.status,
-            message: fallback.message,
-            data: _extractList(fallback.data, key: 'customers'),
-          );
-        }
+        return ApiResponse(success: false, status: res.status, message: res.message);
+      }
+      final body = res.data;
+      final meta = body is Map ? body['pagination'] : null;
+      if (body is! Map || body['data'] is! List || meta is! Map ||
+          meta['page'] != page || meta['total'] is! int || meta['hasNext'] is! bool) {
         break;
       }
-      final rows = _extractList(res.data, key: 'customers');
-      all.addAll(rows);
-      if (rows.length < 100) break;
+      expected ??= meta['total'] as int;
+      if (meta['total'] != expected) break;
+      for (final row in body['data'] as List) {
+        final balance = row is Map ? double.tryParse('${row['balance']}') : null;
+        if (row is! Map || row['id'] is! String || !ids.add(row['id']) ||
+            balance == null || !balance.isFinite ||
+            (row['companyId'] != null && row['companyId'] != company)) {
+          return const ApiResponse(success: false, message: 'Invalid customer or missing API balance.');
+        }
+        all.add({...Map<String, dynamic>.from(row), 'accountBalance': balance});
+      }
+      if (meta['hasNext'] == false && all.length == expected) {
+        return ApiResponse(success: true, data: all);
+      }
+      if (meta['hasNext'] != true || all.length >= expected || (body['data'] as List).isEmpty) break;
     }
-    return ApiResponse(success: true, data: all);
+    return const ApiResponse(success: false, message: 'Incomplete customer list. Please retry.');
   }
 
   Future<ApiResponse<dynamic>> searchCustomers(
@@ -457,6 +470,13 @@ class PosApiService {
     'GET',
     '/api/warehouse/customers/search?q=${Uri.encodeQueryComponent(q)}&limit=$limit',
   );
+
+  Future<ApiResponse<dynamic>> customerPage(String token, int page, String search,
+      String filter) => _api.authRequest(token, 'GET', '/api/warehouse/customers${_qs({
+        'page': page, 'limit': 20, 'search': search, 'sortBy':'name', 'sortOrder':'asc',
+        if (filter=='owes') 'balanceFilter':'receivable',
+        if (filter=='points') 'pointsOnly':true,
+      })}', unwrapData:false);
 
   Future<ApiResponse<dynamic>> createCustomer(
     String token,
@@ -695,10 +715,11 @@ class PosApiService {
     String kind,
     String id,
     String version,
+    [Map<String,dynamic>? pageQuery]
   ) => _api.authRequest(
     token,
     'GET',
-    '/api/pos/ledger/$kind/${Uri.encodeComponent(id)}?version=$version',
+    '/api/pos/ledger/$kind/${Uri.encodeComponent(id)}${_qs(pageQuery ?? {'version':version})}',
   );
 
   Future<ApiResponse<dynamic>> checkCatalog(

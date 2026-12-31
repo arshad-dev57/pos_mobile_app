@@ -2,6 +2,15 @@ import 'package:bisonstechs_pos_mobile/core/utils/customer_credit.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('cloud ledger replaces stale openings by customer ID, including zero', () {
+    final rows = withCustomerCredit([
+      {'id': 'uni', 'name': 'Same name', 'outstandingBalance': 0},
+      {'id': 'other', 'name': 'Same name', 'outstandingBalance': 2000},
+    ], [
+      {'customerId': 'uni', 'refunded': 50},
+    ], bases: {'uni': 2000, 'other': 0});
+    expect(rows.map((r) => r['accountBalance']), [1950, 0]);
+  });
   test('partial credit, repeated confirmation, edit, refund and void', () {
     final customers = <CreditRow>[
       {'id': 'a', 'outstandingBalance': 50},

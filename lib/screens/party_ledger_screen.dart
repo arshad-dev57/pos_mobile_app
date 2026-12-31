@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
@@ -40,6 +41,8 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
   String? error;
   bool busy = false;
   String query = '';
+  int page=1, revision=0;
+  Timer? searchTimer;
   final _searchController = TextEditingController();
   final expanded = <Object>{};
 
@@ -162,26 +165,29 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
 
   @override
   void dispose() {
+    searchTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   Future<void> load() async {
-    if (busy) return;
+    final request=++revision;
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      final next = await PosDataService.instance.partyStatement(
-        widget.kind,
-        widget.id,
-      );
-      if (mounted) setState(() => data = next);
+      final end=range?.end;
+      final next = await PosDataService.instance.partyStatementPage(widget.kind,widget.id,{
+        'page':page,'limit':20,'search':query,
+        'from':range?.start.toUtc().toIso8601String(),
+        if(end!=null) 'until':DateTime(end.year,end.month,end.day+1).toUtc().toIso8601String(),
+      });
+      if (mounted && request==revision) setState(() {data=next;page=next['pagination']['page'];});
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted && request==revision) setState(() => error = e.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && request==revision) setState(() => busy = false);
     }
   }
 
@@ -191,6 +197,9 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     final origin = box.localToGlobal(Offset.zero) & box.size;
     setState(() => busy = true);
     try {
+      if (s.data['pagination'] != null) {
+        s=PartyStatement(await PosDataService.instance.partyStatement(widget.kind,widget.id),start:s.start,end:s.end);
+      }
       final bytes = await s.pdf();
       if (!mounted) return;
       if (action == 'Print') {
@@ -240,6 +249,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     final opening = balance - (statement.customer ? 1 : -1) * (debit - credit);
     final selected = PartyStatement({
       ...statement.data,
+      'pagination':null,
       'opening': opening,
       'rows': [row],
     });
@@ -247,6 +257,15 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
   }
 
   Future<void> payment(PartyStatement s, [StatementRow? sale]) async {
+    if (sale == null && range != null) {
+      try {
+        s = PartyStatement(await PosDataService.instance.partyStatementPage(widget.kind,widget.id,{'page':1}));
+      } catch (e) {
+        if (mounted) _toast('Could not load current balance: $e');
+        return;
+      }
+      if (!mounted) return;
+    }
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => PartyPaymentScreen(
@@ -280,6 +299,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     );
     if (mounted && to != null) {
       setState(() => range = DateTimeRange(start: from, end: to));
+      page=1; await load();
     }
   }
 
@@ -299,6 +319,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
         _ => null,
       };
     });
+    page=1;load();
   }
 
   /// Lets the user pick how to send on WhatsApp — PDF document or images.
@@ -422,19 +443,8 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
   }
 
   Widget _list(PartyStatement s) {
-    final rows = s.rows
-        .where(
-          (r) => [
-            r['label'],
-            r['reference'],
-            for (final item
-                in (r['items'] as List? ?? const []).whereType<Map>())
-              item['name'],
-          ].join(' ').toLowerCase().contains(query),
-        )
-        .toList()
-        .reversed
-        .toList();
+    final rows=s.rows.reversed.toList();
+    final meta=s.data['pagination'];
     return RefreshIndicator(
       onRefresh: load,
       child: ListView.builder(
@@ -444,7 +454,13 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
         itemBuilder: (_, i) {
           if (i == 0) {
             return Column(
-              children: [_summary(s), const SizedBox(height: 10), _search(s)],
+              children: [_summary(s), const SizedBox(height: 10), _search(s),
+                Row(mainAxisAlignment:MainAxisAlignment.center,children:[
+                  IconButton(tooltip:'Previous page',icon:const Icon(Icons.chevron_left),onPressed:busy || page<=1 ? null : (){page--;load();}),
+                  Text("Page $page of ${meta['pages']} · ${meta['total']} entries"),
+                  IconButton(tooltip:'Next page',icon:const Icon(Icons.chevron_right),onPressed:busy || meta['hasNext']!=true ? null : (){page++;load();}),
+                ]),
+              ],
             );
           }
           if (rows.isEmpty) {
@@ -606,8 +622,10 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
             Expanded(
               child: TextField(
                 controller: _searchController,
-                onChanged: (value) =>
-                    setState(() => query = value.trim().toLowerCase()),
+                onChanged: (value) {
+                  query=value.trim(); page=1; searchTimer?.cancel();
+                  searchTimer=Timer(const Duration(milliseconds:220),load);
+                },
                 style: const TextStyle(fontSize: 13),
                 decoration: const InputDecoration(
                   hintText: 'Search transactions',
@@ -643,7 +661,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
             visualDensity: VisualDensity.compact,
             label: Text(statement.period),
             deleteButtonTooltipMessage: 'Clear date filter',
-            onDeleted: () => setState(() => range = null),
+            onDeleted: () => _filterDates('all'),
           ),
         ),
     ],

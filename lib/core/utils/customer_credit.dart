@@ -4,8 +4,9 @@ double _amount(dynamic value) => double.tryParse('$value') ?? 0;
 
 List<CreditRow> withCustomerCredit(
   List<CreditRow> customers,
-  List<CreditRow> invoices,
-) {
+  List<CreditRow> invoices, {
+  Map bases = const {},
+}) {
   final byCustomer = <String, List<CreditRow>>{};
   for (final row in invoices) {
     (byCustomer['${row['customerId']}'] ??= []).add(row);
@@ -14,7 +15,8 @@ List<CreditRow> withCustomerCredit(
     final entries =
         byCustomer['${row['id'] ?? row['_id']}'] ?? const <CreditRow>[];
     final opening = _amount(
-      row['outstandingBalance'] ??
+      bases[row['id'] ?? row['_id']] ??
+          row['outstandingBalance'] ??
           row['accountBalance'] ??
           row['receivableAmount'] ??
           row['openingReceivable'],

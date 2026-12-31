@@ -1,7 +1,7 @@
 import 'package:uuid/uuid.dart';
 import 'sell_screen.dart';
 import 'party_ledger_screen.dart';
-import '../core/utils/party_search.dart';
+import 'dart:async';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/optical_customer_form.dart';
@@ -250,6 +250,16 @@ class _CustomersScreenState extends State<CustomersScreen> {
   bool _searching = false;
   bool _openingParty = false;
   bool _loadingCustomers = true;
+  String? _loadError;
+  int _loadRevision = 0;
+  int _page=1, _pages=1, _total=0;
+  Timer? _searchTimer;
+  void _changeSearch(String value) {
+    _search=value.trim();
+    _page=1;
+    _searchTimer?.cancel();
+    _searchTimer=Timer(const Duration(milliseconds:220),_loadCustomers);
+  }
 
   static const _ink = Color(0xff393c50),
       _hint = Color(0xff797f95),
@@ -257,7 +267,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
   static const _filters = {
     'all': 'All',
     'owes': 'Owes',
-    'credit': 'Credit',
     'points': 'Points',
   };
 
@@ -269,23 +278,32 @@ class _CustomersScreenState extends State<CustomersScreen> {
     _loadCustomers();
   }
 
-  Future<void> _loadCustomers({bool forceRefresh = false}) async {
+  Future<void> _loadCustomers() async {
+    final revision = ++_loadRevision;
     final List<Map<String, dynamic>> rows;
     try {
-      rows = await PosDataService.instance.loadCustomers(
-        limit: null,
-        refreshCredit: true,
-        forceRefresh: forceRefresh,
-      );
-    } catch (_) {
-      if (mounted) {
-        setState(() => _loadingCustomers = false);
-        _toast('Could not load customers. Pull down to retry.');
+      final body = await PosDataService.instance.liveCustomerPage(_page,_search,widget.receivablesOnly?'owes':_filter);
+      if (!mounted || revision != _loadRevision) return;
+      rows=List<Map<String,dynamic>>.from(body['data']);
+      _total=body['pagination']['total'] as int;
+      _pages=(_total+19)~/20;
+      if (_pages<1) _pages=1;
+      if (_page>_pages) {_page=_pages;return _loadCustomers();}
+    } catch (e) {
+      if (mounted && revision == _loadRevision) {
+        setState(() {
+          _customers.clear();
+          _selected = null;
+          _loadingCustomers = false;
+          _loadError = 'Live customer balances unavailable. $e';
+        });
+        _detailRev.value++;
       }
       return;
     }
-    if (!mounted) return;
+    if (!mounted || revision != _loadRevision) return;
     setState(() {
+      _loadError = null;
       _loadingCustomers = false;
       _customers
         ..clear()
@@ -304,7 +322,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
               customerNumber: (c['customerNumber'] ?? '').toString(),
               creditLimit: double.tryParse('${c['creditLimit'] ?? 0}') ?? 0,
               creditPolicy: (c['creditPolicy'] ?? 'WARN').toString(),
-              points: double.tryParse('${c['points'] ?? 0}') ?? 0,
+              points: double.tryParse('${c['loyaltyPoints'] ?? c['points'] ?? 0}') ?? 0,
               storeCredit: double.tryParse('${c['storeCredit'] ?? 0}') ?? 0,
               activity: [
                 for (final inv in (c['posCreditInvoices'] as List? ?? const []).whereType<Map>())
@@ -326,43 +344,27 @@ class _CustomersScreenState extends State<CustomersScreen> {
                   ) ??
                   0,
               totalSpent: double.tryParse('${c['totalSpent'] ?? 0}') ?? 0,
-              visits: int.tryParse('${c['visits'] ?? 0}') ?? 0,
+              visits: int.tryParse('${c['totalOrders'] ?? c['visits'] ?? 0}') ?? 0,
               opticalProfile: c['opticalProfile'] is Map
                   ? Map<String, dynamic>.from(c['opticalProfile'] as Map)
                   : null,
             ),
           ),
         );
+      _selected = _customers.where((row) => row.id == _selected?.id).firstOrNull;
     });
+    _detailRev.value++;
   }
 
   @override
   void dispose() {
+    _searchTimer?.cancel();
     _searchCtrl.dispose();
     _detailRev.dispose();
     super.dispose();
   }
 
-  List<PosCustomer> get _visible {
-    final search = PartySearch(_search);
-    final optical = AuthController.instance.isOpticalPos;
-    return _customers.where((r) {
-      final b = r;
-      if ((widget.receivablesOnly || _filter == 'owes') &&
-          b.accountBalance <= 0.009) {
-        return false;
-      }
-      if (_filter == 'credit' && b.storeCredit <= 0.009) return false;
-      if (_filter == 'points' && b.points <= 0) return false;
-      if (_search.isEmpty) return true;
-      return search.matches([
-        r.name, r.email, r.companyName, r.customerNumber, r.taxId, r.notes,
-        if (optical) OpticalCustomerFormState.summary(r.opticalProfile),
-        if (optical) r.opticalProfile?['doctorName'],
-        ...r.extraSearchFields,
-      ], phones: [r.phone, ...r.extraPhones]);
-    }).toList();
-  }
+  List<PosCustomer> get _visible => _customers;
 
   void _toast(String msg) {
     if (!mounted) return;
@@ -382,15 +384,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
   double get _receivablesTotal => _customers
       .where((customer) => customer.accountBalance > 0.009)
       .fold(0.0, (sum, customer) => sum + customer.accountBalance);
-
-  int _filterCount(String key) {
-    if (key == 'owes') return _owingCount;
-    if (key == 'credit') {
-      return _customers.where((c) => c.storeCredit > 0.009).length;
-    }
-    if (key == 'points') return _customers.where((c) => c.points > 0).length;
-    return _customers.length;
-  }
 
   Widget _panel(Widget child) => Card(
     margin: EdgeInsets.zero,
@@ -434,7 +427,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                         : Icons.radio_button_unchecked,
                   ),
                   title: Text(e.value),
-                  trailing: Text('${_filterCount(e.key)}'),
+                  trailing: e.key==_filter ? Text('$_total') : null,
                   onTap: () => Navigator.pop(ctx, e.key),
                 ),
             ],
@@ -444,6 +437,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     );
     if (!mounted || choice == null || choice == _filter) return;
     setState(() => _filter = choice);
+    _page=1; await _loadCustomers();
   }
 
   // ── Build ───────────────────────────────────────────────────────────
@@ -464,8 +458,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                   ? TextField(
                       controller: _searchCtrl,
                       autofocus: true,
-                      onChanged: (v) =>
-                          setState(() => _search = v.trim().toLowerCase()),
+                      onChanged: _changeSearch,
                       decoration: const InputDecoration(
                         hintText: 'Name, phone, email or customer no.',
                         hintStyle: TextStyle(fontSize: 14),
@@ -489,7 +482,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                   onPressed: () {
                     if (_searching) {
                       _searchCtrl.clear();
-                      _search = '';
+                      _changeSearch('');
                     }
                     setState(() => _searching = !_searching);
                   },
@@ -543,8 +536,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       Expanded(
                         child: TextField(
                           controller: _searchCtrl,
-                          onChanged: (v) =>
-                              setState(() => _search = v.trim().toLowerCase()),
+                          onChanged: _changeSearch,
                           decoration: const InputDecoration(
                             hintText: 'Search Parties',
                             border: InputBorder.none,
@@ -569,13 +561,18 @@ class _CustomersScreenState extends State<CustomersScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                 child: Text(
-                  '$_owingCount ${_owingCount == 1 ? 'customer' : 'customers'} · ${_pkr(_receivablesTotal)} due',
+                  '$_owingCount ${_owingCount == 1 ? 'customer' : 'customers'} · ${_pkr(_receivablesTotal)} due on this page',
                   style: const TextStyle(
                     color: _ink,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
+            Row(mainAxisAlignment:MainAxisAlignment.center,children:[
+              IconButton(tooltip:'Previous page',icon:const Icon(Icons.chevron_left),onPressed:_page<=1?null:(){_page--;_loadCustomers();}),
+              Text('Page $_page of $_pages · $_total customers'),
+              IconButton(tooltip:'Next page',icon:const Icon(Icons.chevron_right),onPressed:_page>=_pages?null:(){_page++;_loadCustomers();}),
+            ]),
             Expanded(
               child: _wide && !widget.accountList
                   ? _tabletBody()
@@ -609,18 +606,18 @@ class _CustomersScreenState extends State<CustomersScreen> {
     }
     if (rows.isEmpty) {
       return RefreshIndicator(
-        onRefresh: () => _loadCustomers(forceRefresh: true),
+        onRefresh: _loadCustomers,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           children: [
             Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                _search.isNotEmpty
+                _loadError ?? (_search.isNotEmpty
                     ? 'No matching customers.'
                     : widget.receivablesOnly
                     ? 'No customers with an outstanding balance.'
-                    : 'No customers found.',
+                    : 'No customers found.'),
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: CustColors.muted),
               ),
@@ -630,7 +627,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
       );
     }
     return RefreshIndicator(
-      onRefresh: () => _loadCustomers(forceRefresh: true),
+      onRefresh: _loadCustomers,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -808,8 +805,12 @@ class _CustomersScreenState extends State<CustomersScreen> {
               Expanded(
                 child: ValueListenableBuilder<int>(
                   valueListenable: _detailRev,
-                  builder: (_, _, _) =>
-                      _detailBody(_selected?.id == c.id ? _selected! : c),
+                  builder: (_, _, _) {
+                    final live = _customers.where((row) => row.id == c.id).firstOrNull;
+                    return live == null
+                        ? Center(child: Text(_loadError ?? 'Customer no longer available.'))
+                        : _detailBody(live);
+                  },
                 ),
               ),
             ],
@@ -1370,6 +1371,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final opticalKey = GlobalKey<OpticalCustomerFormState>();
     var policy = c?.creditPolicy ?? 'WARN';
     String? error;
+    var savingCustomer = false;
 
     await showModalBottomSheet(
       context: context,
@@ -1674,7 +1676,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                         Expanded(
                           flex: 2,
                           child: ElevatedButton(
-                            onPressed: () {
+                            onPressed: savingCustomer ? null : () async {
                               final name = nameCtrl.text.trim();
                               if (name.isEmpty) {
                                 setSheet(
@@ -1711,65 +1713,26 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                 'customerNumber': previewNumber,
                                 'opticalProfile': ?opticalProfile,
                               };
-                              if (isNew) {
-                                final id =
-                                    'c${DateTime.now().millisecondsSinceEpoch}';
-                                setState(() {
-                                  _customers.insert(
-                                    0,
-                                    PosCustomer(
-                                      id: id,
-                                      name: name,
-                                      phone: phoneCtrl.text.trim(),
-                                      email: emailCtrl.text.trim(),
-                                      companyName: companyCtrl.text.trim(),
-                                      taxId: taxCtrl.text.trim(),
-                                      notes: isOptical
-                                          ? notesCtrl.text.trim()
-                                          : '',
-                                      customerNumber: previewNumber,
-                                      creditLimit: limit,
-                                      creditPolicy: policy,
-                                      accountBalance: receivable,
-                                      receivableAmount: receivable,
-                                      opticalProfile: opticalProfile,
-                                    ),
-                                  );
-                                  _selected = _customers.first;
-                                });
-                                PosDataService.instance.createCustomer({
-                                  'id': id,
-                                  ...payload,
-                                });
-                              } else {
-                                final target = c;
-                                setState(() {
-                                  target.name = name;
-                                  target.phone = phoneCtrl.text.trim();
-                                  target.email = emailCtrl.text.trim();
-                                  target.companyName = companyCtrl.text.trim();
-                                  target.taxId = taxCtrl.text.trim();
-                                  target.notes = isOptical
-                                      ? notesCtrl.text.trim()
-                                      : target.notes;
-                                  target.creditLimit = limit;
-                                  target.creditPolicy = policy;
-                                  target.accountBalance += receivable - target.receivableAmount;
-                                  target.receivableAmount = receivable;
-                                  if (opticalProfile != null) {
-                                    target.opticalProfile = opticalProfile;
-                                  }
-                                });
-                                PosDataService.instance.updateCustomer(
-                                  target.id,
-                                  {'id': target.id, ...payload},
-                                );
-                                _detailRev.value++;
+                              setSheet(() => savingCustomer = true);
+                              try {
+                                final service = PosDataService.instance;
+                                final result = isNew
+                                    ? await service.createCustomer(payload)
+                                    : await service.updateCustomer(c.id, payload);
+                                if (!mounted || !ctx.mounted) return;
+                                if (!result.success) throw StateError(result.message);
+                                Navigator.pop(ctx);
+                                _toast(result.message.isNotEmpty ? result.message :
+                                    (isNew ? 'Customer created' : 'Customer updated'));
+                                await _loadCustomers();
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  setSheet(() {
+                                    savingCustomer = false;
+                                    error = e.toString();
+                                  });
+                                }
                               }
-                              Navigator.pop(ctx);
-                              _toast(
-                                isNew ? 'Customer created' : 'Customer updated',
-                              );
                             },
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xff146bb5),
@@ -2044,27 +2007,13 @@ class _CustomersScreenState extends State<CustomersScreen> {
                               return;
                             }
                             if (!mounted || !ctx.mounted) return;
+                            Navigator.pop(ctx);
+                            _toast('Payment saved');
+                            await _loadCustomers();
+                            return;
                           }
                           setState(() {
-                            if (kind == 'PAYMENT') {
-                              final amt =
-                                  double.tryParse(amountCtrl.text.trim()) ?? 0;
-                              if (amt <= 0) return;
-                              c.accountBalance = (c.accountBalance - amt).clamp(
-                                0,
-                                double.infinity,
-                              );
-                              c.activity.insert(
-                                0,
-                                CustLedger(
-                                  date: DateTime.now(),
-                                  label: 'Payment received',
-                                  reference: note,
-                                  kind: 'ACCOUNT',
-                                  amount: -amt,
-                                ),
-                              );
-                            } else if (kind == 'CREDIT') {
+                            if (kind == 'CREDIT') {
                               final amt =
                                   double.tryParse(amountCtrl.text.trim()) ?? 0;
                               if (amt <= 0) return;

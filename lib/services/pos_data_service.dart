@@ -196,14 +196,9 @@ class PosDataService {
           _sqlite.isOpenForCompany(company) &&
           company == _api.activeCompanyId) {
         await _sqlite.setSyncMeta(_creditKey, jsonEncode(data['invoices']));
-        if (data['baseBalances'] is Map) {
-          await _sqlite.setSyncMeta('customer_base_balances', jsonEncode(data['baseBalances']));
-        }
-        if (data['legacyBalances'] is Map) {
-          await _sqlite.setSyncMeta(
-            'customer_legacy_balances_v1',
-            jsonEncode(data['legacyBalances']),
-          );
+        final bases = data['baseBalances'] ?? data['legacyBalances'];
+        if (bases is Map) {
+          await _sqlite.setSyncMeta('customer_base_balances', jsonEncode(bases));
         }
         if (data['payments'] is List && _sqlite.isOpenForCompany(company)) {
           await _sqlite.setSyncMeta(
@@ -244,6 +239,25 @@ class PosDataService {
     ).length;
   }
 
+  Future<Map<String,dynamic>> liveCustomerPage(int page,String search,String filter) async {
+    final company=_api.activeCompanyId;
+    final token=await _token();
+    if(company.isEmpty || company!=_api.activeCompanyId || token.isEmpty) throw StateError('Sign in to a company.');
+    final res=await _api.customerPage(token,page,search,filter);
+    if(!res.success || company!=_api.activeCompanyId) throw StateError(res.message);
+    final body=res.data;
+    if(body is! Map || body['pagination']?['page']!=page || body['data'] is! List ||
+        (body['data'] as List).length>20 || (body['data'] as List).any((r) =>
+        r is! Map || r['id'] is! String || (r['companyId'] != null && r['companyId'] != company) ||
+        double.tryParse('${r['balance']}')?.isFinite != true)) {
+      throw StateError('Invalid customer page.');
+    }
+    return {'pagination':body['pagination'],'data':[
+      for(final row in body['data']) {...Map<String,dynamic>.from(row),
+        'accountBalance':double.parse('${row['balance']}')},
+    ]};
+  }
+
   Future<List<Map<String, dynamic>>> loadCustomers({
     String query = '',
     int? limit = 200,
@@ -269,7 +283,7 @@ class PosDataService {
               await _sqlite.getSyncMeta('customer_legacy_balances_v1') ?? '{}',
             )
             as Map;
-    final base = jsonDecode(await _sqlite.getSyncMeta('customer_base_balances') ?? 'null') as Map?;
+    final base = jsonDecode(await _sqlite.getSyncMeta('customer_base_balances') ?? 'null') as Map? ?? legacyBalances;
     final receipts = <String, CreditRow>{};
     for (final r
         in jsonDecode(await _sqlite.getSyncMeta('pos_receipts') ?? '[]')
@@ -303,25 +317,7 @@ class PosDataService {
     if (scope != _api.activeCompanyId) return [];
     final local = await _sqlite.getCustomers(query: query, limit: limit);
     List<Map<String, dynamic>> addLegacy(List<Map<String, dynamic>> rows) =>
-        withCustomerCredit([
-          for (final row in rows)
-            if (base?.containsKey(row['id'] ?? row['_id']) == true)
-              {...row, 'outstandingBalance': base![row['id'] ?? row['_id']]}
-            else row,
-        ], credits).map((row) {
-          if (base != null) return row;
-          final legacy =
-              double.tryParse(
-                '${legacyBalances[row['id'] ?? row['_id']] ?? 0}',
-              ) ??
-              0;
-          final current = double.tryParse('${row['accountBalance'] ?? 0}') ?? 0;
-          return {
-            ...row,
-            'accountBalance':
-                ((current * 100).round() + (legacy * 100).round()) / 100,
-          };
-        }).toList();
+        withCustomerCredit(rows, credits, bases: base);
     if (local.isNotEmpty) return addLegacy(local);
     final term = query.trim().toLowerCase();
     if (term.isNotEmpty &&
@@ -2108,6 +2104,18 @@ class PosDataService {
     );
     if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed');
     return {...data, 'rows': rows, 'offline': !res.success};
+  }
+
+  Future<Map<String,dynamic>> partyStatementPage(String kind,String id,Map<String,dynamic> query) async {
+    final company=_api.activeCompanyId;
+    final token=await _token();
+    if(company.isEmpty || company!=_api.activeCompanyId || token.isEmpty) throw StateError('Select the active company.');
+    final res=await _api.partyLedger(token,kind,id,'',query);
+    if (!res.success || company!=_api.activeCompanyId) throw StateError(res.message);
+    if(res.data?['party']?['id']!=id || res.data?['pagination']==null) {
+      throw StateError('Paged ledger unavailable. Update the backend.');
+    }
+    return Map<String,dynamic>.from(res.data);
   }
 
   Future<void> recordPartyPayment(
