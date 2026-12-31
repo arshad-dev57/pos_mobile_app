@@ -53,6 +53,7 @@ String _when(DateTime d) {
 class HeldItem {
   final String name;
   final String sku;
+  final String description;
   final double qty;
   final double unitPrice;
   final String? productId;
@@ -64,6 +65,7 @@ class HeldItem {
   const HeldItem({
     required this.name,
     this.sku = '',
+    this.description = '',
     required this.qty,
     required this.unitPrice,
     this.productId,
@@ -80,6 +82,7 @@ class HeldItem {
     return HeldItem(
       name: (item['name'] ?? 'Item').toString(),
       sku: (item['sku'] ?? '').toString(),
+      description: (item['description'] ?? '').toString(),
       productId: item['productId']?.toString(),
       qty: double.tryParse('${item['quantity'] ?? item['qty'] ?? 1}') ?? 1,
       unitPrice:

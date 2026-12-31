@@ -58,6 +58,8 @@
 	<string>Camera access is required to scan product barcodes and QR codes and take product or category photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Photo library access is required to choose product and category images.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Contacts access is required to pick a customer's name and phone number when creating a customer.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

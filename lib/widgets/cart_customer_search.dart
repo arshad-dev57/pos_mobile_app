@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter_contacts/flutter_contacts.dart';
 
 class CartCustomerSearch extends StatefulWidget {
   const CartCustomerSearch({
@@ -226,9 +227,61 @@ class _CustomerSheet extends StatefulWidget {
 class _CustomerSheetState extends State<_CustomerSheet> {
   final form = GlobalKey<FormState>();
   static const blue = Color(0xFF0075CE);
+  final nameCtrl = TextEditingController();
+  final phoneCtrl = TextEditingController();
   String name = '', phone = '';
   String? error;
   bool saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final number = RegExp(r'^\+?[\d ()-]+$').hasMatch(widget.query);
+    nameCtrl.text = number || widget.query.contains('@') ? '' : widget.query;
+    phoneCtrl.text = number ? widget.query : '';
+  }
+
+  @override
+  void dispose() {
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> pickContact() async {
+    try {
+      var status = await FlutterContacts.permissions.check(PermissionType.read);
+      if (status != PermissionStatus.granted &&
+          status != PermissionStatus.limited) {
+        status = await FlutterContacts.permissions.request(PermissionType.read);
+      }
+      if (status != PermissionStatus.granted &&
+          status != PermissionStatus.limited) {
+        setState(
+          () => error = 'Contacts permission is needed to pick a contact.',
+        );
+        return;
+      }
+      final contact = await FlutterContacts.native.showPicker(
+        properties: {ContactProperty.phone},
+      );
+      if (contact == null || !mounted) return;
+      final number = contact.phones
+          .map(
+            (p) => (p.normalizedNumber?.isNotEmpty ?? false)
+                ? p.normalizedNumber!
+                : p.number,
+          )
+          .firstWhere((v) => v.trim().isNotEmpty, orElse: () => '');
+      setState(() {
+        if ((contact.displayName ?? '').trim().isNotEmpty) {
+          nameCtrl.text = contact.displayName!.trim();
+        }
+        if (number.isNotEmpty) phoneCtrl.text = number;
+        error = null;
+      });
+    } catch (_) {}
+  }
 
   Future<void> save() async {
     if (saving || !form.currentState!.validate()) return;
@@ -265,7 +318,6 @@ class _CustomerSheetState extends State<_CustomerSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final number = RegExp(r'^\+?[\d ()-]+$').hasMatch(widget.query);
     return PopScope(
       canPop: !saving,
       child: Padding(
@@ -309,21 +361,38 @@ class _CustomerSheetState extends State<_CustomerSheet> {
                     ],
                   ),
                   const SizedBox(height: 20),
-                  TextFormField(
-                    initialValue: number || widget.query.contains('@')
-                        ? ''
-                        : widget.query,
-                    textCapitalization: TextCapitalization.words,
-                    textInputAction: TextInputAction.next,
-                    decoration: field('Customer name', Icons.person_outline),
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? 'Enter customer name'
-                        : null,
-                    onSaved: (v) => name = v!.trim(),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: nameCtrl,
+                          textCapitalization: TextCapitalization.words,
+                          textInputAction: TextInputAction.next,
+                          decoration: field(
+                            'Customer name',
+                            Icons.person_outline,
+                          ),
+                          validator: (v) => v == null || v.trim().isEmpty
+                              ? 'Enter customer name'
+                              : null,
+                          onSaved: (v) => name = v!.trim(),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: 'Pick from contacts',
+                        onPressed: saving ? null : pickContact,
+                        icon: const Icon(
+                          Icons.contacts_outlined,
+                          color: blue,
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 16),
                   TextFormField(
-                    initialValue: number ? widget.query : '',
+                    controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
                     decoration: field('Phone number', Icons.phone_outlined),
                     validator: (v) {

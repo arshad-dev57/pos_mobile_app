@@ -2,15 +2,13 @@ class AppConfig {
   AppConfig._();
 
   static const String localApiUrl = 'http://localhost:5000';
-  static const String liveApiUrl =
-      'https://accountbackend-production-eaf5.up.railway.app';
+  static const String liveApiUrl = 'https://accountbackend-production-eaf5.up.railway.app';
   static const String defaultApiUrl = liveApiUrl;
 
   static const String _envApiUrl = String.fromEnvironment(
     'API_URL',
     defaultValue: '',
   );
-
   static String stripSlash(String? url) {
     final raw = (url ?? '').trim();
     return raw.replaceAll(RegExp(r'/+$'), '');
@@ -28,11 +26,9 @@ class AppConfig {
         return stripSlash(uri.replace(scheme: 'http').toString());
       }
     } catch (_) {
-      // Keep as-is if unparseable
     }
     return raw;
   }
-
   static String resolveApiUrl() {
     final fromEnv = normalizeLocalApiUrl(_envApiUrl);
     if (fromEnv.isNotEmpty) return fromEnv;

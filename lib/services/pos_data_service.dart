@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as path;
@@ -45,7 +46,8 @@ class PosDataService {
     List<String>? categoryIds,
     String stockFilter = 'all',
     bool activeOnly = false,
-    int limit = 200,
+    bool inactiveOnly = false,
+    int? limit = 200,
     int offset = 0,
     bool forceRefresh = false,
   }) async {
@@ -95,6 +97,7 @@ class PosDataService {
       categoryIds: categoryIds,
       stockFilter: stockFilter,
       activeOnly: activeOnly,
+      inactiveOnly: inactiveOnly,
       limit: limit,
       offset: offset,
     );
@@ -107,6 +110,9 @@ class PosDataService {
         (categoryIds != null && categoryIds.isNotEmpty);
     if (local.isNotEmpty || hasFilter || _sqlite.isOpen) return local;
     final cached = await _localDb.getProductsCache();
+    if (inactiveOnly) {
+      return cached.where((row) => row['isActive'] == false && row['isDeleted'] != true).toList();
+    }
     return activeOnly
         ? cached
               .where(
@@ -114,6 +120,14 @@ class PosDataService {
               )
               .toList()
         : cached;
+  }
+
+  Future<void> refreshProductCatalog() async {
+    try {
+      await MasterSyncService.instance.refreshCatalog(await _token());
+    } catch (error) {
+      debugPrint('[Items] catalog refresh failed: $error');
+    }
   }
 
   Future<Map<String, int>> getProductStats() => _sqlite.getProductStats();
@@ -182,6 +196,9 @@ class PosDataService {
           _sqlite.isOpenForCompany(company) &&
           company == _api.activeCompanyId) {
         await _sqlite.setSyncMeta(_creditKey, jsonEncode(data['invoices']));
+        if (data['baseBalances'] is Map) {
+          await _sqlite.setSyncMeta('customer_base_balances', jsonEncode(data['baseBalances']));
+        }
         if (data['legacyBalances'] is Map) {
           await _sqlite.setSyncMeta(
             'customer_legacy_balances_v1',
@@ -198,6 +215,33 @@ class PosDataService {
     } catch (err) {
       debugPrint('[Customers] using cached credit: $err');
     }
+  }
+
+  Future<int> dashboardCustomerCount() async {
+    final company = _localDb.activeCompanyId;
+    try {
+      final token = await _token();
+      if (token.isNotEmpty && company == _localDb.activeCompanyId) {
+        final result = await _api.customerStats(token);
+        final stats = result.data;
+        if (result.success && stats is Map && stats['posActive'] is int &&
+            company == _localDb.activeCompanyId) {
+          final count = stats['posActive'] as int;
+          await _sqlite.setSyncMeta('dashboard_active_customers', '$count');
+          return count;
+        }
+      }
+    } catch (error) {
+      debugPrint('[Dashboard] customer count unavailable: $error');
+    }
+    if (company != _localDb.activeCompanyId) return 0;
+    final saved = int.tryParse(await _sqlite.getSyncMeta('dashboard_active_customers') ?? '');
+    if (saved != null) return saved;
+    final count = await _sqlite.countActiveCustomers();
+    if (count > 0) return count;
+    return (await _localDb.getCustomersCache()).where(
+      (row) => row['isActive'] != false && row['isDeleted'] != true,
+    ).length;
   }
 
   Future<List<Map<String, dynamic>>> loadCustomers({
@@ -225,6 +269,7 @@ class PosDataService {
               await _sqlite.getSyncMeta('customer_legacy_balances_v1') ?? '{}',
             )
             as Map;
+    final base = jsonDecode(await _sqlite.getSyncMeta('customer_base_balances') ?? 'null') as Map?;
     final receipts = <String, CreditRow>{};
     for (final r
         in jsonDecode(await _sqlite.getSyncMeta('pos_receipts') ?? '[]')
@@ -252,12 +297,19 @@ class PosDataService {
         'charge': 0,
         'refunded': r['amount'],
         'payment': true,
+        'type': 'customer_payment',
       });
     }
     if (scope != _api.activeCompanyId) return [];
     final local = await _sqlite.getCustomers(query: query, limit: limit);
     List<Map<String, dynamic>> addLegacy(List<Map<String, dynamic>> rows) =>
-        withCustomerCredit(rows, credits).map((row) {
+        withCustomerCredit([
+          for (final row in rows)
+            if (base?.containsKey(row['id'] ?? row['_id']) == true)
+              {...row, 'outstandingBalance': base![row['id'] ?? row['_id']]}
+            else row,
+        ], credits).map((row) {
+          if (base != null) return row;
           final legacy =
               double.tryParse(
                 '${legacyBalances[row['id'] ?? row['_id']] ?? 0}',
@@ -484,6 +536,7 @@ class PosDataService {
         ? (wasInactive && active ? version : null)
         : pendingActivation;
     final record = {
+      ...?previous,
       ...product,
       'id': id,
       'syncId': syncId,
@@ -492,8 +545,8 @@ class PosDataService {
       'reactivateFrom': active ? from : null,
       'updatedAt': DateTime.now().toIso8601String(),
       // Explicit local image edit — may clear; cloud sync must not wipe otherwise.
-      '_localImageUpdate': true,
-    };
+      '_localImageUpdate': product['_preserveImage'] != true,
+    }..remove('_preserveImage');
     await _sqlite.upsertProducts([record]);
     unawaited(syncProductPhotos());
     unawaited(StockAlertService.instance.checkAndNotify());
@@ -504,9 +557,113 @@ class PosDataService {
     );
   }
 
+  Future<bool> changeProductStatus(String id, bool active) async {
+    final company = _sqlite.catalogCompany;
+    final product = await _sqlite.productSyncState(id);
+    if (product == null || product['isDeleted'] == true) throw StateError('Item unavailable.');
+    if (product['isActive'] == active) return product['syncStatus'] == 'SYNCED';
+    final token = await _token();
+    if (token.isNotEmpty && product['syncStatus'] == 'SYNCED') {
+      var result = await _api.setItemStatus(token, id, active);
+      final syncId = (product['syncId'] ?? id).toString();
+      if (result.status == 404 && syncId != id && _sqlite.isOpenForCompany(company)) {
+        result = await _api.setItemStatus(token, syncId, active);
+      }
+      if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed.');
+      if (result.success && result.data is Map) {
+        final latest = await _sqlite.productSyncState(id);
+        if (latest == null || latest['isDeleted'] == true) throw StateError('Item unavailable.');
+        await _sqlite.upsertProducts([{
+          ...latest,
+          'id': id,
+          'isActive': active,
+          'reactivateFrom': null,
+          'updatedAt': latest['syncStatus'] == 'SYNCED'
+              ? result.data['updatedAt'] : latest['updatedAt'],
+        }]);
+        return true;
+      }
+      final localOnly = result.status == 404 && (id.startsWith('local-') || id.startsWith('mj-'));
+      if (result.status != null && !result.retryable && !localOnly) {
+        throw StateError(result.message);
+      }
+    }
+    if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed.');
+    await saveProduct({...product, 'id': id, 'isActive': active, '_preserveImage': true});
+    return false;
+  }
+
   Future<void> deleteProduct(String id) async {
-    await _sqlite.markProductDeleted(id);
-    // Deletion stays PENDING locally; Push to Cloud uploads it.
+    final company = _sqlite.catalogCompany;
+    final token = await _token();
+    var result = await _api.moveItemToBin(token, id);
+    if (result.status == 404) {
+      final local = await _sqlite.productSyncState(id);
+      final syncId = (local?['syncId'] ?? id).toString();
+      if (syncId != id) result = await _api.moveItemToBin(token, syncId);
+      if (result.status == 404 && local != null && local['syncStatus'] != 'SYNCED') {
+        await MasterSyncService.instance.pushPendingMasterData(token);
+        if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed');
+        result = await _api.moveItemToBin(token, syncId);
+      }
+    }
+    if (!result.success) throw StateError(result.message);
+    if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed');
+    final cloudId = result.data['id'].toString();
+    await _sqlite.deleteProductsByIds({id, cloudId});
+  }
+
+  Future<List<Map<String, dynamic>>> listBin(String kind) async {
+    final result = await _api.binRequest(await _token(), 'GET', kind);
+    if (!result.success) throw StateError(result.message);
+    return _asMapList(result.data);
+  }
+
+  Future<void> changeBin(String kind, String id, {required bool restore}) async {
+    final token = await _token();
+    final result = await _api.binRequest(
+      token, restore ? 'POST' : 'DELETE', kind, id: id, restore: restore,
+    );
+    if (!result.success) throw StateError(result.message);
+    if (restore) {
+      try {
+        await MasterSyncService.instance.refreshCatalog(token);
+        if (kind == 'sales') await _refreshCredit();
+      } catch (error) {
+        debugPrint('[Bin] cache refresh failed: $error');
+      }
+    }
+  }
+
+  Future<ApiResponse<dynamic>> deleteSale(String id) async {
+    final company = _sqlite.catalogCompany;
+    final token = await _token();
+    var result = await _api.deleteSale(token, id);
+    if (result.status == 404) {
+      final rows = await loadSales();
+      final pending = rows.where((row) => row['id'] == id && row['syncStatus'] != 'synced');
+      if (pending.isNotEmpty && _sqlite.isOpenForCompany(company)) {
+        final upload = await _api.syncSales(token, {
+          'sales': [{...pending.first, 'type': 'SALE'}],
+        });
+        final accepted = _asMapList(upload.data).where((row) => row['id'] == id).firstOrNull;
+        if (!upload.success || !['success', 'skipped'].contains(accepted?['status'])) {
+          return ApiResponse(success: false, message: accepted?['reason'] ?? upload.message);
+        }
+        result = await _api.deleteSale(token, id);
+      }
+    }
+    if (result.success && _sqlite.isOpenForCompany(company)) {
+      await _localDb.removeFromSalesQueue([id]);
+      await _sqlite.deleteLocalSale(id);
+      try {
+        await _refreshCredit();
+        await MasterSyncService.instance.refreshCatalog(token);
+      } catch (error) {
+        debugPrint('[Bin] cache refresh failed: $error');
+      }
+    }
+    return result;
   }
 
   /// Local-first category save — never waits on API.
@@ -590,23 +747,27 @@ class PosDataService {
         (supplier['id'] ?? 'local-sup-${DateTime.now().millisecondsSinceEpoch}')
             .toString();
     final record = {...supplier, 'id': id};
-    final cached = await _localDb.getSuppliersCache();
-    final idx = cached.indexWhere((s) => s['id'].toString() == id);
-    if (idx >= 0) {
-      cached[idx] = record;
-    } else {
-      cached.insert(0, record);
-    }
-    await _localDb.saveSuppliersCache(cached);
-
+    final company = _localDb.activeCompanyId;
     final token = await _token();
     if (token.isNotEmpty) {
       final res = isEdit && !id.startsWith('local-sup-')
           ? await _api.updateSupplier(token, id, supplier)
           : await _api.createSupplier(token, supplier);
-      if (res.success) return res;
+      if (company != _localDb.activeCompanyId) {
+        return const ApiResponse(success: false, message: 'Company changed.');
+      }
+      if (res.success) {
+        final saved = await _cacheSyncedSupplier(id, record, res.data);
+        return ApiResponse(success: true, data: saved ?? res.data);
+      }
       if (res.status != null && !res.retryable) return res;
     }
+    if (company != _localDb.activeCompanyId) {
+      return const ApiResponse(success: false, message: 'Company changed.');
+    }
+    final cached = await _localDb.getSuppliersCache();
+    cached.removeWhere((row) => row['id'] == id);
+    await _localDb.saveSuppliersCache([record, ...cached]);
     await _localDb.addSupplierActionToQueue({
       'action': isEdit ? 'update' : 'create',
       'id': id,
@@ -617,6 +778,24 @@ class PosDataService {
       data: record,
       message: 'Supplier saved locally',
     );
+  }
+
+  Future<Map<String, dynamic>?> _cacheSyncedSupplier(
+    String id,
+    Map<String, dynamic> draft,
+    dynamic data,
+  ) async {
+    final cloud = data is Map ? (data['supplier'] ?? data) : null;
+    if (cloud is! Map || (cloud['id'] ?? cloud['_id']) == null) return null;
+    final saved = {
+      ...draft,
+      ...Map<String, dynamic>.from(cloud),
+      'id': (cloud['id'] ?? cloud['_id']).toString(),
+    };
+    final latest = await _localDb.getSuppliersCache();
+    latest.removeWhere((row) => row['id'] == id || row['id'] == saved['id']);
+    await _localDb.saveSuppliersCache([saved, ...latest]);
+    return saved;
   }
 
   Future<void> deleteSupplier(String id) async {
@@ -826,6 +1005,20 @@ class PosDataService {
   Future<List<Map<String, dynamic>>> cloudSales() async =>
       CloudSales(_api, await _token()).list();
 
+  Future<List<Map<String, dynamic>>> registerSales() async {
+    final company = _sqlite.catalogCompany;
+    final remote = await cloudSales();
+    final queued = await _localDb.getSalesQueue();
+    if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed');
+    final ids = remote.map((sale) => sale['id']).toSet();
+    final local = await _sqlite.listAllLocalSales();
+    if (!_sqlite.isOpenForCompany(company)) throw StateError('Company changed');
+    return _mergeSales([
+      ...queued.where((sale) => !ids.contains(sale['id'])),
+      ...local.where((sale) => sale['syncStatus'] == 'pending' && !ids.contains(sale['id'])),
+    ], remote);
+  }
+
   Future<ApiResponse<dynamic>> completeSale(
     Map<String, dynamic> payload, {
     required PosStockPolicy stockPolicy,
@@ -943,7 +1136,7 @@ class PosDataService {
     return const ApiResponse(success: true);
   }
 
-  /// Legacy history for local reports. The Sales page uses cloudSales directly.
+  /// Legacy history for local reports and pending sales.
   Future<List<Map<String, dynamic>>> loadSales({
     Map<String, dynamic> query = const {},
     bool syncRemote = false,
@@ -1446,12 +1639,6 @@ class PosDataService {
     var allOk = await syncProductPhotos();
     _lastPushDetail = allOk ? '' : 'Item photos pending';
 
-    if (includeCatalog &&
-        !await MasterSyncService.instance.pushPendingMasterData(token)) {
-      allOk = false;
-      _lastPushDetail = 'Items or categories pending';
-    }
-
     // Completed sales use the direct API. Leave legacy invoices untouched.
     // 3. Offline returns — same idempotent sales/sync path as desktop (type RETURN).
     final returnsQueue = await _localDb.getReturnsQueue();
@@ -1539,6 +1726,7 @@ class PosDataService {
     }
 
     // 6. Offline suppliers queue
+    final supplierCompany = _localDb.activeCompanyId;
     final supplierQueue = await _localDb.getSupplierQueue();
     if (supplierQueue.isNotEmpty) {
       final remaining = <Map<String, dynamic>>[];
@@ -1560,12 +1748,22 @@ class PosDataService {
         } else {
           res = await _api.createSupplier(token, payload);
         }
+        if (supplierCompany != _localDb.activeCompanyId) return false;
+        if (res.success && action != 'delete') {
+          await _cacheSyncedSupplier(id, payload, res.data);
+        }
         if (!res.success && res.retryable) {
           remaining.add(item);
           allOk = false;
         }
       }
       await _localDb.saveSupplierQueue(remaining);
+    }
+
+    if (includeCatalog &&
+        !await MasterSyncService.instance.pushPendingMasterData(token)) {
+      allOk = false;
+      _lastPushDetail = 'Items or categories pending';
     }
 
     // 7. Offline shifts queue
@@ -1922,33 +2120,50 @@ class PosDataService {
     String? saleEntryId,
     DateTime? paymentDate,
     String? billingName,
+    String? clientId,
   }) async {
-    if (!amount.isFinite || amount <= 0 || id.isEmpty)
+    if (!amount.isFinite || amount <= 0 || id.isEmpty ||
+        !['customer', 'supplier'].contains(kind)) {
       throw ArgumentError('Invalid payment');
+    }
+    final company = _localDb.activeCompanyId;
+    final token = await _token();
     final now = DateTime.now();
-    final key = 'POS-${now.microsecondsSinceEpoch}';
-    final rows = await _localDb.getAccountsLedger();
-    await saveAccountLedger([
-      {
-        'clientId': key,
-        'voucher': key,
-        'date': (paymentDate ?? now).toIso8601String(),
-        if (saleEntryId != null) 'saleEntryId': saleEntryId,
-        if (billingName != null) 'billingName': billingName,
-        'partyId': id,
-        'party': name,
-        'type': '${kind}_payment',
-        'particular': note.isEmpty ? 'Payment · $name' : note,
-        'method': method,
-        'account': method,
-        'syncStatus': 'pending',
-        'debit': kind == 'customer' ? amount : 0,
-        'credit': kind == 'supplier' ? amount : 0,
-      },
-      ...rows,
-    ]);
-    if (!(await _localDb.getAccountsQueue()).any((r) => r['clientId'] == key)) {
-      throw StateError('Could not queue the payment');
+    final key = clientId ?? const Uuid().v4();
+    final payment = _accountRecord({
+      'clientId': key,
+      'voucher': key,
+      'date': (paymentDate ?? now).toIso8601String(),
+      'saleEntryId': ?saleEntryId,
+      'billingName': ?billingName,
+      'partyId': id,
+      'party': name,
+      'type': '${kind}_payment',
+      'particular': note.isEmpty ? 'Payment · $name' : note,
+      'method': method,
+      'account': method,
+      'debit': kind == 'customer' ? amount : 0,
+      'credit': kind == 'supplier' ? amount : 0,
+    });
+    if (token.isEmpty || company != _localDb.activeCompanyId) {
+      throw StateError('Sign in to save payments.');
+    }
+    final response = await _api.syncPosAccounts(token, {'records': [payment]});
+    final results = response.data is Map ? _asMapList(response.data['results']) : <Map<String, dynamic>>[];
+    final result = results.where((row) => row['clientId'] == key).firstOrNull;
+    if (!response.success || !['success', 'skipped'].contains(result?['status'])) {
+      throw StateError(result?['message'] ?? response.message);
+    }
+    if (company != _localDb.activeCompanyId) return;
+    try {
+      final rows = await _localDb.getAccountsLedger();
+      if (company != _localDb.activeCompanyId) return;
+      await _localDb.saveAccountsLedger([
+        {...payment, 'syncStatus': 'synced', 'cloudId': result?['cloudId']},
+        ...rows.where((row) => _accountClientId(row) != key),
+      ]);
+    } catch (error) {
+      debugPrint('[Payment] cache update failed: $error');
     }
   }
 

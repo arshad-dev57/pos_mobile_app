@@ -17,6 +17,7 @@ import 'package:bisonstechs_pos_mobile/screens/price_list_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/products_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/reports_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/returns_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/party_payment_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/sales_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/sell_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/stock_screen.dart';
@@ -97,6 +98,7 @@ const _accountPages = <(int, String?, IconData, String)>[
   (3, 'expenses', Icons.trending_up_rounded, 'Income / Expense'),
   (3, 'receivables', Icons.call_received_rounded, 'Receivables'),
   (3, 'payment-in', Icons.move_to_inbox_outlined, 'Payment In'),
+  (3, 'payment-out', Icons.outbox_outlined, 'Payment Out'),
   (3, 'payables', Icons.call_made_rounded, 'Payables'),
   (3, 'closing', Icons.lock_clock_outlined, 'Daily Closing'),
   (2, null, Icons.bar_chart_rounded, 'Account Reports'),
@@ -272,6 +274,16 @@ class _PosHomePageState extends State<PosHomePage> {
         SnackBar(
           content: Text(context.t('You do not have permission for this page')),
           behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    if (book == 'payment-in' || book == 'payment-out') {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PartyPaymentScreen(
+            kind: book == 'payment-in' ? 'customer' : 'supplier',
+          ),
         ),
       );
       return;
@@ -1584,7 +1596,7 @@ class _HomeContentState extends State<_HomeContent> {
     });
     final sales = await PosDataService.instance.loadSales();
     final held = await PosDataService.instance.loadHeldSales();
-    final customers = await PosDataService.instance.loadCustomers();
+    final customerCount = PosDataService.instance.dashboardCustomerCount();
     final stats = await PosDataService.instance.getProductStats();
     final outProds = await PosDataService.instance.loadProducts(
       stockFilter: 'out',
@@ -1595,6 +1607,7 @@ class _HomeContentState extends State<_HomeContent> {
       limit: 5,
     );
 
+    final customers = await customerCount;
     if (!mounted || company != db.activeCompanyId) return;
 
     final now = DateTime.now();
@@ -1665,7 +1678,7 @@ class _HomeContentState extends State<_HomeContent> {
 
     setState(() {
       _heldCount = held.length;
-      _customersCount = customers.length;
+      _customersCount = customers;
       _productsCount = stats['all'] ?? 0;
       _totalProductQty = stats['total_qty'] ?? 0;
       _recentSales = recent;

@@ -80,6 +80,12 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   void initState() {
     super.initState();
     _loadCategories();
+    _refreshCategories();
+  }
+
+  Future<void> _refreshCategories() async {
+    await PosDataService.instance.refreshProductCatalog();
+    if (mounted) await _loadCategories();
   }
 
   Future<void> _loadCategories() async {
@@ -389,7 +395,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
       }).toList();
       if (rows.isEmpty) return _empty();
       return RefreshIndicator(
-        onRefresh: _loadCategories,
+        onRefresh: _refreshCategories,
         child: ListView.separated(
           physics: const AlwaysScrollableScrollPhysics(),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -414,7 +420,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     }
     if (rows.isEmpty) return _empty();
     return RefreshIndicator(
-      onRefresh: _loadCategories,
+      onRefresh: _refreshCategories,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,

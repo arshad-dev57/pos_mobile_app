@@ -31,6 +31,11 @@ void main() {
     await LocalDb.instance.setCompanyScope('another-company');
     expect(await LocalDb.instance.getSalesTotalPaisa(), isNull);
     await LocalDb.instance.setCompanyScope('dashboard-test');
+    await LocalDb.instance.saveCustomersCache([
+      for (var i = 0; i < 247; i++)
+        {'id': 'customer-$i', 'name': 'Customer $i', 'isActive': true},
+      {'id': 'inactive', 'name': 'Inactive customer', 'isActive': false},
+    ]);
     await LocalDb.instance.saveSalesQueue([
       {
         'id': 'sale-1',
@@ -83,6 +88,7 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(find.text("Today's Revenue · PKR 345.67"), findsOneWidget);
+        expect(find.text('247'), findsOneWidget);
         expect(find.text('PKR 12,345.67'), findsOneWidget);
         await tester.tap(find.text('Week'));
         await tester.pumpAndSettle();

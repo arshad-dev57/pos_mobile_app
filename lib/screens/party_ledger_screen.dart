@@ -198,6 +198,19 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
           name: 'Ledger-${s.name}.pdf',
           onLayout: (_) => bytes,
         );
+      } else if (action == 'WhatsApp image') {
+        final pages = await Printing.raster(
+          bytes,
+          dpi: 140,
+        ).asyncMap((page) => page.toPng()).toList();
+        if (!mounted) return;
+        await InvoiceShareService.shareImage(
+          pages,
+          s.name,
+          origin,
+          ledger: true,
+          whatsappPhone: '${s.data['party']['phone'] ?? ''}',
+        );
       } else {
         await InvoiceShareService.share(
           bytes,
@@ -286,6 +299,45 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
         _ => null,
       };
     });
+  }
+
+  /// Lets the user pick how to send on WhatsApp — PDF document or images.
+  Future<String?> _pickWhatsAppFormat() {
+    return showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Text(
+                'Send on WhatsApp',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.picture_as_pdf_outlined),
+              title: const Text('Send as PDF'),
+              subtitle: const Text('Document, one file'),
+              onTap: () => Navigator.pop(ctx, 'WhatsApp'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('Send as image'),
+              subtitle: const Text('One image per page'),
+              onTap: () => Navigator.pop(ctx, 'WhatsApp image'),
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _outputWhatsApp(PartyStatement s) async {
+    final format = await _pickWhatsAppFormat();
+    if (format != null) await output(s, format);
   }
 
   void _toast(String message) {
@@ -506,7 +558,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                 _summaryButton(
                   Icons.notification_add_outlined,
                   'Send Reminder',
-                  () => output(s, 'WhatsApp'),
+                  () => _outputWhatsApp(s),
                 ),
                 const SizedBox(height: 26, child: VerticalDivider(width: 1)),
                 _summaryButton(
@@ -742,13 +794,23 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                       child: PopupMenuButton<String>(
                         padding: EdgeInsets.zero,
                         icon: const Icon(Icons.more_vert, color: _grey),
-                        onSelected: (v) => v == 'payment'
-                            ? payment(s, r)
-                            : outputEntry(s, r, v),
+                        onSelected: (v) async {
+                          if (v == 'payment') return payment(s, r);
+                          if (v == 'whatsapp') {
+                            final format = await _pickWhatsAppFormat();
+                            if (format != null) await outputEntry(s, r, format);
+                            return;
+                          }
+                          return outputEntry(s, r, v);
+                        },
                         itemBuilder: (_) => [
                           const PopupMenuItem(
                             value: 'Share PDF',
                             child: Text('Share as PDF'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'whatsapp',
+                            child: Text('Send via WhatsApp'),
                           ),
                           const PopupMenuItem(
                             value: 'Print',
@@ -823,6 +885,141 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     );
   }
 
+  Future<void> _newSale(PartyStatement s) async {
+    if (!AuthController.instance.canViewNavIndex(1)) {
+      _toast('You do not have permission for New Sale');
+      return;
+    }
+    final party = s.data['party'] as Map? ?? const {};
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SellScreen(
+          embedded: false,
+          initialCustomer: {
+            'id': widget.id,
+            'name': party['name'],
+            'phone': party['phone'],
+            'email': party['email'],
+          },
+        ),
+      ),
+    );
+    if (mounted) await load();
+  }
+
+  Future<void> _openActions(PartyStatement s) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) {
+        Widget tile(IconData icon, String label, String value) => ListTile(
+          leading: CircleAvatar(
+            radius: 18,
+            backgroundColor: _blue.withValues(alpha: .1),
+            child: Icon(icon, size: 18, color: _blue),
+          ),
+          title: Text(
+            label,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          trailing: const Icon(Icons.chevron_right, color: _grey),
+          onTap: () => Navigator.of(sheetContext).pop(value),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 10),
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xffe0e0e0),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(
+                  s.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _title,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              if (isCustomer) ...[
+                tile(
+                  Icons.receipt_long_outlined,
+                  'Sales Invoice',
+                  'sale',
+                ),
+                tile(Icons.payments_outlined, 'Payment In', 'payment'),
+                tile(
+                  Icons.assignment_return_outlined,
+                  'Credit Note',
+                  'credit',
+                ),
+              ] else ...[
+                tile(
+                  Icons.receipt_long_outlined,
+                  'Purchase Invoice',
+                  'purchase',
+                ),
+                tile(Icons.payments_outlined, 'Payment Out', 'payment'),
+                tile(
+                  Icons.assignment_return_outlined,
+                  'Debit Note',
+                  'debit',
+                ),
+              ],
+              tile(
+                Icons.notification_add_outlined,
+                'Send Reminder',
+                'reminder',
+              ),
+              tile(
+                Icons.assignment_outlined,
+                'Send Statement',
+                'statement',
+              ),
+              const SizedBox(height: 10),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'sale':
+        await _newSale(s);
+      case 'purchase':
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => const SellScreen(embedded: false, purchase: true),
+          ),
+        );
+        if (mounted) await load();
+      case 'payment':
+        await payment(s);
+      case 'credit':
+      case 'debit':
+        _soon();
+      case 'reminder':
+        _outputWhatsApp(s);
+      case 'statement':
+        output(s, 'Share PDF');
+    }
+  }
+
   Widget _actions(PartyStatement s) {
     Widget pill(String label, Color color, VoidCallback? onTap) => Expanded(
       child: FilledButton(
@@ -852,7 +1049,23 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
             _blue,
             busy ? null : () => payment(s),
           ),
-          const SizedBox(width: 13),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 46,
+            child: FilledButton(
+              onPressed: busy ? null : () => _openActions(s),
+              style: FilledButton.styleFrom(
+                backgroundColor: _title,
+                disabledBackgroundColor: _title.withValues(alpha: .6),
+                elevation: 4,
+                minimumSize: const Size.fromHeight(42),
+                padding: EdgeInsets.zero,
+                shape: const StadiumBorder(),
+              ),
+              child: const Icon(Icons.add, color: Colors.white),
+            ),
+          ),
+          const SizedBox(width: 8),
           pill(isCustomer ? 'Add Sale' : 'Add Purchase', _red, _soon),
         ],
       ),

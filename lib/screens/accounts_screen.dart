@@ -247,11 +247,24 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   void _setPage(int tab, [String? book]) {
+    if (book == 'payment-in' || book == 'payment-out') {
+      _openPartyPicker(book == 'payment-in' ? 'customer' : 'supplier');
+      return;
+    }
     setState(() {
       _tab = tab;
       if (book != null) _bookTab = book;
     });
     widget.onNavigate?.call(tab, book);
+  }
+
+  Future<void> _openPartyPicker(String kind) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => PartyPaymentScreen(kind: kind),
+      ),
+    );
+    if (saved == true && mounted) await _loadAccounts();
   }
 
   String get _pageTitle {
@@ -267,6 +280,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
         'expenses' => 'Income / Expense',
         'receivables' => 'Receivables',
         'payment-in' => 'Payment In',
+        'payment-out' => 'Payment Out',
         'payables' => 'Payables',
         'closing' => 'Daily Closing',
         _ => 'Day Book',
@@ -576,7 +590,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     final showingCustomerList =
         _tab == 3 &&
         (_bookTab == 'receivables' ||
-            _bookTab == 'payment-in' ||
             (_bookTab == 'ledgers' && _ledgerKind == 'customer'));
     final bodyContent = switch (_tab) {
       0 => _buildHomeTab(),
@@ -631,7 +644,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
       floatingActionButton:
-          showingCustomerList || MediaQuery.viewInsetsOf(context).bottom > 0
+          showingCustomerList || _bookTab == 'payment-out' || _bookTab == 'payment-in' || MediaQuery.viewInsetsOf(context).bottom > 0
           ? null
           : FloatingActionButton.extended(
               shape: const StadiumBorder(),
@@ -682,6 +695,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       (3, 'expenses', Icons.trending_up_rounded, 'Income / Expense'),
       (3, 'receivables', Icons.call_received_rounded, 'Receivables'),
       (3, 'payment-in', Icons.move_to_inbox_outlined, 'Payment In'),
+      (3, 'payment-out', Icons.outbox_outlined, 'Payment Out'),
       (3, 'payables', Icons.call_made_rounded, 'Payables'),
       (3, 'closing', Icons.lock_clock_outlined, 'Daily Closing'),
       (2, null, Icons.bar_chart_rounded, 'Reports'),
@@ -2251,9 +2265,17 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       );
     }
     if (_bookTab == 'payment-in') {
-      return CustomersScreen.accountList(
-        key: const ValueKey('payment-in'),
-        onCustomerTap: _openPaymentIn,
+      return const PartyPaymentScreen(
+        key: ValueKey('payment-in'),
+        kind: 'customer',
+        embedded: true,
+      );
+    }
+    if (_bookTab == 'payment-out') {
+      return const PartyPaymentScreen(
+        key: ValueKey('payment-out'),
+        kind: 'supplier',
+        embedded: true,
       );
     }
     if (_bookTab == 'payables') {
@@ -2906,27 +2928,28 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
     return bal;
   }
 
-  Future<void> _openPaymentIn(String customerId) async {
+  Future<void> _openPartyPayment(String kind, String id, {double? amount, String? method, String? note}) async {
     try {
-      final data = await PosDataService.instance.partyStatement(
-        'customer',
-        customerId,
-      );
-      if (!mounted || _bookTab != 'payment-in') return;
-      await Navigator.of(context).push<bool>(
+      final data = await PosDataService.instance.partyStatement(kind, id);
+      if (!mounted) return;
+      final saved = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
           builder: (_) => PartyPaymentScreen(
-            kind: 'customer',
-            id: customerId,
+            kind: kind,
+            id: id,
             statement: PartyStatement(data),
+            initialAmount: amount,
+            initialMethod: method,
+            initialNote: note,
           ),
         ),
       );
+      if (saved == true && mounted) await _loadAccounts();
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Could not open payment: $error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open payment: $error')),
+      );
     }
   }
 
@@ -3129,46 +3152,36 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                           return;
                         }
                         final note = noteCtrl.text.trim();
-                        setState(() {
-                          if (mode == 'owe') {
-                            _entries.insert(
-                              0,
-                              AccEntry(
-                                date: DateTime.now(),
-                                voucher:
-                                    '#AP-${DateTime.now().millisecondsSinceEpoch % 100000}',
-                                particular: note.isNotEmpty
-                                    ? note
-                                    : 'Payable · $supp',
-                                type: 'payable',
-                                account: 'Payable',
-                                method: 'Credit',
-                                category: 'Payables',
-                                credit: amt,
-                                party: supp,
-                              ),
-                            );
-                          } else {
-                            _entries.insert(
-                              0,
-                              AccEntry(
-                                date: DateTime.now(),
-                                voucher:
-                                    '#SUP-${DateTime.now().millisecondsSinceEpoch % 100000}',
-                                particular: note.isNotEmpty
-                                    ? note
-                                    : 'Supplier payment · $supp',
-                                type: 'supplier_payment',
-                                account:
-                                    method == 'Bank' ? 'Bank' : 'Cash',
-                                method: method,
-                                category: 'Payables',
-                                credit: amt,
-                                party: supp,
-                              ),
-                            );
+                        if (mode == 'pay') {
+                          final matches = _suppliers.where(
+                            (row) => '${row['name']}'.trim().toLowerCase() == supp.toLowerCase(),
+                          ).toList();
+                          if (matches.length != 1) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Select the supplier in Payment Out.')),
+                              );
+                              _setPage(3, 'payment-out');
+                            }
+                            return;
                           }
-                        });
+                          await _openPartyPayment('supplier', matches.single['id'].toString(), amount: amt, method: method, note: note);
+                          return;
+                        }
+                        setState(() => _entries.insert(
+                          0,
+                          AccEntry(
+                            date: DateTime.now(),
+                            voucher: '#AP-${DateTime.now().millisecondsSinceEpoch % 100000}',
+                            particular: note.isNotEmpty ? note : 'Payable · $supp',
+                            type: 'payable',
+                            account: 'Payable',
+                            method: 'Credit',
+                            category: 'Payables',
+                            credit: amt,
+                            party: supp,
+                          ),
+                        ));
                         await _persistEntries();
                         amountCtrl.clear();
                         noteCtrl.clear();
@@ -3758,8 +3771,10 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                         _segPill('Cash/Bank', kind == 'cash_bank',
                             () => setModal(() => kind = 'cash_bank')),
                         const SizedBox(width: 6),
-                        _segPill('Supplier Pay', kind == 'supplier_payment',
-                            () => setModal(() => kind = 'supplier_payment')),
+                        _segPill('Supplier Pay', false, () {
+                          Navigator.pop(ctx);
+                          _setPage(3, 'payment-out');
+                        }),
                       ],
                     ),
                   ),

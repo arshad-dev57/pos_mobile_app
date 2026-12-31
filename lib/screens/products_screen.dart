@@ -1,3 +1,5 @@
+import 'units_screen.dart';
+import 'pos_bin_screen.dart';
 import '../services/product_share.dart';
 import '../widgets/supplier_picker.dart';
 import '../widgets/item_options.dart';
@@ -83,6 +85,8 @@ class PosProductItem {
   double taxRate;
   String taxType;
   String stockUnit;
+  List<String> alternateUnits;
+  List<Map<String, dynamic>> assignedUnits;
   double currentStock;
   double minimumStock;
   double maximumStock;
@@ -174,6 +178,8 @@ class PosProductItem {
     this.taxRate = 0,
     this.taxType = 'Exclusive',
     this.stockUnit = 'Pcs',
+    this.alternateUnits = const [],
+    this.assignedUnits = const [],
     this.currentStock = 0,
     this.minimumStock = 5,
     this.maximumStock = 500,
@@ -252,6 +258,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
   final _scrollCtrl = ScrollController();
   Timer? _searchDebounce;
   String _search = '';
+  String _statusFilter = 'all';
+  String? _categoryFilter;
+  String _categoryFilterName = 'Category';
+  final _statusBusy = <String>{};
+  final _selected = <String>{};
   String _stockFilter = 'all'; // all | in_stock | low | out
   int _loadGen = 0;
   bool _loading = false;
@@ -278,6 +289,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
   Future<void> _bootstrapCatalog() async {
     unawaited(PosDataService.instance.syncProductPhotos());
     await _loadProducts(reset: true);
+    if (mounted) unawaited(PosDataService.instance.refreshProductCatalog());
   }
 
   void _onSyncChanged() {
@@ -335,6 +347,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
           double.tryParse('${p['minStock'] ?? p['minimumStock'] ?? 5}') ?? 5,
       stockUnit: (p['stockUnitName'] ?? p['stockUnit'] ?? p['unit'] ?? 'Pcs')
           .toString(),
+      assignedUnits: configuredProductUnits(p)
+          .map((unit) => Map<String, dynamic>.from(unit))
+          .toList(),
+      alternateUnits: catalogUnitEquations([p])
+          .where((equation) => equation.contains(' = '))
+          .toList(),
       itemType: (p['itemType'] ?? 'READY_ITEM').toString().toUpperCase(),
       saleFactor: salesConversionFactor(p),
       salesUnit:
@@ -381,6 +399,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
       final rows = await PosDataService.instance.loadProducts(
         query: _search,
         stockFilter: _stockFilter,
+        categoryId: _categoryFilter,
+        activeOnly: _statusFilter == 'active',
+        inactiveOnly: _statusFilter == 'inactive',
         limit: _pageSize,
         offset: offset,
       );
@@ -498,6 +519,112 @@ class _ProductsScreenState extends State<ProductsScreen> {
     await _loadProducts(reset: true);
   }
 
+  Future<void> _chooseCategory() async {
+    final rows = await PosDataService.instance.loadCategories();
+    if (!mounted) return;
+    final categories = <(String, String)>[
+      ('', 'All categories'),
+      for (final row in rows)
+        if (row['id'] != null && row['isActive'] != false)
+          (row['id'].toString(), (row['name'] ?? 'Category').toString()),
+    ];
+    var query = '';
+    final selected = await showModalBottomSheet<(String, String)>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (context, update) {
+          final matches = categories
+              .where((entry) => entry.$2.toLowerCase().contains(query)).toList();
+          return Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, MediaQuery.viewInsetsOf(context).bottom),
+            child: SizedBox(
+              height: MediaQuery.sizeOf(context).height * .42,
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      hintText: 'Search categories', prefixIcon: Icon(Icons.search),
+                    ),
+                    onChanged: (value) => update(() => query = value.trim().toLowerCase()),
+                  ),
+                  Expanded(child: ListView.builder(
+                    itemCount: matches.length,
+                    itemBuilder: (context, index) {
+                      final entry = matches[index];
+                      return ListTile(
+                        title: Text(entry.$2),
+                        selected: entry.$1 == (_categoryFilter ?? ''),
+                        onTap: () => Navigator.pop(sheet, entry),
+                      );
+                    },
+                  )),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      _categoryFilter = selected.$1.isEmpty ? null : selected.$1;
+      _categoryFilterName = _categoryFilter == null ? 'Category' : selected.$2;
+    });
+    await _loadProducts(reset: true);
+  }
+
+  Future<void> _toggleProductStatus(PosProductItem product) async {
+    if (!_statusBusy.add(product.id)) return;
+    final active = !product.isActive;
+    try {
+      final synced = await PosDataService.instance.changeProductStatus(product.id, active);
+      if (!mounted) return;
+      await _loadProducts(reset: true);
+      if (mounted) {
+        final label = active ? 'Item activated' : 'Item deactivated';
+        _toast(synced ? label : '$label on this device. Sync pending.');
+      }
+    } catch (error) {
+      if (mounted) _toast(error.toString());
+    } finally {
+      _statusBusy.remove(product.id);
+    }
+  }
+
+  void _toggleSelect(String id) {
+    setState(
+      () => _selected.contains(id) ? _selected.remove(id) : _selected.add(id),
+    );
+  }
+
+  Future<void> _applyBulkStatus(bool active) async {
+    final ids = _selected.toList();
+    var synced = 0, local = 0, failed = 0;
+    for (final id in ids) {
+      try {
+        final ok = await PosDataService.instance.changeProductStatus(
+          id,
+          active,
+        );
+        ok ? synced++ : local++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (!mounted) return;
+    setState(_selected.clear);
+    await _loadProducts(reset: true);
+    final label = active ? 'activated' : 'deactivated';
+    _toast(
+      '${synced + local} item(s) $label'
+      '${local > 0 ? ' · $local saved on device (sync pending)' : ''}'
+      '${failed > 0 ? ' · $failed failed' : ''}',
+    );
+  }
+
   Widget _panel(Widget child) => Card(
     margin: EdgeInsets.zero,
     color: Colors.white,
@@ -551,6 +678,23 @@ class _ProductsScreenState extends State<ProductsScreen> {
               ),
         actions: [
           IconButton(
+            tooltip: 'Units',
+            icon: const Icon(Icons.straighten),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const UnitsScreen(),
+            )),
+          ),
+          IconButton(
+            tooltip: 'Items Bin',
+            icon: const Icon(Icons.delete_outline),
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const PosBinScreen(kind: 'items'),
+              ));
+              if (mounted) await _loadProducts(reset: true);
+            },
+          ),
+          IconButton(
             tooltip: _searching ? 'Close search' : 'Search',
             icon: Icon(_searching ? Icons.close : Icons.search, color: _hint),
             onPressed: () {
@@ -569,7 +713,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
         ],
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-      floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
+      floatingActionButton:
+          _selected.isNotEmpty || MediaQuery.viewInsetsOf(context).bottom > 0
           ? null
           : FloatingActionButton.extended(
               shape: const StadiumBorder(),
@@ -580,6 +725,65 @@ class _ProductsScreenState extends State<ProductsScreen> {
               label: const Text(
                 'Add Item',
                 style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+      bottomNavigationBar: _selected.isEmpty
+          ? null
+          : SafeArea(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 4,
+                ),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  border: Border(
+                    top: BorderSide(color: Color(0xffe3e8ef)),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 6),
+                    Text(
+                      '${_selected.length} selected',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xff008c69),
+                        textStyle: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      onPressed: () => _applyBulkStatus(true),
+                      icon: const Icon(Icons.check_circle_outline, size: 18),
+                      label: const Text('Activate'),
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xffbf3650),
+                        textStyle: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      onPressed: () => _applyBulkStatus(false),
+                      icon: const Icon(Icons.remove_circle_outline, size: 18),
+                      label: const Text('Deactivate'),
+                    ),
+                    IconButton(
+                      tooltip: 'Clear selection',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(_selected.clear),
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ),
               ),
             ),
       body: DecoratedBox(
@@ -609,6 +813,32 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     children: [
                       total('Total Items', _stats['all'] ?? 0),
                       total('Total Qty', _stats['total_qty'] ?? 0),
+                      TextButton.icon(
+                        onPressed: _chooseCategory,
+                        icon: const Icon(Icons.category_outlined, size: 16),
+                        label: Text(_categoryFilterName),
+                      ),
+                      PopupMenuButton<String>(
+                        tooltip: 'Item status',
+                        initialValue: _statusFilter,
+                        onSelected: (value) {
+                          setState(() => _statusFilter = value);
+                          _loadProducts(reset: true);
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'all', child: Text('All statuses')),
+                          PopupMenuItem(value: 'active', child: Text('Active')),
+                          PopupMenuItem(value: 'inactive', child: Text('Inactive')),
+                        ],
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text(switch (_statusFilter) {
+                            'active' => 'Active',
+                            'inactive' => 'Inactive',
+                            _ => 'Status',
+                          }, style: const TextStyle(color: _blue)),
+                        ),
+                      ),
                       TextButton.icon(
                         style: TextButton.styleFrom(
                           backgroundColor: const Color(0xffedf6ff),
@@ -671,8 +901,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
     if (rows.isEmpty) return _empty();
     return RefreshIndicator(
       onRefresh: () async {
-        // Local reload only — use Settings → Get from Cloud for API refresh.
-        await _loadProducts(reset: true);
+        await PosDataService.instance.refreshProductCatalog();
+        if (mounted) await _loadProducts(reset: true);
       },
       child: ListView.separated(
         controller: _scrollCtrl,
@@ -704,209 +934,242 @@ class _ProductsScreenState extends State<ProductsScreen> {
   Widget _productCard(PosProductItem p) {
     final out = p.currentStock <= 0;
     final low = !out && p.currentStock <= 5;
-    final color = out
+    final stockColor = out
         ? const Color(0xffc23853)
         : low
         ? const Color(0xffa86400)
         : const Color(0xff008c69);
+    final stockBg = out
+        ? const Color(0xffffe6eb)
+        : low
+        ? const Color(0xfffff3dd)
+        : const Color(0xffd2f3ea);
     const detail = TextStyle(fontSize: 12, color: _hint);
+    final meta = [
+      if (p.sku.isNotEmpty) p.sku,
+      if (p.categoryName.isNotEmpty) p.categoryName,
+      if (p.taxRate > 0) 'Tax ${_fmtNum(p.taxRate)}%',
+      ...p.alternateUnits,
+    ].join(' · ');
+    final sel = _selected.contains(p.id);
     return _panel(
       InkWell(
-        onTap: () => _openProductForm(p),
+        onTap: () => _selected.isEmpty ? _openProductForm(p) : _toggleSelect(p.id),
+        onLongPress: () => _toggleSelect(p.id),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(11, 10, 0, 0),
+          padding: const EdgeInsets.fromLTRB(12, 12, 6, 4),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(right: 11),
-                child: Row(
-                  children: [
-                    SizedBox.square(
-                      dimension: 44,
-                      child: PosImageView(
-                        source: p.image,
-                        borderRadius: BorderRadius.circular(8),
-                        fallback: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: const Color(0xffedf6ff),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Icon(
-                            Icons.inventory_2_outlined,
-                            color: _blue,
-                            size: 21,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox.square(
+                    dimension: 46,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: PosImageView(
+                            source: p.image,
+                            borderRadius: BorderRadius.circular(10),
+                            fallback: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: const Color(0xffedf6ff),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(
+                                Icons.inventory_2_outlined,
+                                color: _blue,
+                                size: 22,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            p.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _ink,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
+                        if (_selected.isNotEmpty)
+                          Positioned(
+                            top: -3,
+                            left: -3,
+                            child: Container(
+                              width: 20,
+                              height: 20,
+                              decoration: BoxDecoration(
+                                color: sel ? _blue : Colors.white,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: sel ? _blue : _hint,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: sel
+                                  ? const Icon(
+                                      Icons.check,
+                                      size: 13,
+                                      color: Colors.white,
+                                    )
+                                  : null,
                             ),
                           ),
-                          const SizedBox(height: 3),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                p.unitPriceLabel(_money.format(p.sellingPrice)),
-                                style: const TextStyle(
-                                  color: _ink,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              if (p.wholesalePrice > 0 && p.minWholesaleQty > 0)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xffd2f3ea),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    'WS ${_money.format(p.wholesalePrice)} (${_fmtNum(p.minWholesaleQty)}+)',
-                                    style: const TextStyle(
-                                      color: Color(0xff008c69),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.sizeOf(context).width * .29,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: p.isActive
-                                  ? const Color(0xffd2f3ea)
-                                  : const Color(0xffffe6eb),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 4,
-                              ),
-                              child: Text(
-                                p.isActive ? 'ACTIVE' : 'INACTIVE',
-                                style: TextStyle(
-                                  color: p.isActive
-                                      ? const Color(0xff008c69)
-                                      : const Color(0xffbf3650),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (p.sku.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth:
-                                      MediaQuery.sizeOf(context).width * .27,
-                                ),
-                                child: Text(
-                                  p.sku,
-                                  style: detail,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (p.categoryName.isNotEmpty || p.taxRate > 0)
-                          Text(
-                            [
-                              if (p.categoryName.isNotEmpty) p.categoryName,
-                              if (p.taxRate > 0) 'Tax ${_fmtNum(p.taxRate)}%',
-                            ].join(' · '),
-                            style: detail,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
                         Text(
-                          p.trackInventory
-                              ? 'Stock: ${_fmtNum(p.currentStock)} ${p.stockUnit}'
-                              : 'Stock not tracked',
-                          style: TextStyle(
-                            fontSize: 12,
+                          p.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _ink,
+                            fontSize: 15,
                             fontWeight: FontWeight.w600,
-                            color: p.trackInventory ? color : _hint,
+                            height: 1.25,
                           ),
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              p.unitPriceLabel(_money.format(p.sellingPrice)),
+                              style: const TextStyle(
+                                color: _ink,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if (p.wholesalePrice > 0 && p.minWholesaleQty > 0)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xffd2f3ea),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'WS ${_money.format(p.wholesalePrice)} (${_fmtNum(p.minWholesaleQty)}+)',
+                                  style: const TextStyle(
+                                    color: Color(0xff008c69),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                  Builder(
-                    builder: (ctx) => IconButton(
-                      tooltip: 'Share item',
-                      icon: const Icon(Icons.share_outlined, size: 20),
-                      onPressed: () => shareProduct(
-                        ctx,
-                        p.name,
-                        p.unitPriceLabel(_pkr(p.sellingPrice)),
-                        p.image,
+                  const SizedBox(width: 6),
+                  InkWell(
+                    onTap: () => _toggleProductStatus(p),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Tooltip(
+                      message: p.isActive
+                          ? 'Tap to deactivate'
+                          : 'Tap to activate',
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: p.isActive
+                              ? const Color(0xffd2f3ea)
+                              : const Color(0xffffe6eb),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          child: Text(
+                            p.isActive ? 'Active' : 'Inactive',
+                            style: TextStyle(
+                              color: p.isActive
+                                  ? const Color(0xff008c69)
+                                  : const Color(0xffbf3650),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Edit Item',
-                    icon: const Icon(
-                      Icons.edit_outlined,
-                      size: 20,
-                      color: _hint,
-                    ),
-                    onPressed: () => _openProductForm(p),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete Item',
-                    icon: const Icon(
-                      Icons.delete_outline_rounded,
-                      size: 21,
-                      color: _hint,
-                    ),
-                    onPressed: () => _deleteProduct(p),
-                  ),
                 ],
+              ),
+              if (meta.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    meta,
+                    style: detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    if (p.trackInventory)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: stockBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          out
+                              ? 'Out of stock'
+                              : 'Stock: ${_fmtNum(p.currentStock)} ${p.stockUnit}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: stockColor,
+                          ),
+                        ),
+                      )
+                    else
+                      const Text('Stock not tracked', style: detail),
+                    const Spacer(),
+                    Builder(
+                      builder: (ctx) => IconButton(
+                        tooltip: 'Share item',
+                        icon: const Icon(Icons.share_outlined, size: 20),
+                        color: _hint,
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => shareProduct(
+                          ctx,
+                          p.name,
+                          p.unitPriceLabel(_pkr(p.sellingPrice)),
+                          p.image,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Edit Item',
+                      icon: const Icon(Icons.edit_outlined, size: 20),
+                      color: _hint,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _openProductForm(p),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete Item',
+                      icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                      color: _hint,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _deleteProduct(p),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -993,20 +1256,20 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       ),
                     ),
                     DataCell(
-                      _badge(
-                        '${_fmtNum(p.currentStock)} ${p.stockUnit}',
-                        p.currentStock <= 0
-                            ? ProdColors.red
-                            : (p.currentStock <= p.minimumStock
-                                  ? ProdColors.amber
-                                  : ProdColors.green),
+                      Tooltip(
+                        message: p.alternateUnits.join(' · '),
+                        child: Text([
+                          '${_fmtNum(p.currentStock)} ${p.stockUnit}',
+                          ...p.alternateUnits,
+                        ].join(' · ')),
                       ),
                     ),
                     DataCell(
                       _badge(
-                        p.isActive ? 'Active' : 'Inactive',
+                        p.isActive ? 'Active · Deactivate' : 'Inactive · Activate',
                         p.isActive ? ProdColors.green : ProdColors.red,
                       ),
+                      onTap: () => _toggleProductStatus(p),
                     ),
                     DataCell(
                       Row(
@@ -1166,18 +1429,23 @@ class _ProductsScreenState extends State<ProductsScreen> {
           'Delete item?',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
         ),
-        content: Text('Delete “${p.name}” (${p.sku})?'),
+        content: Text('Move “${p.name}” (${p.sku}) to the company Bin?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              setState(() => _products.remove(p));
-              PosDataService.instance.deleteProduct(p.id);
-              _toast('Item deleted');
+              try {
+                await PosDataService.instance.deleteProduct(p.id);
+                if (!mounted) return;
+                await _loadProducts(reset: true);
+                if (mounted) _toast('Item moved to Bin');
+              } catch (error) {
+                if (mounted) _toast(error.toString());
+              }
             },
             child: const Text(
               'Delete',
@@ -1243,7 +1511,10 @@ class _ProductFormPageState extends State<ProductFormPage> {
   late final TextEditingController _skuCtrl;
   late final TextEditingController _descCtrl;
   late final TextEditingController _costCtrl;
+  late final TextEditingController _costSaleCtrl;
   late final TextEditingController _sellCtrl;
+  late final TextEditingController _sellStockCtrl;
+  bool _priceSyncing = false;
   late final TextEditingController _wholesalePriceCtrl;
   late final TextEditingController _wholesaleMinQtyCtrl;
   late final TextEditingController _taxRateCtrl;
@@ -1271,7 +1542,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
   late String _image;
   List<Map<String, String>> _categories = [];
   final Map<String, List<Map<String, String>>> _subCategoriesByCatId = {};
-  List<Map<String, String>> _suppliers = [];
+  List<SupplierChoice> _suppliers = [];
+  late final Future<List<SupplierChoice>> _supplierLookup = _loadProductSuppliers();
   late bool _hasExpiry;
   late bool _isExpiryManaged;
   late bool _wholesaleEnabled;
@@ -1282,6 +1554,35 @@ class _ProductFormPageState extends State<ProductFormPage> {
 
   String _fmtNum(double v) =>
       v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+  void _onPriceChanged(
+    TextEditingController source,
+    TextEditingController target, {
+    required bool multiply,
+  }) {
+    if (_priceSyncing) return;
+    final v = double.tryParse(source.text.trim());
+    final f = _options.factor;
+    _priceSyncing = true;
+    target.text = v != null && f > 0
+        ? (multiply ? v * f : v / f).toStringAsFixed(2)
+        : '';
+    _priceSyncing = false;
+  }
+
+  void _resyncDerivedPrices() {
+    final f = _options.factor;
+    final stockCost = double.tryParse(_costCtrl.text.trim());
+    final saleSell = double.tryParse(_sellCtrl.text.trim());
+    _priceSyncing = true;
+    _costSaleCtrl.text = stockCost != null && f > 0
+        ? (stockCost * f).toStringAsFixed(2)
+        : '';
+    _sellStockCtrl.text = saleSell != null && f > 0
+        ? (saleSell / f).toStringAsFixed(2)
+        : '';
+    _priceSyncing = false;
+  }
 
   @override
   void initState() {
@@ -1330,6 +1631,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
       code: p?.barcode ?? '',
       qrCode: p?.qrCode ?? '',
     );
+    _costSaleCtrl = TextEditingController();
+    _sellStockCtrl = TextEditingController();
+    _resyncDerivedPrices();
     _showInPos = p?.showInPos ?? true;
     _isActive = p?.isActive ?? true;
     _allowFractionalQty = p?.allowFractionalQty ?? false;
@@ -1354,7 +1658,9 @@ class _ProductFormPageState extends State<ProductFormPage> {
       _skuCtrl,
       _descCtrl,
       _costCtrl,
+      _costSaleCtrl,
       _sellCtrl,
+      _sellStockCtrl,
       _wholesalePriceCtrl,
       _wholesaleMinQtyCtrl,
       _taxRateCtrl,
@@ -1478,7 +1784,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
           'subcategoryId': target.subCategoryId,
         'categoryName': target.categoryName,
         'subCategoryName': target.subCategoryName,
-        if (target.supplierId.isNotEmpty) 'supplierId': target.supplierId,
+        'supplierId': target.supplierId.isEmpty ? null : target.supplierId,
         'supplierName': target.supplierName,
         'hasExpiry': target.hasExpiry,
         'isExpiryManaged': target.isExpiryManaged,
@@ -1506,10 +1812,36 @@ class _ProductFormPageState extends State<ProductFormPage> {
     }
   }
 
+  Future<List<SupplierChoice>> _loadProductSuppliers() async {
+    try {
+      final rows = await PosDataService.instance.loadSuppliers();
+      return rows.map((row) => <String, String>{
+        'id': (row['id'] ?? row['_id'] ?? '').toString(),
+        'name': (row['name'] ?? row['companyName'] ?? '').toString(),
+        'phone': (row['phone'] ?? '').toString(),
+        'code': (row['code'] ?? '').toString(),
+        'email': (row['email'] ?? '').toString(),
+      }).where((row) => row['name']!.isNotEmpty && row['id']!.isNotEmpty).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<SupplierChoice> _createProductSupplier(String name, String phone) async {
+    final result = await PosDataService.instance.saveSupplier({'name': name, 'phone': phone});
+    if (!result.success) throw StateError(result.message);
+    final supplier = result.data as Map;
+    final id = (supplier['id'] ?? supplier['_id'] ?? '').toString();
+    if (id.isEmpty) throw StateError('Supplier ID is missing.');
+    final choice = {'id': id, 'name': name, 'phone': phone};
+    _suppliers = [..._suppliers.where((row) => row['id'] != id), choice];
+    return choice;
+  }
+
   Future<void> _loadLookups() async {
     try {
       final cats = await PosDataService.instance.loadCategories();
-      final sups = await PosDataService.instance.loadSuppliers();
+      final supList = await _supplierLookup;
       if (!mounted) return;
 
       final rootCats = <Map<String, String>>[];
@@ -1528,20 +1860,14 @@ class _ProductFormPageState extends State<ProductFormPage> {
         }
       }
 
-      final supList = <Map<String, String>>[];
-      for (final s in sups) {
-        final id = (s['id'] ?? s['_id'] ?? '').toString().trim();
-        final name = (s['name'] ?? s['companyName'] ?? '').toString().trim();
-        if (id.isEmpty || name.isEmpty) continue;
-        supList.add({'id': id, 'name': name});
-      }
-
       setState(() {
         _categories = rootCats;
         _subCategoriesByCatId
           ..clear()
           ..addAll(subsMap);
-        _suppliers = supList;
+        _suppliers = {
+          for (final supplier in [...supList, ..._suppliers]) supplier['id']: supplier,
+        }.values.toList();
 
         if (_categoryId.isNotEmpty && _category.isEmpty) {
           final match = _categories.where((c) => c['id'] == _categoryId);
@@ -1923,42 +2249,144 @@ class _ProductFormPageState extends State<ProductFormPage> {
                         ItemUnits(
                           _options,
                           _sellCtrl,
-                          onChanged: () => setState(() {}),
+                          assignedUnits: widget.existing?.assignedUnits ?? const [],
+                          onChanged: () {
+                            _resyncDerivedPrices();
+                            setState(() {});
+                          },
                         ),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: _field(
-                                'Cost / ${_options.stock}',
-                                _costCtrl,
-                                hint: '0',
-                                keyboard: const TextInputType.numberWithOptions(
-                                  decimal: true,
+                        if (_options.stock != _options.sale) ...[
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: _field(
+                                  'Cost / ${_options.stock}',
+                                  _costCtrl,
+                                  hint: '0',
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  onChanged: (_) {
+                                    _onPriceChanged(
+                                      _costCtrl,
+                                      _costSaleCtrl,
+                                      multiply: true,
+                                    );
+                                    setState(() {});
+                                  },
                                 ),
-                                onChanged: (_) => setState(() {}),
                               ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: _field(
-                                'Price / ${_options.sale} *',
-                                _sellCtrl,
-                                hint: '0',
-                                keyboard: const TextInputType.numberWithOptions(
-                                  decimal: true,
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field(
+                                  'Sell / ${_options.stock}',
+                                  _sellStockCtrl,
+                                  hint: '0',
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  onChanged: (_) {
+                                    _onPriceChanged(
+                                      _sellStockCtrl,
+                                      _sellCtrl,
+                                      multiply: true,
+                                    );
+                                    setState(() {});
+                                  },
                                 ),
-                                onChanged: (_) => setState(() {}),
-                                validator: (v) {
-                                  final val =
-                                      double.tryParse((v ?? '').trim()) ?? 0;
-                                  if (val <= 0) return 'Must be > 0';
-                                  return null;
-                                },
                               ),
-                            ),
-                          ],
-                        ),
+                            ],
+                          ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: _field(
+                                  'Cost / ${_options.sale}',
+                                  _costSaleCtrl,
+                                  hint: '0',
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  onChanged: (_) {
+                                    _onPriceChanged(
+                                      _costSaleCtrl,
+                                      _costCtrl,
+                                      multiply: false,
+                                    );
+                                    setState(() {});
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field(
+                                  'Price / ${_options.sale} *',
+                                  _sellCtrl,
+                                  hint: '0',
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  onChanged: (_) {
+                                    _onPriceChanged(
+                                      _sellCtrl,
+                                      _sellStockCtrl,
+                                      multiply: false,
+                                    );
+                                    setState(() {});
+                                  },
+                                  validator: (v) {
+                                    final val =
+                                        double.tryParse((v ?? '').trim()) ?? 0;
+                                    if (val <= 0) return 'Must be > 0';
+                                    return null;
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ] else
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: _field(
+                                  'Cost / ${_options.stock}',
+                                  _costCtrl,
+                                  hint: '0',
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _field(
+                                  'Price / ${_options.sale} *',
+                                  _sellCtrl,
+                                  hint: '0',
+                                  keyboard:
+                                      const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                  onChanged: (_) => setState(() {}),
+                                  validator: (v) {
+                                    final val =
+                                        double.tryParse((v ?? '').trim()) ?? 0;
+                                    if (val <= 0) return 'Must be > 0';
+                                    return null;
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
                         if (sellVal > 0)
                           Container(
                             margin: const EdgeInsets.only(bottom: 12),
@@ -2273,6 +2701,8 @@ class _ProductFormPageState extends State<ProductFormPage> {
                               context,
                               _suppliers,
                               _supplierId,
+                              create: _createProductSupplier,
+                              loading: _supplierLookup,
                             );
                             if (choice == null || !mounted) return;
                             setState(() {
@@ -2284,7 +2714,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
                             decoration: const InputDecoration(
                               labelText: 'Supplier',
                               border: OutlineInputBorder(),
-                              suffixIcon: Icon(Icons.arrow_drop_down),
+                              suffixIcon: Icon(Icons.chevron_right),
                             ),
                             child: Text(
                               _supplier.isEmpty

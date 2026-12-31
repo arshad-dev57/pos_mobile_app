@@ -128,6 +128,7 @@ class CartLine {
   final String productId;
   final String name;
   final String? sku;
+  final String? description;
   double qty;
   int count;
   int priceRevision = 0;
@@ -153,6 +154,7 @@ class CartLine {
     required this.productId,
     required this.name,
     this.sku,
+    this.description,
     required this.qty,
     this.count = 0,
     required this.unitPrice,
@@ -232,6 +234,7 @@ class _SellScreenState extends State<SellScreen>
 
   final _customerCtrl = TextEditingController();
   final _customNameCtrl = TextEditingController();
+  final _customDescCtrl = TextEditingController();
   final _customPriceCtrl = TextEditingController();
   final _customQtyCtrl = TextEditingController(text: '1');
   final _discountCtrl = TextEditingController(text: '0');
@@ -301,6 +304,7 @@ class _SellScreenState extends State<SellScreen>
     if (widget.purchase) return;
     _loadCatalog();
     if (widget.editSale != null) return;
+    unawaited(PosDataService.instance.refreshProductCatalog());
     if (widget.initialCustomer case final customer?) {
       _customerId = customer['id']?.toString();
       _customerName = customer['name']?.toString();
@@ -324,6 +328,7 @@ class _SellScreenState extends State<SellScreen>
             productId: item.productId ?? item.sku,
             name: item.name,
             sku: item.sku.isEmpty ? null : item.sku,
+            description: item.description.isEmpty ? null : item.description,
             qty: item.qty,
             unitPrice: item.unitPrice,
             discountPct: item.discountPct,
@@ -346,6 +351,7 @@ class _SellScreenState extends State<SellScreen>
     _searchCtrl.dispose();
     _customerCtrl.dispose();
     _customNameCtrl.dispose();
+    _customDescCtrl.dispose();
     _customPriceCtrl.dispose();
     _customQtyCtrl.dispose();
     _discountCtrl.dispose();
@@ -466,7 +472,7 @@ class _SellScreenState extends State<SellScreen>
       );
       if (!mounted) return;
       final mapped = prods.map(_mapProduct).where((p) {
-        if (p.id.isEmpty) return false;
+        if (p.id.isEmpty || p.raw['isActive'] == false || p.raw['isDeleted'] == true) return false;
         if (!_isRestaurant) return true;
         // Mirror desktop: hide ingredients / showInPos=false from New Order grid.
         if (p.isIngredient ||
@@ -535,6 +541,7 @@ class _SellScreenState extends State<SellScreen>
           productId: id,
           name: (l['productName'] ?? l['name'] ?? 'Item').toString(),
           sku: l['sku']?.toString(),
+          description: l['description']?.toString(),
           qty: qty,
           unitPrice: price,
           unitName: unit,
@@ -997,59 +1004,48 @@ class _SellScreenState extends State<SellScreen>
     return '$packs ${product.salesUnit}${loose > 0 ? " + $loose Pcs" : ""}';
   }
 
-  Future<PosProduct?> _chooseSaleUnit(PosProduct pack) {
-    final piece = _mapProduct(pieceSaleProduct(pack.raw));
+  Future<PosProduct?> _chooseSaleUnit(PosProduct product, List<PosProduct> alternatives) {
+    final choices = [...alternatives, product];
     return showModalBottomSheet<PosProduct>(
       context: context,
       useSafeArea: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(
-                pack.name,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text(
-                '1 ${pack.salesUnit} = ${_formatSellQty(salesConversionFactor(pack.raw), piece.salesUnit)}',
-              ),
-            ),
-            for (final choice in [piece, pack])
-              Builder(
-                builder: (_) {
-                  final available = _saleLimit(choice) - _totalCartQty(choice);
-                  final enabled = available + 1e-9 >= 1;
-                  return ListTile(
-                    enabled: enabled,
-                    leading: Icon(
-                      choice == piece
-                          ? Icons.sell_outlined
-                          : Icons.inventory_2_outlined,
-                    ),
-                    title: Text('Sell by ${choice.salesUnit}'),
-                    subtitle: available.isFinite
-                        ? Text(
-                            '${(available + 1e-9).floor().clamp(0, double.infinity)} available',
-                          )
-                        : null,
-                    trailing: Text(
-                      _pkr(choice.price),
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    onTap: enabled ? () => Navigator.pop(ctx, choice) : null,
-                  );
-                },
-              ),
-          ],
-        ),
+      builder: (ctx) => ListView(
+        shrinkWrap: true,
+        children: [
+          ListTile(
+            title: Text(product.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text(catalogUnitEquations([product.raw])
+                .where((line) => line.contains(' = '))
+                .join(' · ')),
+          ),
+          for (final choice in choices)
+            Builder(builder: (_) {
+              final available = _saleLimit(choice) - _totalCartQty(choice);
+              final enabled = available + 1e-9 >= (choice.allowFractionalQty ? .001 : 1);
+              return ListTile(
+                enabled: enabled,
+                leading: Icon(choice == product ? Icons.inventory_2_outlined : Icons.sell_outlined),
+                title: Text('Sell by ${choice.salesUnit}'),
+                subtitle: available.isFinite ? Text(
+                  '${_formatSellQty(choice.allowFractionalQty ? available.clamp(0.0, double.infinity).toDouble() : (available + 1e-9).floor().clamp(0, double.infinity).toDouble(), choice.salesUnit)} available',
+                ) : null,
+                trailing: Text(_pkr(choice.price), style: const TextStyle(fontWeight: FontWeight.bold)),
+                onTap: enabled ? () => Navigator.pop(ctx, choice) : null,
+              );
+            }),
+        ],
       ),
     );
   }
 
   Future<void> _onProductTap(PosProduct p) async {
-    if (hasPieceSales(p.raw)) {
-      final choice = await _chooseSaleUnit(p);
+    if (p.raw['isActive'] == false || p.raw['isDeleted'] == true) {
+      _toast('${p.name} is unavailable for sale');
+      return;
+    }
+    final alternatives = alternateSaleUnits(p.raw).map(_mapProduct).toList();
+    if (alternatives.isNotEmpty) {
+      final choice = await _chooseSaleUnit(p, alternatives);
       if (!mounted || choice == null) return;
       p = choice;
     }
@@ -1205,6 +1201,7 @@ class _SellScreenState extends State<SellScreen>
 
   void _addCustomLine() {
     final name = _customNameCtrl.text.trim();
+    final desc = _customDescCtrl.text.trim();
     final price = double.tryParse(_customPriceCtrl.text.trim()) ?? 0;
     final qty = double.tryParse(_customQtyCtrl.text.trim()) ?? 1;
     if (name.isEmpty || price <= 0 || qty <= 0) {
@@ -1217,12 +1214,14 @@ class _SellScreenState extends State<SellScreen>
           id: 'C${DateTime.now().microsecondsSinceEpoch}',
           productId: 'custom',
           name: name,
+          description: desc.isEmpty ? null : desc,
           qty: qty,
           unitPrice: price,
           unitName: 'Pcs',
         ),
       );
       _customNameCtrl.clear();
+      _customDescCtrl.clear();
       _customPriceCtrl.clear();
       _customQtyCtrl.text = '1';
     });
@@ -1258,6 +1257,7 @@ class _SellScreenState extends State<SellScreen>
             'productId': l.productId,
             'name': l.name,
             'sku': l.sku ?? '',
+            'description': ?l.description,
             'quantity': l.qty,
             'unitPrice': l.unitPrice,
             'total': l.lineTotal,
@@ -1290,6 +1290,7 @@ class _SellScreenState extends State<SellScreen>
               (l) => HeldItem(
                 name: l.name,
                 sku: l.sku ?? '',
+                description: l.description ?? '',
                 productId: l.productId,
                 qty: l.qty,
                 unitPrice: l.unitPrice,
@@ -1429,6 +1430,7 @@ class _SellScreenState extends State<SellScreen>
       'name': l.name,
       'productName': l.name,
       'sku': l.sku ?? '',
+      if ((l.description ?? '').isNotEmpty) 'description': l.description,
       'quantity': l.qty,
       if (l.count > 0) 'count': l.count,
       'baseQuantity': l.stockQuantity,
@@ -1564,6 +1566,10 @@ class _SellScreenState extends State<SellScreen>
         return;
       }
       if (raw == null) continue;
+      if (raw['isActive'] == false || raw['isDeleted'] == true) {
+        _toast('${line.name} is inactive. Remove it to continue.');
+        return;
+      }
       final product = _mapProduct(
         raw,
         stock: inDeal ? (raw['stockQuantity'] as num).toDouble() : null,
@@ -2539,7 +2545,7 @@ class _SellScreenState extends State<SellScreen>
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${p.sku} · Catalog ${_pkr(p.price)} / ${uom.salesUnit}'
+                    'Catalog ${_pkr(p.price)} / ${uom.salesUnit}'
                     '${p.trackStock ? ' · Stock ${_formatSellQty(p.stock, uom.salesUnit)}' : ''}',
                     style: const TextStyle(
                       color: SellColors.muted,
@@ -2700,7 +2706,7 @@ class _SellScreenState extends State<SellScreen>
         !(_isRestaurant && MjMenuSeed.isLegacyDealProduct(match.raw))) {
       final product = match;
       _searchCtrl.clear();
-      if (hasPieceSales(product.raw)) {
+      if (alternateSaleUnits(product.raw).isNotEmpty) {
         await _onProductTap(product);
       } else {
         _addToCart(product, 1);
@@ -3314,7 +3320,10 @@ class _SellScreenState extends State<SellScreen>
                         ),
                         Text(
                           [
-                            if (p.sku.isNotEmpty) p.sku,
+                            if ('${p.raw['description'] ?? ''}'
+                                .trim()
+                                .isNotEmpty)
+                              '${p.raw['description']}'.trim(),
                             if (p.trackStock) 'Stock: ${_catalogStock(p)}',
                           ].join(' · '),
                           style: const TextStyle(
@@ -3378,7 +3387,8 @@ class _SellScreenState extends State<SellScreen>
             return Tooltip(
               message: [
                 p.name,
-                p.sku,
+                if ('${p.raw['description'] ?? ''}'.trim().isNotEmpty)
+                  '${p.raw['description']}'.trim(),
                 if (p.trackStock) 'Stock: ${_catalogStock(p)}',
               ].join(' '),
               child: InkWell(
@@ -3633,6 +3643,14 @@ class _SellScreenState extends State<SellScreen>
                         Expanded(
                           flex: 2,
                           child: TextField(
+                            controller: _customDescCtrl,
+                            decoration: _fieldDeco(hint: 'Description'),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
                             controller: _customPriceCtrl,
                             keyboardType: const TextInputType.numberWithOptions(
                               decimal: true,
@@ -3831,9 +3849,9 @@ class _SellScreenState extends State<SellScreen>
               ),
             ],
           ),
-          if (line.sku != null && !_isRestaurant)
+          if ((line.description ?? '').isNotEmpty && !_isRestaurant)
             Text(
-              line.sku!,
+              line.description!,
               style: const TextStyle(fontSize: 11, color: SellColors.muted),
             ),
           if (_isRestaurant)

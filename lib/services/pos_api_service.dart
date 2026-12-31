@@ -340,6 +340,16 @@ class PosApiService {
     body: body,
   );
 
+  Future<ApiResponse<dynamic>> binRequest(
+    String token, String method, String kind, {String? id, bool restore = false}
+  ) => _api.authRequest(
+    token, method,
+    '/api/pos/bin/$kind${id == null ? '' : '/${Uri.encodeComponent(id)}'}${restore ? '/restore' : ''}',
+  );
+
+  Future<ApiResponse<dynamic>> moveItemToBin(String token, String id) =>
+      _api.authRequest(token, 'DELETE', '/api/pos/items/${Uri.encodeComponent(id)}');
+
   Future<ApiResponse<dynamic>> deleteSale(String token, String id) =>
       _api.authRequest(
         token,
@@ -389,6 +399,15 @@ class PosApiService {
   }) => _api.authRequest(token, 'GET', '/api/pos/returns${_qs(query)}');
 
   // ─── Customers & Suppliers ─────────────────────────────────────────────────
+  Future<ApiResponse<dynamic>> customerStats(String token) => _api.authRequest(
+    token, 'GET', '/api/warehouse/customers/stats',
+    timeout: const Duration(seconds: 5),
+  );
+
+  Future<ApiResponse<dynamic>> setItemStatus(String token, String id, bool active) =>
+      _api.authRequest(token, 'PATCH',
+        '/api/pos/items/${Uri.encodeComponent(id)}/status', body: {'isActive': active});
+
   Future<ApiResponse<dynamic>> customerCredit(String token) => _api.authRequest(
     token,
     'GET',

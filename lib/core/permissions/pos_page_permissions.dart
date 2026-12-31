@@ -25,6 +25,8 @@ class PosPagePermissions {
   static const held = 'pos-held';
   static const customers = 'pos-customers';
   static const suppliers = 'pos-suppliers';
+  static const purchases = 'pos-purchases';
+  static const units = 'pos-units';
   static const categories = 'pos-categories';
   static const products = 'pos-products';
   static const inventory = 'pos-inventory';
@@ -80,6 +82,10 @@ class PosPagePermissions {
       label: 'Suppliers',
       navIndex: 6,
     ),
+    // Desktop-only sidebar pages — grantable here so one permission set
+    // covers both apps (no matching mobile nav tile).
+    PosPagePerm(page: purchases, label: 'Purchases', navIndex: -1),
+    PosPagePerm(page: units, label: 'Units', navIndex: -1),
     PosPagePerm(
       page: categories,
       label: 'Categories',

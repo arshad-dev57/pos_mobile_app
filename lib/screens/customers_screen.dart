@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import 'sell_screen.dart';
 import 'party_ledger_screen.dart';
 import '../core/utils/party_search.dart';
@@ -5,6 +6,7 @@ import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/widgets/optical_customer_form.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_contacts/flutter_contacts.dart';
 
 // ── Colors aligned with desktop sell + Flutter POS shell ──────────────
 class CustColors {
@@ -1470,7 +1472,69 @@ class _CustomersScreenState extends State<CustomersScreen> {
                         ),
                       ],
                     ),
-                    _labelField('Full name *', nameCtrl),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: _labelField('Full name *', nameCtrl)),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 20),
+                          child: IconButton(
+                            tooltip: 'Pick from contacts',
+                            onPressed: () async {
+                              try {
+                                var status = await FlutterContacts.permissions
+                                    .check(PermissionType.read);
+                                if (status != PermissionStatus.granted &&
+                                    status != PermissionStatus.limited) {
+                                  status = await FlutterContacts.permissions
+                                      .request(PermissionType.read);
+                                }
+                                if (status != PermissionStatus.granted &&
+                                    status != PermissionStatus.limited) {
+                                  setSheet(
+                                    () => error =
+                                        'Contacts permission is needed to pick a contact.',
+                                  );
+                                  return;
+                                }
+                                final contact = await FlutterContacts.native
+                                    .showPicker(
+                                      properties: {ContactProperty.phone},
+                                    );
+                                if (contact == null) return;
+                                final number = contact.phones
+                                    .map(
+                                      (p) =>
+                                          (p.normalizedNumber?.isNotEmpty ??
+                                              false)
+                                          ? p.normalizedNumber!
+                                          : p.number,
+                                    )
+                                    .firstWhere(
+                                      (v) => v.trim().isNotEmpty,
+                                      orElse: () => '',
+                                    );
+                                setSheet(() {
+                                  if ((contact.displayName ?? '')
+                                      .trim()
+                                      .isNotEmpty) {
+                                    nameCtrl.text = contact.displayName!
+                                        .trim();
+                                  }
+                                  if (number.isNotEmpty) {
+                                    phoneCtrl.text = number;
+                                  }
+                                });
+                              } catch (_) {}
+                            },
+                            icon: const Icon(
+                              Icons.contacts_outlined,
+                              color: Color(0xff146bb5),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     Row(
                       children: [
                         Expanded(child: _labelField('Phone', phoneCtrl)),
@@ -1744,6 +1808,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final noteCtrl = TextEditingController();
     var method = 'Cash';
     var saving = false;
+    final paymentId = const Uuid().v4();
     var action = kind == 'CREDIT' ? 'ISSUE' : 'ADD';
 
     final title = kind == 'PAYMENT'
@@ -1971,6 +2036,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                 amount,
                                 method,
                                 note,
+                                clientId: paymentId,
                               );
                             } catch (e) {
                               saving = false;

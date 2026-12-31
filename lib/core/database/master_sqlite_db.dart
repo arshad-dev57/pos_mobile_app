@@ -304,13 +304,15 @@ class MasterSqliteDb {
     List<String>? categoryIds,
     String stockFilter = 'all',
     bool activeOnly = false,
-    int limit = 200,
+    bool inactiveOnly = false,
+    int? limit = 200,
     int offset = 0,
   }) async {
     if (!isOpen) return const [];
     final whereParts = <String>[
       'is_deleted = 0',
       if (activeOnly) 'is_active = 1',
+      if (inactiveOnly) 'is_active = 0',
     ];
     final args = <Object?>[];
     if (query.trim().isNotEmpty) {
@@ -507,6 +509,12 @@ class MasterSqliteDb {
       });
     }
     return result;
+  }
+
+  Future<int> countActiveCustomers() async {
+    if (!isOpen) return 0;
+    final rows = await _db!.rawQuery('SELECT COUNT(*) AS count FROM customers WHERE is_active = 1');
+    return (rows.single['count'] as int?) ?? 0;
   }
 
   Future<List<Map<String, dynamic>>> getCustomers({
@@ -1191,7 +1199,8 @@ class MasterSqliteDb {
     for (final v in versions) {
       final row = byId[v[0]] ?? (v[2] == null ? null : bySync[v[2]]);
       if (row != null) {
-        if (row['sync_status'] != 'SYNCED') continue;
+        final serverDeleted = table == 'products' && v.length > 4 && v[4] == true;
+        if (row['sync_status'] != 'SYNCED' && !serverDeleted) continue;
         final old = DateTime.tryParse('${row['updated_at']}');
         final statusChanged =
             table == 'products' &&

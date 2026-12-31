@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/database/local_db.dart';
+import '../core/utils/product_uom.dart';
 import 'barcode_scanner_page.dart';
 
 const itemUnits = [
@@ -248,9 +249,16 @@ class _ItemCodesState extends State<ItemCodes> {
 }
 
 class ItemUnits extends StatefulWidget {
-  const ItemUnits(this.options, this.price, {super.key, this.onChanged});
+  const ItemUnits(
+    this.options,
+    this.price, {
+    super.key,
+    this.onChanged,
+    this.assignedUnits = const [],
+  });
   final ItemOptions options;
   final TextEditingController price;
+  final List<Map<String, dynamic>> assignedUnits;
   final VoidCallback? onChanged;
   @override
   State<ItemUnits> createState() => _ItemUnitsState();
@@ -280,6 +288,7 @@ class _ItemUnitsState extends State<ItemUnits> {
   @override
   void initState() {
     super.initState();
+    originalStock = o.stock;
     previous = o.factor;
     loadUnits();
   }
@@ -295,7 +304,9 @@ class _ItemUnitsState extends State<ItemUnits> {
       change();
       if (reset) {
         o.ratio.text =
-            companyUnitRatio(units, o.stock, o.sale)?.toString() ?? '';
+            (assignedFactor(o.sale) ?? companyUnitRatio(units, o.stock, o.sale))
+                ?.toString() ??
+            '';
         converted = widget.price.text;
       }
       previous = o.factor;
@@ -308,13 +319,36 @@ class _ItemUnitsState extends State<ItemUnits> {
     widget.onChanged?.call();
   }
 
+  double? assignedFactor(String name) {
+    if (!hasAssignedPack || !sameUnit(o.stock, originalStock)) return null;
+    for (final unit in widget.assignedUnits) {
+      if (sameUnit(unit['unitName'].toString(), name)) {
+        final factor = double.tryParse('${unit['conversionFactor']}');
+        if (factor != null && factor.isFinite && factor > 0) return factor;
+      }
+    }
+    return null;
+  }
+
+  bool sameUnit(String a, String b) => a.toLowerCase() == b.toLowerCase();
+  bool get hasAssignedPack => widget.assignedUnits.length > 1;
+  late final String originalStock;
+  Iterable<String> get equations => catalogUnitEquations([
+    {'stockUnitName': originalStock, 'units': widget.assignedUnits},
+  ]).where((line) => line.contains(' = '));
+
   Widget select(bool stock) {
     final current = stock ? o.stock : o.sale;
     final choices = <String, String>{
-      for (final unit in itemUnits) unit.toLowerCase(): unit,
-      for (final row in units.whereType<Map>())
-        if (row['code'] is String)
-          row['code'].toString().toLowerCase(): row['code'].toString(),
+      if (!hasAssignedPack)
+        for (final unit in itemUnits) unit.toLowerCase(): unit,
+      if (!hasAssignedPack)
+        for (final row in units.whereType<Map>())
+          if (row['code'] is String)
+            row['code'].toString().toLowerCase(): row['code'].toString(),
+      for (final row in widget.assignedUnits)
+        if (row['unitName'] is String && (stock || row['allowSale'] != false))
+          row['unitName'].toString().toLowerCase(): row['unitName'].toString(),
       o.stock.toLowerCase(): o.stock,
       o.sale.toLowerCase(): o.sale,
       current.toLowerCase(): current,
@@ -326,7 +360,7 @@ class _ItemUnitsState extends State<ItemUnits> {
         isExpanded: true,
         menuMaxHeight: 340,
         decoration: InputDecoration(
-          labelText: stock ? 'Stock unit' : 'Sale unit',
+          labelText: stock ? 'Stock unit' : 'Pack unit',
           border: const OutlineInputBorder(),
         ),
         items: [
@@ -339,17 +373,19 @@ class _ItemUnitsState extends State<ItemUnits> {
               ),
             ),
         ],
-        onChanged: (unit) {
-          if (unit == null || unit == current) return;
-          update(() {
-            if (stock) {
-              if (o.stock == o.sale) o.sale = unit;
-              o.stock = unit;
-            } else {
-              o.sale = unit;
-            }
-          }, reset: true);
-        },
+        onChanged: stock && hasAssignedPack
+            ? null
+            : (unit) {
+                if (unit == null || unit == current) return;
+                update(() {
+                  if (stock) {
+                    if (o.stock == o.sale) o.sale = unit;
+                    o.stock = unit;
+                  } else {
+                    o.sale = unit;
+                  }
+                }, reset: true);
+              },
       ),
     );
   }
@@ -359,7 +395,30 @@ class _ItemUnitsState extends State<ItemUnits> {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Row(children: [select(true), const SizedBox(width: 10), select(false)]),
-      if (o.stock.toLowerCase() == 'pcs' && o.stock == o.sale)
+      if (hasAssignedPack) ...[
+        const SizedBox(height: 12),
+        Text('Assigned units', style: Theme.of(context).textTheme.titleSmall),
+        for (final unit in widget.assignedUnits)
+          Text(
+            [
+              unit['unitName'],
+              if (unit['unitCode'] != null &&
+                  !sameUnit(
+                    unit['unitName'].toString(),
+                    unit['unitCode'].toString(),
+                  ))
+                '(${unit['unitCode']})',
+              if (sameUnit(unit['unitName'].toString(), originalStock))
+                '· Stock',
+              if (sameUnit(unit['unitName'].toString(), o.sale))
+                '· Default sale',
+            ].join(' '),
+          ),
+        for (final equation in equations) Text(equation),
+      ],
+      if (!hasAssignedPack &&
+          o.stock.toLowerCase() == 'pcs' &&
+          o.stock == o.sale)
         TextButton.icon(
           icon: const Icon(Icons.inventory_2_outlined, size: 18),
           label: const Text('Sell by piece and pack'),
@@ -371,6 +430,7 @@ class _ItemUnitsState extends State<ItemUnits> {
         const SizedBox(height: 12),
         TextFormField(
           controller: o.ratio,
+          readOnly: assignedFactor(o.sale) != null,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: InputDecoration(
             labelText: '1 ${o.sale} = how many ${o.stock}?',

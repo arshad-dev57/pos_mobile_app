@@ -51,4 +51,43 @@ void main() {
       expect(options.fields['salesConversionFactor'], 24);
     },
   );
+  testWidgets('Imported pack and piece assignments appear in the editor', (
+    tester,
+  ) async {
+    final options = ItemOptions(stock: 'PACKS', sale: 'PACKS');
+    final price = TextEditingController(text: '120');
+    addTearDown(options.dispose);
+    addTearDown(price.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ItemUnits(
+            options,
+            price,
+            assignedUnits: const [
+              {'unitName': 'PACKS', 'unitCode': 'PAC', 'conversionFactor': 1},
+              {
+                'unitName': 'PIECES',
+                'unitCode': 'PCS',
+                'conversionFactor': 1 / 12,
+              },
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('PACKS (PAC) · Stock · Default sale'), findsOneWidget);
+    expect(find.text('PIECES (PCS)'), findsOneWidget);
+    expect(find.text('1 PACKS = 12 PIECES'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('false-PACKS')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PIECES').last);
+    await tester.pumpAndSettle();
+    expect(options.stock, 'PACKS');
+    expect(options.sale, 'PIECES');
+    expect(options.factor, closeTo(1 / 12, 1e-10));
+    expect(price.text, '10.00');
+  });
 }

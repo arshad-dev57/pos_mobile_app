@@ -19,14 +19,32 @@ class MainActivity : FlutterActivity() {
             }
             try {
                 val root = File(cacheDir, "shared-invoices").canonicalFile
-                val file = File(call.argument<String>("path") ?: "").canonicalFile
-                require(file.parentFile?.parentFile == root && file.extension == "pdf" && file.isFile)
-                val uri = FileProvider.getUriForFile(this, "$packageName.invoices", file)
+                val paths = call.argument<List<String>>("paths")
+                    ?: listOfNotNull(call.argument<String>("path"))
+                val files = paths.map { File(it).canonicalFile }
+                require(files.isNotEmpty())
+                for (file in files) {
+                    require(
+                        file.parentFile?.parentFile == root &&
+                            file.extension in listOf("pdf", "png") &&
+                            file.isFile
+                    )
+                }
+                val uris = files.map { FileProvider.getUriForFile(this, "$packageName.invoices", it) }
                 val phone = call.argument<String>("phone").orEmpty()
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/pdf"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newUri(contentResolver, file.name, uri)
+                val image = files.first().extension == "png"
+                val intent = if (uris.size > 1) {
+                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                    }
+                } else {
+                    Intent(Intent.ACTION_SEND).apply {
+                        putExtra(Intent.EXTRA_STREAM, uris.first())
+                    }
+                }
+                intent.apply {
+                    type = if (image) "image/png" else "application/pdf"
+                    clipData = ClipData.newUri(contentResolver, files.first().name, uris.first())
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     // Some WhatsApp versions still ask the user to choose a contact.
                     if (phone.matches(Regex("[1-9][0-9]{6,14}"))) {

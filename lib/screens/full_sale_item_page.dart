@@ -27,6 +27,7 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
   final name = TextEditingController(),
       qty = TextEditingController(text: '1'),
       rate = TextEditingController(),
+      desc = TextEditingController(),
       count = TextEditingController();
   final focus = FocusNode();
   final form = GlobalKey<FormState>();
@@ -47,6 +48,7 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
     final line = widget.editing;
     if (line != null) {
       qty.text = number(line.qty);
+      desc.text = line.description ?? '';
       count.text = line.count == 0 ? '' : '${line.count}';
       discount = line.discount;
       final p = widget.product({
@@ -70,7 +72,7 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
   @override
   void dispose() {
     timer?.cancel();
-    for (final c in [name, qty, rate, count]) {
+    for (final c in [name, qty, rate, desc, count]) {
       c.dispose();
     }
     focus.dispose();
@@ -168,40 +170,10 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
     search(code, exact: true);
   }
 
-  List<PosProduct> units(PosProduct p) {
-    final options = <String, PosProduct>{p.salesUnit.toLowerCase(): p};
-    if (hasPieceSales(p.raw)) {
-      final piece = widget.product(pieceSaleProduct(p.raw));
-      options[piece.salesUnit.toLowerCase()] = piece;
-    }
-    final rows = p.raw['units'] ?? p.raw['productUnits'];
-    if (rows is List) {
-      for (final r in rows.whereType<Map>()) {
-        final label = (r['unitName'] ?? '').toString().trim();
-        final factor = double.tryParse('${r['conversionFactor']}') ?? 0;
-        if (r['allowSale'] == false ||
-            r['isActive'] == false ||
-            label.isEmpty ||
-            factor <= 0 ||
-            options.containsKey(label.toLowerCase())) {
-          continue;
-        }
-        options[label.toLowerCase()] = widget.product({
-          ...p.raw,
-          'salesUnitName': label,
-          'salesConversionFactor': factor,
-          'productUnitId': r['id'],
-          'sellingPrice':
-              r['sellingPrice'] ??
-              _money(p.price * factor / salesConversionFactor(p.raw)),
-          'wholesalePrice': r['wholesalePrice'] ?? 0,
-          'minWholesaleQty': r['minWholesaleQty'] ?? 0,
-          'allowFractionalQty': r['allowFractionalQty'] == true,
-        });
-      }
-    }
-    return options.values.toList();
-  }
+  List<PosProduct> units(PosProduct product) => [
+    product,
+    ...alternateSaleUnits(product.raw).map(widget.product),
+  ];
 
   void select(PosProduct p, {bool editing = false}) {
     timer?.cancel();
@@ -237,6 +209,7 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
       productId: p.id,
       name: p.name,
       sku: p.sku,
+      description: desc.text.trim().isEmpty ? null : desc.text.trim(),
       qty: quantity,
       unitName: p.salesUnit,
       unitPrice: price,
@@ -257,6 +230,7 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
     name.clear();
     qty.text = '1';
     rate.clear();
+    desc.clear();
     count.clear();
     discount = const SaleDiscount(0);
     focus.requestFocus();
@@ -328,6 +302,11 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
   Widget build(BuildContext context) {
     final p = selected;
     final available = p == null ? null : widget.available(p);
+    final equations = p == null
+        ? const <String>[]
+        : catalogUnitEquations([p.raw])
+              .where((line) => line.contains(' = '))
+              .toList();
     return Scaffold(
       backgroundColor: const Color(0xfff3f6fa),
       appBar: AppBar(
@@ -374,7 +353,7 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
                             controller: name,
                             focusNode: focus,
                             decoration: saleField('Item Name').copyWith(
-                              hintText: 'Search by name, SKU or barcode',
+                              hintText: 'Search by name or barcode',
                               suffixIcon: IconButton(
                                 tooltip: 'Search catalog',
                                 icon: const Icon(Icons.search),
@@ -439,7 +418,11 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                       subtitle: Text(
-                                        [item.sku, item.salesUnit]
+                                        [
+                                          '${item.raw['description'] ?? ''}'
+                                              .trim(),
+                                          item.salesUnit,
+                                        ]
                                             .where((v) => v.isNotEmpty)
                                             .join(' · '),
                                       ),
@@ -493,6 +476,14 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
                               ),
                             ],
                           ),
+                          if (equations.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                equations.join(' · '),
+                                style: const TextStyle(color: Colors.blueGrey),
+                              ),
+                            ),
                           if (available != null && available.isFinite)
                             Padding(
                               padding: const EdgeInsets.only(top: 6),
@@ -503,6 +494,17 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
                             ),
                           const SizedBox(height: 18),
                           numeric('Rate (Price/Unit)', rate),
+                          const SizedBox(height: 18),
+                          TextFormField(
+                            controller: desc,
+                            decoration: saleField(
+                              'Description (optional)',
+                            ).copyWith(
+                              prefixIcon: const Icon(Icons.notes_outlined),
+                            ),
+                            textInputAction: TextInputAction.next,
+                            onChanged: (_) => setState(() => error = null),
+                          ),
                           const SizedBox(height: 18),
                           numeric('Count', count, whole: true),
                           if (p != null) ...[
