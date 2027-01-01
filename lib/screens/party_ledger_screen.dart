@@ -1,9 +1,18 @@
+import 'document_preview_screen.dart';
+import '../models/order_document_kind.dart';
+import 'accounts_screen.dart';
+import 'estimate_create_screen.dart';
+import 'returns_screen.dart';
+import '../widgets/load_more_list.dart';
+import '../widgets/share_format_sheet.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
 import '../services/invoice_share_service.dart';
 import '../services/party_statement.dart';
+import '../services/payment_reminder.dart';
+import '../services/sale_branding.dart';
 import '../services/pos_data_service.dart';
 import '../services/receipt_service.dart';
 import '../services/sale_print_service.dart';
@@ -41,7 +50,9 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
   String? error;
   bool busy = false;
   String query = '';
-  int page=1, revision=0;
+  int page = 0, revision = 0;
+  bool loadingMore = false, moreFailed = false;
+  bool get hasMore => data?['pagination']?['hasNext'] == true;
   Timer? searchTimer;
   final _searchController = TextEditingController();
   final expanded = <Object>{};
@@ -102,6 +113,31 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
       return;
     }
     _toast('This imported sale is available as a historical invoice.');
+    final sale = _historicalInvoice(statement, row);
+    final service = SalePrintService.instance;
+    final pdf = service.buildNewSaleInvoice(sale);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => SaleDoneSheet(
+        readOnly: true,
+        sale: sale,
+        pdf: pdf,
+        onPrint: () async {
+          await service.printInvoicePdf(
+            await pdf,
+            InvoiceShareService.partyFilename(sale.customerName),
+          );
+        },
+      ),
+    );
+  }
+
+  ReceiptSaleData _historicalInvoice(
+    PartyStatement statement,
+    StatementRow row,
+  ) {
     final lines = (row['items'] as List? ?? const []).whereType<Map>().map((
       item,
     ) {
@@ -122,7 +158,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     }).toList();
     final total = ((row['total'] ?? row['debit']) as num) / 100;
     final due = row['outstanding'] as num?;
-    final sale = ReceiptSaleData(
+    return ReceiptSaleData(
       invoiceNumber: '${row['reference'] ?? row['id']}',
       createdAt: DateTime.parse('${row['date']}').toLocal(),
       customerName: _english(statement.name, 'Customer'),
@@ -136,24 +172,6 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
           ? 0
           : (total - due / 100).clamp(0.0, total).toDouble(),
       items: lines,
-    );
-    final service = SalePrintService.instance;
-    final pdf = service.buildNewSaleInvoice(sale);
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => SaleDoneSheet(
-        readOnly: true,
-        sale: sale,
-        pdf: pdf,
-        onPrint: () async {
-          await service.printInvoicePdf(
-            await pdf,
-            'Invoice-${sale.invoiceNumber}.pdf',
-          );
-        },
-      ),
     );
   }
 
@@ -170,35 +188,153 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     super.dispose();
   }
 
-  Future<void> load() async {
-    final request=++revision;
+  Future<void> load({bool append = false}) async {
+    if (append &&
+        (busy || loadingMore || !hasMore || searchTimer?.isActive == true)) {
+      return;
+    }
+    searchTimer?.cancel();
+    final request = ++revision;
+    final requested = append ? page + 1 : 1;
     setState(() {
-      busy = true;
+      busy = !append;
+      loadingMore = append;
+      moreFailed = false;
       error = null;
     });
     try {
-      final end=range?.end;
-      final next = await PosDataService.instance.partyStatementPage(widget.kind,widget.id,{
-        'page':page,'limit':20,'search':query,
-        'from':range?.start.toUtc().toIso8601String(),
-        if(end!=null) 'until':DateTime(end.year,end.month,end.day+1).toUtc().toIso8601String(),
+      final end = range?.end;
+      final next = await PosDataService.instance
+          .partyStatementPage(widget.kind, widget.id, {
+            'page': requested,
+            'limit': 20,
+            'search': query,
+            'from': range?.start.toUtc().toIso8601String(),
+            if (end != null)
+              'until': DateTime(
+                end.year,
+                end.month,
+                end.day + 1,
+              ).toUtc().toIso8601String(),
+          });
+      if (!mounted || request != revision) return;
+      if (append) {
+        final existing = data!['rows'] as List;
+        final ids = existing.map((row) => row['id']).toSet();
+        // The API returns each page oldest first. Older pages precede the
+        // existing rows so the reversed view keeps the newest entry on top.
+        next['rows'] = [
+          for (final row in next['rows'])
+            if (ids.add(row['id'])) row,
+          ...existing,
+        ];
+      }
+      setState(() {
+        data = next;
+        page = next['pagination']['page'];
       });
-      if (mounted && request==revision) setState(() {data=next;page=next['pagination']['page'];});
     } catch (e) {
-      if (mounted && request==revision) setState(() => error = e.toString());
+      if (mounted && request == revision) {
+        setState(() {
+          if (append) {
+            moreFailed = true;
+          } else {
+            error = e.toString();
+          }
+        });
+      }
     } finally {
-      if (mounted && request==revision) setState(() => busy = false);
+      if (mounted && request == revision) {
+        setState(() {
+          if (!append) busy = false;
+          loadingMore = false;
+        });
+      }
     }
   }
 
-  Future<void> output(PartyStatement s, String action) async {
+  Future<void> _deletePayment(StatementRow row) async {
     if (busy) return;
+    final ok=await showDialog<bool>(context:context,builder:(d)=>AlertDialog(
+      title:const Text('Delete payment?'),
+      content:Text('Remove ${row['reference']} (Rs ${ledgerMoney((row['credit'] as num).toInt())}) from this customer ledger? The balance will be recalculated.'),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(d,false),child:const Text('Cancel')),
+        TextButton(onPressed:()=>Navigator.pop(d,true),child:const Text('Delete payment')),
+      ],
+    ));
+    if(ok!=true || !mounted || busy) return;
+    setState(()=>busy=true);
+    try {
+      final source=row['deletePaymentSource'] as String;
+      final key=row['id'] as String;
+      await PosDataService.instance.deleteCustomerPayment(widget.id,source,
+          source=='pos' ? key.substring('account:'.length) : key);
+      if(mounted) { _toast('Payment removed'); await load(); }
+    } catch(e) {
+      if(mounted) _toast(e.toString());
+    } finally {
+      if(mounted) setState(()=>busy=false);
+    }
+  }
+
+  Future<ReceiptSaleData> _invoiceForRow(
+    PartyStatement s,
+    StatementRow saleRow,
+  ) async {
+    final service = SalePrintService.instance;
+    final id = '${saleRow['id']}';
+    return id.startsWith('sale:')
+        ? service.saleFromMap({
+            ...await PosDataService.instance.saleForInvoice(id.substring(5)),
+            'customerName': s.name,
+          })
+        : _historicalInvoice(s, saleRow);
+  }
+
+  Future<void> output(
+    PartyStatement s,
+    String action, {
+    StatementRow? saleRow,
+  }) async {
+    if (busy) return;
+    final whatsapp = action == 'WhatsApp';
+    final format = action == 'Print'
+        ? InvoiceShareFormat.pdf
+        : await pickShareFormat(
+            context,
+            title: whatsapp
+                ? 'Send on WhatsApp'
+                : saleRow == null
+                ? 'Share statement'
+                : 'Share invoice',
+          );
+    if (!mounted || format == null) return;
     final box = context.findRenderObject()! as RenderBox;
     final origin = box.localToGlobal(Offset.zero) & box.size;
     setState(() => busy = true);
     try {
+      if (saleRow != null) {
+        final service = SalePrintService.instance;
+        final sale = await _invoiceForRow(s, saleRow);
+        final bytes = await service.buildNewSaleInvoice(sale);
+        if (!mounted) return;
+        await InvoiceShareService.share(
+          bytes,
+          sale.invoiceNumber,
+          origin,
+          partyName:s.name,
+          format: format,
+          whatsappPhone: whatsapp ? '${s.data['party']['phone'] ?? ''}' : null,
+        );
+        return;
+      }
       if (s.data['pagination'] != null) {
-        s=PartyStatement(await PosDataService.instance.partyStatement(widget.kind,widget.id),start:s.start,end:s.end);
+        s = PartyStatement(
+          await PosDataService.instance.partyStatement(widget.kind, widget.id),
+          start: s.start,
+          end: s.end,
+        );
       }
       final bytes = await s.pdf();
       if (!mounted) return;
@@ -207,32 +343,65 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
           name: 'Ledger-${s.name}.pdf',
           onLayout: (_) => bytes,
         );
-      } else if (action == 'WhatsApp image') {
-        final pages = await Printing.raster(
-          bytes,
-          dpi: 140,
-        ).asyncMap((page) => page.toPng()).toList();
-        if (!mounted) return;
-        await InvoiceShareService.shareImage(
-          pages,
-          s.name,
-          origin,
-          ledger: true,
-          whatsappPhone: '${s.data['party']['phone'] ?? ''}',
-        );
       } else {
         await InvoiceShareService.share(
           bytes,
           s.name,
           origin,
+          partyName:s.name,
           ledger: true,
-          whatsappPhone: action == 'WhatsApp'
-              ? (s.data['party']['phone'] ?? '')
-              : null,
+          format: format,
+          whatsappPhone: whatsapp ? (s.data['party']['phone'] ?? '') : null,
         );
       }
     } catch (e) {
-      if (mounted) _toast('Could not prepare statement: $e');
+      if (mounted) _toast('Could not prepare ${saleRow == null ? 'statement' : 'invoice'}: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  // Vyapar-style reminder: branded card + the bank-detail message from
+  // Settings → WhatsApp → Payment reminder.
+  Future<void> _sendReminder(PartyStatement s) async {
+    if (busy) return;
+    final format = await pickShareFormat(context, title: 'Send reminder');
+    if (!mounted || format == null) return;
+    final box = context.findRenderObject()! as RenderBox;
+    final origin = box.localToGlobal(Offset.zero) & box.size;
+    setState(() => busy = true);
+    try {
+      final branding = await SaleBranding.load();
+      final pos = await PosDataService.instance.getPosSettings();
+      final reminder = PaymentReminder.fromSettings(pos);
+      final signed = s.customer ? s.closing : -s.closing;
+      final amount = signed > 0 ? signed : 0;
+      final user = AuthController.instance.currentUser ?? const {};
+      final business = user['businessDetails'] is Map
+          ? user['businessDetails'] as Map
+          : const {};
+      final email = (business['email'] ?? user['email'] ?? '').toString();
+      final bytes = await buildPaymentReminderPdf(
+        businessName: branding.name,
+        businessEmail: email,
+        amount: amount,
+        logo: branding.logo,
+      );
+      if (!mounted) return;
+      await InvoiceShareService.share(
+        bytes,
+        'Reminder-${s.name}',
+        origin,
+        partyName: 'Reminder-${s.name}',
+        format: format,
+        whatsappPhone: '${s.data['party']['phone'] ?? ''}',
+        text: reminder.message(
+          amount: 'Rs ${ledgerMoney(amount)}',
+          businessName: branding.name,
+        ),
+      );
+    } catch (e) {
+      if (mounted) _toast('Could not prepare reminder: $e');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -241,18 +410,39 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
   Future<void> outputEntry(
     PartyStatement statement,
     StatementRow row,
-    String action,
-  ) async {
+    String action, {
+    bool isSale = false,
+  }) async {
+    if (isSale && action == 'Preview') {
+      return DocumentPreviewScreen.open(
+        context,
+        reference: '${row['reference'] ?? row['id']}',
+        loadPdf: () async => SalePrintService.instance.buildNewSaleInvoice(
+          await _invoiceForRow(statement, row),
+        ),
+      );
+    }
+    if (isSale && action != 'Print') {
+      return output(statement, action, saleRow: row);
+    }
     final debit = (row['debit'] as num).toInt();
     final credit = (row['credit'] as num).toInt();
     final balance = (row['balance'] as num).toInt();
     final opening = balance - (statement.customer ? 1 : -1) * (debit - credit);
     final selected = PartyStatement({
       ...statement.data,
-      'pagination':null,
+      'pagination': null,
       'opening': opening,
       'rows': [row],
     });
+    if (action == 'Preview') {
+      return DocumentPreviewScreen.open(
+        context,
+        title: 'Transaction preview',
+        reference: '${row['reference'] ?? row['id']}',
+        loadPdf: selected.pdf,
+      );
+    }
     await output(selected, action);
   }
 
@@ -299,7 +489,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     );
     if (mounted && to != null) {
       setState(() => range = DateTimeRange(start: from, end: to));
-      page=1; await load();
+      await load();
     }
   }
 
@@ -319,47 +509,10 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
         _ => null,
       };
     });
-    page=1;load();
+    load();
   }
 
-  /// Lets the user pick how to send on WhatsApp — PDF document or images.
-  Future<String?> _pickWhatsAppFormat() {
-    return showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 14, 16, 6),
-              child: Text(
-                'Send on WhatsApp',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.picture_as_pdf_outlined),
-              title: const Text('Send as PDF'),
-              subtitle: const Text('Document, one file'),
-              onTap: () => Navigator.pop(ctx, 'WhatsApp'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.image_outlined),
-              title: const Text('Send as image'),
-              subtitle: const Text('One image per page'),
-              onTap: () => Navigator.pop(ctx, 'WhatsApp image'),
-            ),
-            const SizedBox(height: 6),
-          ],
-        ),
-      ),
-    );
-  }
 
-  Future<void> _outputWhatsApp(PartyStatement s) async {
-    final format = await _pickWhatsAppFormat();
-    if (format != null) await output(s, format);
-  }
 
   void _toast(String message) {
     ScaffoldMessenger.of(
@@ -443,38 +596,44 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
   }
 
   Widget _list(PartyStatement s) {
-    final rows=s.rows.reversed.toList();
-    final meta=s.data['pagination'];
-    return RefreshIndicator(
-      onRefresh: load,
-      child: ListView.builder(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(7, 10, 7, 90),
-        itemCount: rows.isEmpty ? 2 : rows.length + 1,
-        itemBuilder: (_, i) {
-          if (i == 0) {
-            return Column(
-              children: [_summary(s), const SizedBox(height: 10), _search(s),
-                Row(mainAxisAlignment:MainAxisAlignment.center,children:[
-                  IconButton(tooltip:'Previous page',icon:const Icon(Icons.chevron_left),onPressed:busy || page<=1 ? null : (){page--;load();}),
-                  Text("Page $page of ${meta['pages']} · ${meta['total']} entries"),
-                  IconButton(tooltip:'Next page',icon:const Icon(Icons.chevron_right),onPressed:busy || meta['hasNext']!=true ? null : (){page++;load();}),
-                ]),
-              ],
-            );
-          }
-          if (rows.isEmpty) {
-            return const Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                'No transactions found.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: _grey),
-              ),
-            );
-          }
-          return _entry(s, rows[i - 1]);
-        },
+    final rows = s.rows.reversed.toList();
+    return LoadMoreList(
+      onLoadMore: hasMore && !busy && !loadingMore && !moreFailed
+          ? () => load(append: true)
+          : null,
+      child: RefreshIndicator(
+        onRefresh: load,
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(7, 10, 7, 90),
+          itemCount: rows.isEmpty
+              ? 2
+              : rows.length + 1 + (loadingMore || moreFailed ? 1 : 0),
+          itemBuilder: (_, i) {
+            if (i == 0) {
+              return Column(
+                children: [_summary(s), const SizedBox(height: 10), _search(s)],
+              );
+            }
+            if (rows.isEmpty) {
+              return const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'No transactions found.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: _grey),
+                ),
+              );
+            }
+            if (i > rows.length) {
+              return LoadMoreFooter(
+                loading: loadingMore,
+                onRetry: () => load(append: true),
+              );
+            }
+            return _entry(s, rows[i - 1]);
+          },
+        ),
       ),
     );
   }
@@ -574,13 +733,13 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                 _summaryButton(
                   Icons.notification_add_outlined,
                   'Send Reminder',
-                  () => _outputWhatsApp(s),
+                  () => _sendReminder(s),
                 ),
                 const SizedBox(height: 26, child: VerticalDivider(width: 1)),
                 _summaryButton(
                   Icons.assignment_outlined,
                   'Send Statement',
-                  () => output(s, 'Share PDF'),
+                  () => output(s, 'Share'),
                 ),
               ],
             ),
@@ -623,7 +782,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
               child: TextField(
                 controller: _searchController,
                 onChanged: (value) {
-                  query=value.trim(); page=1; searchTimer?.cancel();
+                  query=value.trim(); revision++; searchTimer?.cancel();
                   searchTimer=Timer(const Duration(milliseconds:220),load);
                 },
                 style: const TextStyle(fontSize: 13),
@@ -797,14 +956,19 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                       outstanding ?? unused ?? balance,
                     ),
                     _iconButton(
+                      Icons.visibility_outlined,
+                      isSale ? 'Preview invoice' : 'Preview transaction',
+                      () => outputEntry(s, r, 'Preview', isSale: isSale),
+                    ),
+                    _iconButton(
                       Icons.print_outlined,
                       'Print',
                       () => outputEntry(s, r, 'Print'),
                     ),
                     _iconButton(
                       Icons.reply_outlined,
-                      'Share PDF',
-                      () => outputEntry(s, r, 'Share PDF'),
+                      'Share',
+                      () => outputEntry(s, r, 'Share', isSale: isSale),
                       mirrored: true,
                     ),
                     SizedBox(
@@ -814,20 +978,18 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                         icon: const Icon(Icons.more_vert, color: _grey),
                         onSelected: (v) async {
                           if (v == 'payment') return payment(s, r);
-                          if (v == 'whatsapp') {
-                            final format = await _pickWhatsAppFormat();
-                            if (format != null) await outputEntry(s, r, format);
-                            return;
-                          }
-                          return outputEntry(s, r, v);
+                          if (v == 'deletePayment') return _deletePayment(r);
+                          return outputEntry(s, r, v, isSale: isSale);
                         },
                         itemBuilder: (_) => [
+                          if (isCustomer && r['deletePaymentSource'] != null && AuthController.instance.isManagerUser())
+                            const PopupMenuItem(value:'deletePayment',child:Text('Delete payment')),
                           const PopupMenuItem(
-                            value: 'Share PDF',
-                            child: Text('Share as PDF'),
+                            value: 'Share',
+                            child: Text('Share'),
                           ),
                           const PopupMenuItem(
-                            value: 'whatsapp',
+                            value: 'WhatsApp',
                             child: Text('Send via WhatsApp'),
                           ),
                           const PopupMenuItem(
@@ -925,97 +1087,159 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     if (mounted) await load();
   }
 
+  // Vyapar-style actions sheet: grouped icon grid of everything creatable
+  // from this party's ledger.
   Future<void> _openActions(PartyStatement s) async {
+    final party = s.data['party'] as Map? ?? const {};
+    final initialCustomer = {
+      'id': widget.id,
+      'name': party['name'],
+      'phone': party['phone'],
+    };
     final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (sheetContext) {
-        Widget tile(IconData icon, String label, String value) => ListTile(
-          leading: CircleAvatar(
-            radius: 18,
-            backgroundColor: _blue.withValues(alpha: .1),
-            child: Icon(icon, size: 18, color: _blue),
+        Widget tile(IconData icon, String label, String value) => SizedBox(
+          width: 84,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => Navigator.of(sheetContext).pop(value),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: _blue.withValues(alpha: .1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(icon, size: 21, color: _blue),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      height: 1.25,
+                      color: _title,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-          title: Text(
-            label,
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-          trailing: const Icon(Icons.chevron_right, color: _grey),
-          onTap: () => Navigator.of(sheetContext).pop(value),
+        );
+        Widget section(String title, List<Widget> tiles) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 4),
+              child: Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: _title,
+                ),
+              ),
+            ),
+            Wrap(
+              children: tiles,
+            ),
+          ],
         );
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: const Color(0xffe0e0e0),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  s.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _title,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 8),
+                if (isCustomer)
+                  section('Sale Transactions', [
+                    tile(Icons.receipt_long_outlined, 'Sale Invoice', 'sale'),
+                    tile(Icons.currency_rupee, 'Payment-In', 'payment'),
+                    tile(
+                      Icons.assignment_return_outlined,
+                      'Cr. Note/ Sale Return',
+                      'return',
+                    ),
+                    tile(
+                      Icons.shopping_bag_outlined,
+                      'Sale Order',
+                      'doc:salesOrder',
+                    ),
+                    tile(
+                      Icons.description_outlined,
+                      'Estimate/ Quotation',
+                      'doc:estimate',
+                    ),
+                    tile(
+                      Icons.local_shipping_outlined,
+                      'Delivery Note',
+                      'doc:deliveryNote',
+                    ),
+                  ])
+                else
+                  section('Purchase Transactions', [
+                    tile(
+                      Icons.shopping_cart_outlined,
+                      'Purchase',
+                      'purchase',
+                    ),
+                    tile(Icons.currency_rupee, 'Payment-Out', 'payment'),
+                  ]),
+                section('Other Transactions', [
+                  tile(Icons.wallet_outlined, 'Expenses', 'expenses'),
+                ]),
+                const SizedBox(height: 10),
+                GestureDetector(
+                  onTap: () => Navigator.of(sheetContext).pop(),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: const BoxDecoration(
+                      color: Color(0xff222222),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.close,
+                      color: Colors.white,
+                      size: 22,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              if (isCustomer) ...[
-                tile(
-                  Icons.receipt_long_outlined,
-                  'Sales Invoice',
-                  'sale',
-                ),
-                tile(Icons.payments_outlined, 'Payment In', 'payment'),
-                tile(
-                  Icons.assignment_return_outlined,
-                  'Credit Note',
-                  'credit',
-                ),
-              ] else ...[
-                tile(
-                  Icons.receipt_long_outlined,
-                  'Purchase Invoice',
-                  'purchase',
-                ),
-                tile(Icons.payments_outlined, 'Payment Out', 'payment'),
-                tile(
-                  Icons.assignment_return_outlined,
-                  'Debit Note',
-                  'debit',
-                ),
+                const SizedBox(height: 14),
               ],
-              tile(
-                Icons.notification_add_outlined,
-                'Send Reminder',
-                'reminder',
-              ),
-              tile(
-                Icons.assignment_outlined,
-                'Send Statement',
-                'statement',
-              ),
-              const SizedBox(height: 10),
-            ],
+            ),
           ),
         );
       },
     );
     if (!mounted || action == null) return;
+    if (action.startsWith('doc:')) {
+      final kind = OrderDocumentKind.values.firstWhere(
+        (k) => 'doc:${k.name}' == action,
+      );
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => EstimateCreateScreen(
+            kind: kind,
+            initialCustomer: initialCustomer,
+          ),
+        ),
+      );
+      if (mounted) await load();
+      return;
+    }
     switch (action) {
       case 'sale':
         await _newSale(s);
@@ -1028,13 +1252,27 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
         if (mounted) await load();
       case 'payment':
         await payment(s);
-      case 'credit':
-      case 'debit':
-        _soon();
+      case 'return':
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => const ReturnsScreen(embedded: false),
+          ),
+        );
+        if (mounted) await load();
+      case 'expenses':
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => const AccountsModuleScreen(
+              embedded: false,
+              bookTab: 'expenses',
+            ),
+          ),
+        );
+        if (mounted) await load();
       case 'reminder':
-        _outputWhatsApp(s);
+        _sendReminder(s);
       case 'statement':
-        output(s, 'Share PDF');
+        output(s, 'Share');
     }
   }
 
@@ -1084,7 +1322,15 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          pill(isCustomer ? 'Add Sale' : 'Add Purchase', _red, _soon),
+          pill(
+            isCustomer ? 'Add Sale' : 'Add Purchase',
+            _red,
+            busy
+                ? null
+                : isCustomer
+                ? () => _newSale(s)
+                : _soon,
+          ),
         ],
       ),
     );

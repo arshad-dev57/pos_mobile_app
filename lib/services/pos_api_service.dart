@@ -350,6 +350,9 @@ class PosApiService {
   Future<ApiResponse<dynamic>> moveItemToBin(String token, String id) =>
       _api.authRequest(token, 'DELETE', '/api/pos/items/${Uri.encodeComponent(id)}');
 
+  Future<ApiResponse<dynamic>> deleteCustomerPayment(String token, String customerId, String source, String id) =>
+      _api.authRequest(token,'DELETE','/api/pos/ledger/customer/${Uri.encodeComponent(customerId)}/payments/${Uri.encodeComponent(source)}/${Uri.encodeComponent(id)}');
+
   Future<ApiResponse<dynamic>> deleteSale(String token, String id) =>
       _api.authRequest(
         token,
@@ -474,6 +477,7 @@ class PosApiService {
   Future<ApiResponse<dynamic>> customerPage(String token, int page, String search,
       String filter) => _api.authRequest(token, 'GET', '/api/warehouse/customers${_qs({
         'page': page, 'limit': 20, 'search': search, 'sortBy':'name', 'sortOrder':'asc',
+        'balanceSource':'pos-ledger',
         if (filter=='owes') 'balanceFilter':'receivable',
         if (filter=='points') 'pointsOnly':true,
       })}', unwrapData:false);
@@ -561,6 +565,15 @@ class PosApiService {
     body: payload,
   );
 
+  Future<ApiResponse<dynamic>> supplierPage(String token,int page,String search,String status) =>
+      _api.authRequest(token,'GET','/api/warehouse/supplier${_qs({'page':page,'limit':20,'search':search,'status':status,'balanceSource':'pos-ledger'})}',unwrapData:false);
+
+  Future<ApiResponse<dynamic>> recentSalePrices(String token,String id,{int limit=5}) =>
+      _api.authRequest(token,'GET','/api/pos/items/${Uri.encodeComponent(id)}/sale-prices?limit=$limit');
+
+  Future<ApiResponse<dynamic>> deleteCustomer(String token,String id) =>
+      _api.authRequest(token,'DELETE','/api/warehouse/customers/${Uri.encodeComponent(id)}');
+
   Future<ApiResponse<dynamic>> deleteSupplier(String token, String id) =>
       _api.authRequest(
         token,
@@ -646,6 +659,9 @@ class PosApiService {
     timeout: const Duration(seconds: 12),
   );
 
+  Future<ApiResponse<dynamic>> documentSettings(String token,String company,[Map<String,dynamic>? change]) =>
+      _api.authRequest(token,change==null?'GET':'PUT','/api/pos/document-settings',companyIdOverride:company,body:change);
+
   Future<ApiResponse<dynamic>> printSettings(
     String token,
     String companyId,
@@ -664,8 +680,8 @@ class PosApiService {
 
   Future<ApiResponse<dynamic>> updateReceiptSettings(
     String token,
-    Map<String, dynamic> body,
-  ) => _api.authRequest(token, 'PUT', '/api/pos/receipt-settings', body: body);
+    Map<String, dynamic> body, {String? company}
+  ) => _api.authRequest(token, 'PUT', '/api/pos/receipt-settings', body: body,companyIdOverride:company);
 
   Future<ApiResponse<dynamic>> getProfile(String token) =>
       _api.authRequest(token, 'GET', '/api/profile');

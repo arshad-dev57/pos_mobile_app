@@ -1,9 +1,13 @@
+import 'document_preview_screen.dart';
+import 'sale_price_history_screen.dart';
 import '../widgets/sale_ui.dart';
 import '../core/utils/catalog_search.dart';
 import '../core/utils/party_search.dart';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 import '../widgets/sale_done_sheet.dart';
+import '../widgets/share_format_sheet.dart';
+import '../services/invoice_share_service.dart';
 import 'additional_charges_screen.dart';
 import 'invoice_checkout_screen.dart';
 import '../widgets/sale_discount_sheet.dart';
@@ -275,12 +279,8 @@ class _SellScreenState extends State<SellScreen>
   String? _customerId;
   double? _partyBalance;
   String _customerPhone = '';
-  double? _availablePoints;
   void _customerRecord(Map<String, dynamic> row) {
     _customerPhone = (row['phone'] ?? '').toString().trim();
-    _availablePoints = double.tryParse(
-      '${row['loyaltyPoints'] ?? row['points'] ?? ''}',
-    );
   }
 
   String _discountMode = 'pct'; // pct | amount
@@ -541,7 +541,7 @@ class _SellScreenState extends State<SellScreen>
           productId: id,
           name: (l['productName'] ?? l['name'] ?? 'Item').toString(),
           sku: l['sku']?.toString(),
-          description: l['description']?.toString(),
+          description: (l['description'] ?? l['notes'])?.toString(),
           qty: qty,
           unitPrice: price,
           unitName: unit,
@@ -606,7 +606,6 @@ class _SellScreenState extends State<SellScreen>
     _customerPhone = (sale['customerPhone'] ?? customer['phone'] ?? '')
         .toString();
     _partyBalance = double.tryParse('${details['previousBalance']}');
-    _availablePoints = double.tryParse('${details['availablePoints']}');
     final payments = (sale['payments'] as List? ?? []).whereType<Map>();
     String method(Map p) =>
         (p['paymentMethod'] ?? p['method'] ?? 'Cash').toString();
@@ -627,6 +626,8 @@ class _SellScreenState extends State<SellScreen>
     );
     final discount = number(sale['discountTotal'] ?? sale['discountAmount']);
     final draft = InvoiceDraft(credit: due > 0, discount: discount)
+      ..billingName=(details['billingName'] ?? _customerName ?? '').toString()
+      ..billingNumber=(details['billingNumber'] ?? _customerPhone).toString()
       ..editedDiscount = true
       ..note = (sale['notes'] ?? '').toString()
       ..taxRate = number(
@@ -677,10 +678,17 @@ class _SellScreenState extends State<SellScreen>
 
   Future<void> _chooseSaleMode(bool full) async {
     if (full == _fullSale || widget.editSale != null) return;
-    await PosDataService.instance.savePosSettings({
-      'saleEntryMode': full ? 'full' : 'mobile',
-    });
-    if (mounted) await _loadSaleSettings();
+    final values = {'saleEntryMode': full ? 'full' : 'mobile'};
+    try {
+      if (AuthController.instance.session == null) {
+        await PosDataService.instance.savePosSettings(values);
+      } else {
+        await PosDataService.instance.saveCompanySettings(values);
+      }
+      if (mounted) await _loadSaleSettings();
+    } catch (e) {
+      if (mounted) _toast('Could not save sale entry mode: $e');
+    }
   }
 
   bool _settingsReady = false;
@@ -1176,6 +1184,7 @@ class _SellScreenState extends State<SellScreen>
             name: p.name,
             sku: p.sku,
             qty: addQty,
+            description:p.raw['description']?.toString(),
             unitPrice: price,
             retailPrice: p.price,
             wholesalePrice: p.wholesalePrice,
@@ -1431,6 +1440,7 @@ class _SellScreenState extends State<SellScreen>
       'productName': l.name,
       'sku': l.sku ?? '',
       if ((l.description ?? '').isNotEmpty) 'description': l.description,
+      if ((l.description ?? '').isNotEmpty) 'notes': l.description,
       'quantity': l.qty,
       if (l.count > 0) 'count': l.count,
       'baseQuantity': l.stockQuantity,
@@ -1618,11 +1628,12 @@ class _SellScreenState extends State<SellScreen>
       if (draft != null) ...{
         'additionalCharges': {...draft.charges},
         'invoiceDetails': {
+          if(_customerId!=null) 'billingName':draft.billingName.trim(),
+          if(_customerId!=null) 'billingNumber':draft.billingNumber.trim(),
           'invoiceTaxRate': draft.taxRate,
           if (_cart.any((line) => line.count > 0))
             'lineCounts': [for (final line in _cart) line.count],
           if (_partyBalance != null) 'previousBalance': _partyBalance,
-          if (_availablePoints != null) 'availablePoints': _availablePoints,
           if (draft.transport.isNotEmpty) 'transport': {...draft.transport},
           'paymentMethod': paymentLabel,
         },
@@ -1812,10 +1823,10 @@ class _SellScreenState extends State<SellScreen>
     bool taxEnabled,
     bool credit,
   ) {
-    final draft = _invoiceDraft ??= InvoiceDraft(
+    final draft = _invoiceDraft ??= (InvoiceDraft(
       credit: widget.purchase || credit,
       discount: _orderDiscount,
-    );
+    )..billingName=(_customerName ?? '')..billingNumber=_customerPhone);
     if (credit) draft.credit = true;
     if (!draft.editedDiscount) draft.discount = _orderDiscount;
     final original = widget.editSale;
@@ -1953,6 +1964,8 @@ class _SellScreenState extends State<SellScreen>
         _customerName = name;
         _customerId = id;
         if (name == null) _customerRecord({});
+        draft.billingName=name ?? '';
+        draft.billingNumber=name==null?'':_customerPhone;
         _customerCtrl.clear();
       }),
       onSubmit: (another) => widget.purchase
@@ -1970,7 +1983,7 @@ class _SellScreenState extends State<SellScreen>
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => _FullSaleItemPage(
+        builder: (_) => FullSaleItemPage(
           editing: editing,
           purchase: widget.purchase,
           scan: scan,
@@ -2050,6 +2063,7 @@ class _SellScreenState extends State<SellScreen>
           categoryName: (i['categoryName'] ?? '').toString(),
         );
         return ReceiptLineItem(
+          description:(i['description'] ?? i['notes'] ?? '').toString(),
           name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
           sku: (i['sku'] ?? '').toString(),
           unitName: (i['unitName'] ?? 'Pcs').toString(),
@@ -2074,6 +2088,26 @@ class _SellScreenState extends State<SellScreen>
     if (!mounted) return;
     final pdf = invoice ? service.buildNewSaleInvoice(sale) : null;
 
+    var sharingInvoice = false;
+    Future<void> shareInvoice(BuildContext sheet) async {
+      if (sharingInvoice) return;
+      sharingInvoice = true;
+      try {
+        final format = await pickShareFormat(sheet, title: 'Share invoice');
+        if (format == null || !sheet.mounted) return;
+        final box = sheet.findRenderObject() as RenderBox;
+        final origin = box.localToGlobal(Offset.zero) & box.size;
+        final bytes = await service.buildNewSaleInvoice(sale);
+        if (!sheet.mounted) return;
+        await InvoiceShareService.share(bytes, sale.invoiceNumber, origin, partyName:sale.customerName,
+            format: format);
+      } catch (_) {
+        if (mounted) _toast('Could not share the invoice. Your sale is saved.');
+      } finally {
+        sharingInvoice = false;
+      }
+    }
+
     var autoPrint = settings['autoPrintThermal'] == true;
 
     Future<void> printBill() async {
@@ -2081,7 +2115,7 @@ class _SellScreenState extends State<SellScreen>
         if (pdf != null) {
           await service.printInvoicePdf(
             await pdf,
-            'Invoice-${sale.invoiceNumber}.pdf',
+            InvoiceShareService.partyFilename(sale.customerName),
           );
         } else {
           await ReceiptService.instance.printThermalReceipt(
@@ -2144,6 +2178,11 @@ class _SellScreenState extends State<SellScreen>
                             ),
                           ),
                         ),
+                        IconButton(
+                          tooltip: 'Share invoice',
+                          onPressed: () => shareInvoice(ctx),
+                          icon: const Icon(Icons.share_outlined),
+                        ),
                         TextButton.icon(
                           onPressed: printBill,
                           icon: const Icon(Icons.print_rounded, size: 18),
@@ -2161,6 +2200,16 @@ class _SellScreenState extends State<SellScreen>
                       controller: scrollCtrl,
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                       children: [
+                        OutlinedButton.icon(
+                          onPressed: () => DocumentPreviewScreen.open(
+                            ctx,
+                            reference: sale.invoiceNumber,
+                            loadPdf: () => service.buildNewSaleInvoice(sale),
+                          ),
+                          icon: const Icon(Icons.visibility_outlined),
+                          label: const Text('Preview invoice'),
+                        ),
+                        const SizedBox(height: 8),
                         PosReceiptPaper(template: template!, sale: sale),
                         const SizedBox(height: 16),
                         SizedBox(

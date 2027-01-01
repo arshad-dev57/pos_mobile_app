@@ -44,6 +44,7 @@ void main() {
             'invoiceNumber': 'INV-01',
             'customerId': 'c1',
             'customerName': 'Sample customer',
+            'invoiceDetails':{'billingName':'Dispatch office','billingNumber':'03001234567'},
             'createdAt': '2026-12-27T12:00:00Z',
             'items': [
               {
@@ -69,6 +70,8 @@ void main() {
     });
     expect(find.text('Edit Sale'), findsOneWidget);
     expect(find.text('Sample customer'), findsOneWidget);
+    expect(find.text('Dispatch office'),findsOneWidget);
+    expect(find.text('03001234567'),findsOneWidget);
     expect(find.text('#1  Tea'), findsOneWidget);
     expect(find.text('Subtotal  Rs 180.00'), findsOneWidget);
     expect(find.text('Add Items'), findsOneWidget);
@@ -117,7 +120,10 @@ void main() {
         await t.pumpAndSettle();
         await t.tap(find.widgetWithText(PopupMenuItem<String>, 'Full Sale'));
         await wait('Add Items');
-        expect(find.text('Sample customer'), findsOneWidget);
+        expect(find.text('Sample customer'), findsNWidgets(2));
+        await t.enterText(find.byKey(const ValueKey('billing-name-Sample customer')),'Dispatch desk');
+        await t.testTextInput.receiveAction(TextInputAction.done);
+        await t.pumpAndSettle();
         expect(find.text('Rs 51.00'), findsOneWidget);
         await t.tap(find.text('Add Items'));
         await t.pumpAndSettle();
@@ -137,6 +143,7 @@ void main() {
         await t.tap(find.text('Save').last);
         await t.pumpAndSettle();
         expect(find.text('#1  Tea'), findsOneWidget);
+        expect(find.text('Dispatch desk'),findsOneWidget);
         expect(find.text('#2  Cake'), findsOneWidget);
         expect(find.text('Subtotal  Rs 280.00'), findsOneWidget);
         expect(find.text('Total Count'), findsOneWidget);

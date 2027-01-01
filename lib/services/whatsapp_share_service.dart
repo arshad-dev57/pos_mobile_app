@@ -12,7 +12,7 @@ class WhatsAppShareService {
   }
 
   Future<void> setEnabled(bool enabled) async {
-    await PosDataService.instance.savePosSettings({'enableWhatsApp': enabled});
+    await PosDataService.instance.saveCompanySettings({'enableWhatsApp': enabled});
   }
 
   String companyName() {

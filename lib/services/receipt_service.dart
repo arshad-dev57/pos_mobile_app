@@ -1,3 +1,4 @@
+import 'invoice_share_service.dart';
 import 'sale_pdf_document.dart';
 import 'dart:io';
 import 'dart:typed_data';
@@ -212,6 +213,8 @@ class ReceiptTemplate {
 }
 
 class ReceiptLineItem {
+  final String description;
+  String get printLabel => description.trim().isEmpty ? name : '$name\n${description.trim()}';
   final String unitName;
   final String name;
   final String sku;
@@ -222,6 +225,7 @@ class ReceiptLineItem {
   final String categoryName;
 
   const ReceiptLineItem({
+    this.description='',
     this.unitName='Pcs',
     required this.name,
     this.sku = '',
@@ -241,6 +245,18 @@ class ReceiptSaleData {
     final raw=sale['invoiceDetails']??(device is Map?device['invoiceDetails']:null);
     return raw is Map?Map<String,dynamic>.from(raw):{};
   }
+  // Only meaningful rows: a disabled rule or a zeroed wallet must not print
+  // "Points earned: 0 / Points balance: 0" on every customer invoice.
+  Map<String, num> get loyaltySummary {
+    final earned = invoiceDetails['earnedPoints'];
+    final balance = invoiceDetails['availablePoints'];
+    return {
+      if (earned is num && earned > 0) 'Points earned': earned,
+      if (balance is num && (balance > 0 || (earned is num && earned > 0)))
+        'Points balance': balance,
+    };
+  }
+
   final String invoiceNumber;
   final DateTime createdAt;
   final String customerName;
@@ -302,6 +318,7 @@ class ReceiptSaleData {
         amountPaid: 2500,
         change: 222.60,
         loyaltyPoints: 22,
+        invoiceDetails: const {'earnedPoints': 2, 'availablePoints': 22},
         items: const [
           ReceiptLineItem(
             name: 'Tapal Danedar 900g',
@@ -452,7 +469,8 @@ class PosReceiptPaper extends StatelessWidget {
             const Divider(height: 16),
             _metaRow('Invoice', '#${sale.invoiceNumber}'),
             _metaRow('Date', dateStr),
-            _metaRow('Customer', sale.customerName),
+            _metaRow('Customer', '${sale.invoiceDetails['billingName'] ?? sale.customerName}'),
+            if('${sale.invoiceDetails['billingNumber'] ?? ''}'.isNotEmpty) _metaRow('Phone','${sale.invoiceDetails['billingNumber']}'),
             const Divider(height: 14),
             for (final item in sale.items) ...[
               Row(
@@ -463,7 +481,7 @@ class PosReceiptPaper extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${item.name} x${_qty(item.qty)} ${item.unitName}',
+                          '${item.printLabel} x${_qty(item.qty)} ${item.unitName}',
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -511,9 +529,9 @@ class PosReceiptPaper extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             _metaRow('Paid (${sale.paymentMethod})', _num(sale.amountPaid)),
+            if (t.showLoyalty)
+              for (final e in sale.loyaltySummary.entries) _metaRow(e.key, e.value.toString()),
             if (sale.change > 0) _metaRow('Change', _num(sale.change)),
-            if (t.showLoyalty && sale.loyaltyPoints > 0)
-              _metaRow('Loyalty Points', '+${sale.loyaltyPoints} pts'),
             if (t.showCashier || t.showTerminal) ...[
               const Divider(height: 16),
               if (t.showCashier)
@@ -721,7 +739,8 @@ class ReceiptService {
             pw.Divider(thickness: 0.5),
             kv('Invoice', '#${sale.invoiceNumber}'),
             kv('Date', dateStr),
-            kv('Customer', sale.customerName),
+            kv('Customer', '${sale.invoiceDetails['billingName'] ?? sale.customerName}'),
+            if('${sale.invoiceDetails['billingNumber'] ?? ''}'.isNotEmpty) kv('Phone','${sale.invoiceDetails['billingNumber']}'),
             pw.Divider(thickness: 0.5),
             for (final item in sale.items) ...[
               pw.Row(
@@ -733,7 +752,7 @@ class ReceiptService {
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
                         pw.Text(
-                          '${item.name} x${qtyStr(item.qty)} ${item.unitName}',
+                          '${item.printLabel} x${qtyStr(item.qty)} ${item.unitName}',
                           style: const pw.TextStyle(fontSize: 8),
                         ),
                         if (t.showSku && item.sku.isNotEmpty)
@@ -755,9 +774,9 @@ class ReceiptService {
             if (sale.tax > 0) kv('Tax', numStr(sale.tax)),
             kv('TOTAL', 'PKR ${numStr(sale.total)}', bold: true, size: 9.5),
             kv('Paid (${sale.paymentMethod})', numStr(sale.amountPaid)),
+            if (t.showLoyalty)
+              for (final e in sale.loyaltySummary.entries) kv(e.key, e.value.toString()),
             if (sale.change > 0) kv('Change', numStr(sale.change)),
-            if (t.showLoyalty && sale.loyaltyPoints > 0)
-              kv('Loyalty', '+${sale.loyaltyPoints} pts'),
             if (t.showCashier || t.showTerminal) ...[
               pw.Divider(thickness: 0.5),
               if (t.showCashier)
@@ -832,7 +851,7 @@ class ReceiptService {
     final bytes = await buildThermalPdfBytes(sale: sale, template: t);
     await Printing.sharePdf(
       bytes: bytes,
-      filename: 'Receipt-${sale.invoiceNumber}.pdf',
+      filename: InvoiceShareService.partyFilename(sale.customerName),
     );
   }
 
@@ -949,7 +968,7 @@ class ReceiptService {
                     pw.Expanded(
                       flex: 5,
                       child: pw.Text(
-                        item.name,
+                        item.printLabel,
                         style: const pw.TextStyle(fontSize: 8),
                       ),
                     ),
@@ -1079,4 +1098,3 @@ class ReceiptService {
     );
   }
 }
-

@@ -1,3 +1,7 @@
+import '../widgets/customer_input_decoration.dart';
+import '../widgets/party_list_tile.dart';
+import '../widgets/load_more_list.dart';
+import '../widgets/party_selection.dart';
 import 'package:uuid/uuid.dart';
 import 'sell_screen.dart';
 import 'party_ledger_screen.dart';
@@ -86,30 +90,6 @@ String _dateOnly(DateTime d) {
     'Dec',
   ];
   return '${m[d.month - 1]} ${d.day}, ${d.year}';
-}
-
-// ── Loyalty program rules (like desktop PosLoyalty) ───────────────────
-class LoyaltyProgram {
-  LoyaltyProgram._();
-
-  static bool enabled = true;
-  static int earnPoints = 1; // points earned…
-  static int earnPerAmount = 100; // …for every this much spent
-  static double pointValue = 1; // currency value of 1 point when redeemed
-  static int minRedeemPoints = 100; // balance needed before points can be used
-  static int maxRedeemPercent = 50; // most of a bill that points may pay
-
-  static int earnFor(double amount) {
-    if (!enabled) return 0;
-    return ((amount / earnPerAmount).floor() * earnPoints);
-  }
-
-  static double pointsValue(num points) => points * pointValue;
-
-  static double backPercent() {
-    if (earnPerAmount <= 0) return 0;
-    return earnPoints * pointValue / earnPerAmount * 100;
-  }
 }
 
 // ── Models ────────────────────────────────────────────────────────────
@@ -240,7 +220,7 @@ class CustomersScreen extends StatefulWidget {
   State<CustomersScreen> createState() => _CustomersScreenState();
 }
 
-class _CustomersScreenState extends State<CustomersScreen> {
+class _CustomersScreenState extends State<CustomersScreen> with PartySelection<CustomersScreen> {
   final _customers = <PosCustomer>[];
   final _searchCtrl = TextEditingController();
   final _detailRev = ValueNotifier<int>(0);
@@ -252,13 +232,15 @@ class _CustomersScreenState extends State<CustomersScreen> {
   bool _loadingCustomers = true;
   String? _loadError;
   int _loadRevision = 0;
-  int _page=1, _pages=1, _total=0;
+  int _page = 0, _total = 0;
+  bool _hasMore = false, _loadingMore = false, _moreFailed = false;
   Timer? _searchTimer;
   void _changeSearch(String value) {
-    _search=value.trim();
-    _page=1;
+    _search = value.trim();
+    _loadRevision++;
+    _hasMore = false;
     _searchTimer?.cancel();
-    _searchTimer=Timer(const Duration(milliseconds:220),_loadCustomers);
+    _searchTimer = Timer(const Duration(milliseconds: 220), _loadCustomers);
   }
 
   static const _ink = Color(0xff393c50),
@@ -267,7 +249,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
   static const _filters = {
     'all': 'All',
     'owes': 'Owes',
-    'points': 'Points',
   };
 
   bool get _wide => MediaQuery.sizeOf(context).width >= 800;
@@ -278,24 +259,43 @@ class _CustomersScreenState extends State<CustomersScreen> {
     _loadCustomers();
   }
 
-  Future<void> _loadCustomers() async {
+  Future<void> _loadCustomers({bool append = false}) async {
+    if (append && (!_hasMore || _loadingMore || _loadingCustomers)) return;
+    _searchTimer?.cancel();
+    final requested = append ? _page + 1 : 1;
+    setState(() {
+      _loadingMore = append;
+      _moreFailed = false;
+      _loadingCustomers = !append;
+    });
     final revision = ++_loadRevision;
     final List<Map<String, dynamic>> rows;
     try {
-      final body = await PosDataService.instance.liveCustomerPage(_page,_search,widget.receivablesOnly?'owes':_filter);
+      final body = await PosDataService.instance.liveCustomerPage(
+        requested,
+        _search,
+        widget.receivablesOnly ? 'owes' : _filter,
+        stillCurrent: () => mounted && revision == _loadRevision,
+      );
       if (!mounted || revision != _loadRevision) return;
-      rows=List<Map<String,dynamic>>.from(body['data']);
-      _total=body['pagination']['total'] as int;
-      _pages=(_total+19)~/20;
-      if (_pages<1) _pages=1;
-      if (_page>_pages) {_page=_pages;return _loadCustomers();}
+      rows = List<Map<String, dynamic>>.from(body['data']);
+      final candidates = body['pagination']['total'] as int;
+      _total = body['filteredOnDevice'] == true ? (append ? _customers.length : 0) + rows.length : candidates;
+      _hasMore = requested * 20 < candidates;
+      _page = requested;
     } catch (e) {
       if (mounted && revision == _loadRevision) {
         setState(() {
+          _loadingMore = false;
+          if (append) {
+            _moreFailed = true;
+            return;
+          }
+          _hasMore = false;
           _customers.clear();
           _selected = null;
           _loadingCustomers = false;
-          _loadError = 'Live customer balances unavailable. $e';
+          _loadError = 'Live customer balances unavailable. ${e is StateError ? e.message : e}';
         });
         _detailRev.value++;
       }
@@ -305,53 +305,71 @@ class _CustomersScreenState extends State<CustomersScreen> {
     setState(() {
       _loadError = null;
       _loadingCustomers = false;
-      _customers
-        ..clear()
-        ..addAll(
-          rows.map(
-            (c) => PosCustomer(
-              extraSearchFields: [c['code'], c['address'], c['city']],
-              extraPhones: [c['mobile'], c['alternatePhone']],
-              id: (c['id'] ?? c['_id'] ?? '').toString(),
-              name: (c['name'] ?? 'Customer').toString(),
-              phone: (c['phone'] ?? '').toString(),
-              email: (c['email'] ?? '').toString(),
-              companyName: (c['companyName'] ?? c['company'] ?? '').toString(),
-              taxId: (c['taxId'] ?? '').toString(),
-              notes: (c['notes'] ?? '').toString(),
-              customerNumber: (c['customerNumber'] ?? '').toString(),
-              creditLimit: double.tryParse('${c['creditLimit'] ?? 0}') ?? 0,
-              creditPolicy: (c['creditPolicy'] ?? 'WARN').toString(),
-              points: double.tryParse('${c['loyaltyPoints'] ?? c['points'] ?? 0}') ?? 0,
-              storeCredit: double.tryParse('${c['storeCredit'] ?? 0}') ?? 0,
-              activity: [
-                for (final inv in (c['posCreditInvoices'] as List? ?? const []).whereType<Map>())
-                  CustLedger(
-                    date: DateTime.tryParse('${inv['createdAt']}')?.toLocal() ?? DateTime.now(),
-                    label: inv['payment'] == true
-                        ? 'Payment received'
-                        : 'Sale on account',
-                    reference: '${inv['reference']}',
-                    kind: 'ACCOUNT',
-                    amount: (inv['charge'] as num).toDouble() - (inv['refunded'] as num).toDouble(),
-                  ),
-              ]..sort((a, b) => b.date.compareTo(a.date)),
-              accountBalance:
-                  double.tryParse('${c['accountBalance'] ?? 0}') ?? 0,
-              receivableAmount:
-                  double.tryParse(
-                    '${c['receivableAmount'] ?? c['openingReceivable'] ?? 0}',
-                  ) ??
-                  0,
-              totalSpent: double.tryParse('${c['totalSpent'] ?? 0}') ?? 0,
-              visits: int.tryParse('${c['totalOrders'] ?? c['visits'] ?? 0}') ?? 0,
-              opticalProfile: c['opticalProfile'] is Map
-                  ? Map<String, dynamic>.from(c['opticalProfile'] as Map)
-                  : null,
+      _loadingMore = false;
+      if (!append) _customers.clear();
+      final ids = _customers.map((c) => c.id).toSet();
+      _customers.addAll(
+        rows
+            .where((r) => ids.add(r['id'] as String))
+            .map(
+              (c) => PosCustomer(
+                extraSearchFields: [c['code'], c['address'], c['city']],
+                extraPhones: [c['mobile'], c['alternatePhone']],
+                id: (c['id'] ?? c['_id'] ?? '').toString(),
+                name: (c['name'] ?? 'Customer').toString(),
+                phone: (c['phone'] ?? '').toString(),
+                email: (c['email'] ?? '').toString(),
+                companyName: (c['companyName'] ?? c['company'] ?? '')
+                    .toString(),
+                taxId: (c['taxId'] ?? '').toString(),
+                notes: (c['notes'] ?? '').toString(),
+                customerNumber: (c['customerNumber'] ?? '').toString(),
+                creditLimit: double.tryParse('${c['creditLimit'] ?? 0}') ?? 0,
+                creditPolicy: (c['creditPolicy'] ?? 'WARN').toString(),
+                points:
+                    double.tryParse(
+                      '${c['loyaltyPoints'] ?? c['points'] ?? 0}',
+                    ) ??
+                    0,
+                storeCredit: double.tryParse('${c['storeCredit'] ?? 0}') ?? 0,
+                activity: [
+                  for (final inv
+                      in (c['posCreditInvoices'] as List? ?? const [])
+                          .whereType<Map>())
+                    CustLedger(
+                      date:
+                          DateTime.tryParse('${inv['createdAt']}')?.toLocal() ??
+                          DateTime.now(),
+                      label: inv['payment'] == true
+                          ? 'Payment received'
+                          : 'Sale on account',
+                      reference: '${inv['reference']}',
+                      kind: 'ACCOUNT',
+                      amount:
+                          (inv['charge'] as num).toDouble() -
+                          (inv['refunded'] as num).toDouble(),
+                    ),
+                ]..sort((a, b) => b.date.compareTo(a.date)),
+                accountBalance:
+                    double.tryParse('${c['accountBalance'] ?? 0}') ?? 0,
+                receivableAmount:
+                    double.tryParse(
+                      '${c['receivableAmount'] ?? c['openingReceivable'] ?? 0}',
+                    ) ??
+                    0,
+                totalSpent: double.tryParse('${c['totalSpent'] ?? 0}') ?? 0,
+                visits:
+                    int.tryParse('${c['totalOrders'] ?? c['visits'] ?? 0}') ??
+                    0,
+                opticalProfile: c['opticalProfile'] is Map
+                    ? Map<String, dynamic>.from(c['opticalProfile'] as Map)
+                    : null,
+              ),
             ),
-          ),
-        );
-      _selected = _customers.where((row) => row.id == _selected?.id).firstOrNull;
+      );
+      _selected = _customers
+          .where((row) => row.id == _selected?.id)
+          .firstOrNull;
     });
     _detailRev.value++;
   }
@@ -437,7 +455,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
     );
     if (!mounted || choice == null || choice == _filter) return;
     setState(() => _filter = choice);
-    _page=1; await _loadCustomers();
+    await _loadCustomers();
   }
 
   // ── Build ───────────────────────────────────────────────────────────
@@ -445,7 +463,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xffe5f3ff),
-      appBar: widget.accountList
+      appBar: pickedParties.isNotEmpty ? selectionBar(supplier:false,reload:_loadCustomers) : widget.accountList
           ? null
           : AppBar(
               backgroundColor: Colors.white,
@@ -486,11 +504,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
                     }
                     setState(() => _searching = !_searching);
                   },
-                ),
-                IconButton(
-                  tooltip: 'Loyalty program',
-                  onPressed: _openLoyaltySettings,
-                  icon: const Icon(Icons.card_giftcard_rounded, color: _blue),
                 ),
               ],
             ),
@@ -561,18 +574,13 @@ class _CustomersScreenState extends State<CustomersScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                 child: Text(
-                  '$_owingCount ${_owingCount == 1 ? 'customer' : 'customers'} · ${_pkr(_receivablesTotal)} due on this page',
+                  '$_owingCount ${_owingCount == 1 ? 'customer' : 'customers'} · ${_pkr(_receivablesTotal)} due in this list',
                   style: const TextStyle(
                     color: _ink,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-            Row(mainAxisAlignment:MainAxisAlignment.center,children:[
-              IconButton(tooltip:'Previous page',icon:const Icon(Icons.chevron_left),onPressed:_page<=1?null:(){_page--;_loadCustomers();}),
-              Text('Page $_page of $_pages · $_total customers'),
-              IconButton(tooltip:'Next page',icon:const Icon(Icons.chevron_right),onPressed:_page>=_pages?null:(){_page++;_loadCustomers();}),
-            ]),
             Expanded(
               child: _wide && !widget.accountList
                   ? _tabletBody()
@@ -613,44 +621,60 @@ class _CustomersScreenState extends State<CustomersScreen> {
             Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                _loadError ?? (_search.isNotEmpty
-                    ? 'No matching customers.'
-                    : widget.receivablesOnly
-                    ? 'No customers with an outstanding balance.'
-                    : 'No customers found.'),
+                _loadError ??
+                    (_hasMore ? 'No matching balances on this page.' : _search.isNotEmpty
+                        ? 'No matching customers.'
+                        : widget.receivablesOnly
+                        ? 'No customers with an outstanding balance.'
+                        : 'No customers found.'),
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: CustColors.muted),
               ),
             ),
+            if (_hasMore || _loadError != null)
+              TextButton(
+                onPressed: _loadingMore ? null : () => _loadCustomers(append: _hasMore),
+                child: Text(_loadingMore ? 'Loading…' : _hasMore ? 'Check next customers' : 'Retry'),
+              ),
           ],
         ),
       );
     }
-    return RefreshIndicator(
-      onRefresh: _loadCustomers,
-      child: ListView.separated(
-        physics: const AlwaysScrollableScrollPhysics(),
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
-        itemCount: rows.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 1),
-        itemBuilder: (_, i) => _customerTile(rows[i]),
+    return LoadMoreList(
+      onLoadMore: _hasMore && !_loadingMore && !_moreFailed
+          ? () => _loadCustomers(append: true)
+          : null,
+      child: RefreshIndicator(
+        onRefresh: _loadCustomers,
+        child: ListView.separated(
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
+          itemCount: rows.length + (_loadingMore || _moreFailed ? 1 : 0),
+          separatorBuilder: (_, _) => const SizedBox(height: 1),
+          itemBuilder: (_, i) => i < rows.length
+              ? _customerTile(rows[i])
+              : LoadMoreFooter(
+                  loading: _loadingMore,
+                  onRetry: () => _loadCustomers(append: true),
+                ),
+        ),
       ),
     );
   }
 
   Widget _customerTile(PosCustomer c) {
-    final balance = c.accountBalance;
-    final color = balance > 0.009
-        ? const Color(0xff08ae81)
-        : balance < -0.009
-        ? const Color(0xffe34b52)
-        : _ink;
-    return Material(
-      color: Colors.white,
-      child: InkWell(
-        onLongPress: widget.accountList ? null : () => _openDetailSheet(c),
-        onTap: () async {
+    return PartyListTile(
+      name: c.name,
+      subtitle: c.lastVisit == null ? c.phone : _dateOnly(c.lastVisit!),
+      receivable: c.accountBalance,
+      selecting: pickedParties.isNotEmpty,
+      selected: pickedParties.containsKey(c.id),
+      detailsLabel: 'Customer details',
+      onDetails: widget.accountList ? null : () => _openDetailSheet(c),
+      onLongPress: () => toggleParty(c.id, c.name),
+      onTap: () async {
+          if (pickedParties.isNotEmpty) {toggleParty(c.id,c.name);return;}
           if (_openingParty) return;
           _openingParty = true;
           try {
@@ -665,57 +689,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
             _openingParty = false;
           }
         },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 17),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      c.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: _ink,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      c.lastVisit == null ? c.phone : _dateOnly(c.lastVisit!),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: _hint, fontSize: 13),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    _pkr(balance.abs()),
-                    style: TextStyle(
-                      color: color,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (balance.abs() > 0.009)
-                    Text(
-                      balance > 0 ? "You'll Get" : "You'll Pay",
-                      style: TextStyle(color: color, fontSize: 13),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -893,17 +866,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
             children: [
               Expanded(
                 child: _balanceCard(
-                  'Loyalty points',
-                  '${c.points.round()}',
-                  LoyaltyProgram.enabled
-                      ? 'worth ${_pkr(LoyaltyProgram.pointsValue(c.points))}'
-                      : 'program is off',
-                  color: CustColors.purple,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _balanceCard(
                   'Store credit',
                   _pkr(c.storeCredit),
                   'available to spend',
@@ -945,7 +907,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
                         'name': c.name,
                         'phone': c.phone,
                         'accountBalance': c.accountBalance,
-                        'loyaltyPoints': c.points,
                       },
                     ),
                   ),
@@ -970,11 +931,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
                 'Issue store credit',
                 Icons.redeem_rounded,
                 () => _openLedgerSheet(c, 'CREDIT'),
-              ),
-              _actionBtn(
-                'Adjust points',
-                Icons.stars_rounded,
-                () => _openLedgerSheet(c, 'POINTS'),
               ),
               _actionBtn(
                 'View ledger',
@@ -1129,14 +1085,15 @@ class _CustomersScreenState extends State<CustomersScreen> {
   }
 
   Widget _ledgerTable(PosCustomer c) {
-    if (c.activity.isEmpty) return _emptySub('No account activity yet.');
+    final entries = c.activity.where((e) => e.kind != 'POINTS').toList();
+    if (entries.isEmpty) return _emptySub('No account activity yet.');
     return ListView.separated(
       padding: EdgeInsets.zero,
-      itemCount: c.activity.length,
+      itemCount: entries.length,
       separatorBuilder: (_, _) =>
           const Divider(height: 1, color: CustColors.line),
       itemBuilder: (_, i) {
-        final e = c.activity[i];
+        final e = entries[i];
         final value = e.kind == 'POINTS'
             ? '${e.points > 0 ? '+' : ''}${e.points} pts'
             : '${e.amount > 0 ? '+' : '−'}${_pkr(e.amount.abs())}';
@@ -1259,15 +1216,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       color: CustColors.brand,
                     ),
                   ),
-                  if (p.loyaltyEarned > 0)
-                    Text(
-                      '+${p.loyaltyEarned} pts',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: CustColors.purple,
-                      ),
-                    ),
                 ],
               ),
             ],
@@ -1767,21 +1715,16 @@ class _CustomersScreenState extends State<CustomersScreen> {
     final amountCtrl = TextEditingController(
       text: kind == 'PAYMENT' ? c.accountBalance.toStringAsFixed(2) : '',
     );
-    final pointsCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
     var method = 'Cash';
     var saving = false;
     final paymentId = const Uuid().v4();
-    var action = kind == 'CREDIT' ? 'ISSUE' : 'ADD';
+    var action = 'ISSUE';
 
-    final title = kind == 'PAYMENT'
-        ? 'Receive payment'
-        : (kind == 'CREDIT' ? 'Store credit' : 'Adjust loyalty points');
+    final title = kind == 'PAYMENT' ? 'Receive payment' : 'Store credit';
     final hint = kind == 'PAYMENT'
         ? '${c.name} owes ${_pkr(c.accountBalance)}.'
-        : (kind == 'CREDIT'
-              ? 'Current store credit: ${_pkr(c.storeCredit)}. Store credit is money you owe the customer — it is spent at checkout like cash.'
-              : 'Current balance: ${c.points.round()} points. Every adjustment is kept in the account history.');
+        : 'Current store credit: ${_pkr(c.storeCredit)}. Store credit is money you owe the customer — it is spent at checkout like cash.';
 
     await showModalBottomSheet(
       context: context,
@@ -1929,47 +1872,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       ),
                       const SizedBox(height: 12),
                       _labelField('Reason', noteCtrl),
-                    ] else ...[
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Padding(
-                            padding: EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              'Action',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          DropdownButtonFormField<String>(
-                            initialValue: action,
-                            isDense: true,
-                            decoration: _boxDeco(),
-                            items: const [
-                              DropdownMenuItem(
-                                value: 'ADD',
-                                child: Text('Add points'),
-                              ),
-                              DropdownMenuItem(
-                                value: 'REMOVE',
-                                child: Text('Remove points'),
-                              ),
-                            ],
-                            onChanged: (v) =>
-                                setSheet(() => action = v ?? 'ADD'),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      _labelField(
-                        'Points',
-                        pointsCtrl,
-                        keyboard: TextInputType.number,
-                      ),
-                      const SizedBox(height: 12),
-                      _labelField('Reason *', noteCtrl),
                     ],
                     const SizedBox(height: 18),
                     SizedBox(
@@ -2035,25 +1937,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
                                   amount: issue ? amt : -amt,
                                 ),
                               );
-                            } else {
-                              final pts =
-                                  int.tryParse(pointsCtrl.text.trim()) ?? 0;
-                              if (pts <= 0 || note.isEmpty) return;
-                              final add = action == 'ADD';
-                              c.points = (c.points + (add ? pts : -pts)).clamp(
-                                0,
-                                double.infinity,
-                              );
-                              c.activity.insert(
-                                0,
-                                CustLedger(
-                                  date: DateTime.now(),
-                                  label: 'Points adjustment',
-                                  reference: note,
-                                  kind: 'POINTS',
-                                  points: add ? pts : -pts,
-                                ),
-                              );
                             }
                           });
                           _detailRev.value++;
@@ -2070,206 +1953,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
                         child: Text(
                           kind == 'PAYMENT' ? 'Record payment' : 'Save',
                           style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Future<void> _openLoyaltySettings() async {
-    var enabled = LoyaltyProgram.enabled;
-    final earnCtrl = TextEditingController(
-      text: '${LoyaltyProgram.earnPoints}',
-    );
-    final perCtrl = TextEditingController(
-      text: '${LoyaltyProgram.earnPerAmount}',
-    );
-    final valueCtrl = TextEditingController(
-      text: '${LoyaltyProgram.pointValue}',
-    );
-    final minCtrl = TextEditingController(
-      text: '${LoyaltyProgram.minRedeemPoints}',
-    );
-    final maxCtrl = TextEditingController(
-      text: '${LoyaltyProgram.maxRedeemPercent}',
-    );
-
-    await showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          String preview() {
-            final earn = int.tryParse(earnCtrl.text) ?? 0;
-            final per = int.tryParse(perCtrl.text) ?? 1;
-            final value = double.tryParse(valueCtrl.text) ?? 0;
-            final pts = per > 0 ? (1000 ~/ per) * earn : 0;
-            final back = per > 0 ? earn * value / per * 100 : 0;
-            return 'A ${_pkr(1000)} purchase earns $pts points worth '
-                '${_pkr(pts * value)} — customers get about '
-                '${back.toStringAsFixed(2)}% back.';
-          }
-
-          return Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(ctx).viewInsets.bottom,
-            ),
-            child: Container(
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-              ),
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: CustColors.line,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Loyalty program',
-                      style: TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Material(
-                      type: MaterialType.transparency,
-                      child: SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Loyalty program is active',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        value: enabled,
-                        activeThumbColor: CustColors.brand,
-                        onChanged: (v) => setSheet(() => enabled = v),
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _labelField(
-                            'Points earned',
-                            earnCtrl,
-                            keyboard: TextInputType.number,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _labelField(
-                            '…for every (amount spent)',
-                            perCtrl,
-                            keyboard: TextInputType.number,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _labelField(
-                            'Value of 1 point when redeemed',
-                            valueCtrl,
-                            keyboard: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _labelField(
-                            'Minimum points to redeem',
-                            minCtrl,
-                            keyboard: TextInputType.number,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _labelField(
-                            'Max share of a bill paid with points (%)',
-                            maxCtrl,
-                            keyboard: TextInputType.number,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        const Expanded(child: SizedBox()),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: CustColors.bg,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: CustColors.line),
-                      ),
-                      child: Text(
-                        preview(),
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: CustColors.muted,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: ElevatedButton(
-                        onPressed: () {
-                          LoyaltyProgram.enabled = enabled;
-                          LoyaltyProgram.earnPoints =
-                              int.tryParse(earnCtrl.text) ?? 0;
-                          LoyaltyProgram.earnPerAmount =
-                              int.tryParse(perCtrl.text) ?? 1;
-                          LoyaltyProgram.pointValue =
-                              double.tryParse(valueCtrl.text) ?? 0;
-                          LoyaltyProgram.minRedeemPoints =
-                              int.tryParse(minCtrl.text) ?? 0;
-                          LoyaltyProgram.maxRedeemPercent =
-                              (int.tryParse(maxCtrl.text) ?? 0).clamp(0, 100);
-                          Navigator.pop(ctx);
-                          setState(() {});
-                          _detailRev.value++;
-                          _toast('Loyalty program saved');
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: CustColors.brand,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: const Text(
-                          'Save program',
-                          style: TextStyle(fontWeight: FontWeight.w800),
                         ),
                       ),
                     ),
@@ -2322,25 +2005,5 @@ class _CustomersScreenState extends State<CustomersScreen> {
     );
   }
 
-  InputDecoration _boxDeco() {
-    return InputDecoration(
-      filled: true,
-      fillColor: const Color(0xfff7faff),
-      isDense: true,
-      hintStyle: const TextStyle(color: Color(0xff797f95), fontSize: 13.5),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: Color(0xffdce6f2)),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: Color(0xffdce6f2)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: const BorderSide(color: Color(0xff146bb5), width: 1.5),
-      ),
-    );
-  }
+  InputDecoration _boxDeco() => customerInputDecoration();
 }

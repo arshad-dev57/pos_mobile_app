@@ -1,4 +1,7 @@
-import '../models/auth_models.dart';
+import 'order_documents_screen.dart';
+import '../models/order_document_kind.dart';
+import '../core/permissions/pos_page_permissions.dart';
+import 'document_preview_screen.dart';
 import 'pos_bin_screen.dart';
 import '../services/sale_branding.dart';
 import '../services/sale_pdf_document.dart';
@@ -8,7 +11,7 @@ import '../widgets/sales_total.dart';
 import 'dart:async';
 import 'package:intl/intl.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
+import '../widgets/share_format_sheet.dart';
 import '../services/invoice_share_service.dart';
 import 'sell_screen.dart';
 import 'package:flutter/material.dart';
@@ -289,12 +292,17 @@ class SalesScreen extends StatefulWidget {
   final VoidCallback? onBack;
   final Future<List<Map<String, dynamic>>> Function()? loadCloudSales;
   final Future<bool> Function()? checkOnline;
+
+  /// Deep-link: open this sale's detail sheet as soon as the register loads.
+  /// Accepts a sale id or invoice number.
+  final String? focusInvoice;
   const SalesScreen({
     super.key,
     this.embedded = true,
     this.onBack,
     this.loadCloudSales,
     this.checkOnline,
+    this.focusInvoice,
   });
 
   @override
@@ -407,6 +415,29 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
   String? _salesError;
   int _request = 0;
 
+  bool _focusHandled = false;
+
+  void _openFocusedSale(List<_SaleRow> sales) {
+    if (_focusHandled) return;
+    final key = (widget.focusInvoice ?? '').trim().toLowerCase();
+    if (key.isEmpty) return;
+    _focusHandled = true;
+    final row = sales
+        .where(
+          (s) =>
+              s.id.toLowerCase() == key ||
+              s.invoiceNumber.toLowerCase() == key ||
+              '${s.raw['invoiceId'] ?? s.raw['saleId'] ?? ''}'
+                      .toLowerCase() ==
+                  key,
+        )
+        .firstOrNull;
+    if (row == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _openSaleDetail(row);
+    });
+  }
+
   Future<void> _loadSales() async {
     final request = ++_request;
     final db = LocalDb.instance;
@@ -427,7 +458,8 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         return;
       }
       final rows =
-          await (widget.loadCloudSales ?? PosDataService.instance.registerSales)();
+          await (widget.loadCloudSales ??
+              PosDataService.instance.registerSales)();
       if (!mounted || request != _request) return;
       if (company != db.activeCompanyId) {
         throw StateError('Company changed. Refresh Sales.');
@@ -460,6 +492,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         _allSales = sales;
         _totalPaisa = overview.totalPaisa;
       });
+      _openFocusedSale(sales);
       unawaited(_loadWhatsAppFlag());
     } catch (error) {
       if (!mounted || request != _request) return;
@@ -628,6 +661,12 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
           spacing: 8,
           runSpacing: 8,
           children: [
+            if (AuthController.instance.canViewPosPage(PosPagePermissions.estimates))
+              OutlinedButton.icon(
+                onPressed: _openEstimates,
+                icon: const Icon(Icons.request_quote_outlined),
+                label: const Text('Estimates'),
+              ),
             OutlinedButton.icon(
               key: const Key('sales-print'),
               onPressed: _printSelected,
@@ -635,9 +674,9 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
               label: const Text('Print'),
             ),
             OutlinedButton.icon(
-              onPressed: () => _sharePdf(_selectedSales),
+              onPressed: () => _shareSales(_selectedSales),
               icon: const Icon(Icons.share_outlined, size: 17),
-              label: const Text('Share PDF'),
+              label: const Text('Share invoice'),
             ),
             if (_whatsAppOn)
               FilledButton.icon(
@@ -645,7 +684,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF128C7E),
                 ),
-                onPressed: () => _shareWhatsApp(_selectedSales),
+                onPressed: () => _shareSales(_selectedSales, whatsapp: true),
                 icon: const Icon(Icons.chat_rounded, size: 17),
                 label: const Text('WhatsApp'),
               ),
@@ -1340,59 +1379,48 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     });
   }
 
-  bool _sharingPdf = false;
+  bool _sharingSales = false;
 
-  /// WhatsApp share — user picks PDF or image, then it opens that
-  /// customer's chat with the files attached.
-  Future<void> _shareWhatsApp(List<_SaleRow> rows) async {
-    if (rows.isEmpty) {
-      _toast('Select sales first');
-      return;
-    }
-    final format = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 14, 16, 6),
-              child: Text(
-                'Send on WhatsApp',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.picture_as_pdf_outlined),
-              title: const Text('Send as PDF'),
-              onTap: () => Navigator.pop(ctx, 'pdf'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.image_outlined),
-              title: const Text('Send as image'),
-              onTap: () => Navigator.pop(ctx, 'image'),
-            ),
-            const SizedBox(height: 6),
-          ],
-        ),
-      ),
-    );
-    if (format == null) return;
-    await _sharePdf(rows, whatsapp: true, image: format == 'image');
+  Future<void> _openEstimates() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const OrderDocumentsScreen(kind: OrderDocumentKind.estimate)));
+    if (mounted) await _loadSales();
   }
 
-  Future<void> _sharePdf(
+  Widget _previewButton(_SaleRow row) => IconButton(
+    tooltip: 'Preview invoice',
+    icon: const Icon(Icons.visibility_outlined),
+    onPressed: () => DocumentPreviewScreen.open(
+      context,
+      reference: row.invoiceNumber,
+      loadPdf: () {
+        final service = SalePrintService.instance;
+        return service.buildNewSaleInvoice(service.saleFromMap(row.raw));
+      },
+    ),
+  );
+
+  Future<void> _shareSales(
     List<_SaleRow> rows, {
     bool register = false,
     bool whatsapp = false,
-    bool image = false,
   }) async {
-    if (_sharingPdf) return;
+    if (_sharingSales) return;
     if (rows.isEmpty) {
       _toast('Select sales first');
       return;
     }
-    _sharingPdf = true;
+    final format = await pickShareFormat(
+      context,
+      title: whatsapp
+          ? 'Send on WhatsApp'
+          : register
+          ? 'Share sales list'
+          : 'Share invoice',
+    );
+    if (!mounted || format == null) return;
+    _sharingSales = true;
+    final parties = rows.map((row) => row.displayName).toSet();
+    final partyName = parties.length == 1 ? parties.single : null;
     final box = context.findRenderObject() as RenderBox;
     final origin = box.localToGlobal(Offset.zero) & box.size;
     try {
@@ -1440,7 +1468,13 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         );
         final bytes = await doc.save();
         if (mounted) {
-          await InvoiceShareService.share(bytes, 'Sale-list', origin);
+          await InvoiceShareService.share(
+            bytes,
+            'Sale-list',
+            origin,
+            partyName: partyName,
+            format: format,
+          );
         }
       } else {
         final service = SalePrintService.instance;
@@ -1452,31 +1486,19 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         // A batch can contain different customers. Always let the user pick its recipient.
         final single = invoices.length == 1 ? invoices.single : null;
         final phone = whatsapp ? (single?.customerPhone ?? '') : null;
-        if (image) {
-          final pages = await Printing.raster(
-            bytes,
-            dpi: 140,
-          ).asyncMap((page) => page.toPng()).toList();
-          if (!mounted) return;
-          await InvoiceShareService.shareImage(
-            pages,
-            single?.invoiceNumber ?? 'Sales-${invoices.length}',
-            origin,
-            whatsappPhone: phone,
-          );
-        } else {
-          await InvoiceShareService.share(
-            bytes,
-            single?.invoiceNumber ?? 'Sales-${invoices.length}',
-            origin,
-            whatsappPhone: phone,
-          );
-        }
+        await InvoiceShareService.share(
+          bytes,
+          single?.invoiceNumber ?? 'Sales-${invoices.length}',
+          origin,
+          partyName: partyName,
+          whatsappPhone: phone,
+          format: format,
+        );
       }
     } catch (e) {
-      if (mounted) _toast('Unable to share PDF. Please try again.');
+      if (mounted) _toast('Unable to share. Please try again.');
     } finally {
-      _sharingPdf = false;
+      _sharingSales = false;
     }
   }
 
@@ -1596,18 +1618,25 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                   icon: const Icon(Icons.print_outlined),
                 ),
                 IconButton(
-                  tooltip: 'Share selected PDF',
-                  onPressed: () => _sharePdf(_selectedSales),
+                  tooltip: 'Share selected invoices',
+                  onPressed: () => _shareSales(_selectedSales),
                   icon: const Icon(Icons.share_outlined),
                 ),
                 if (_whatsAppOn)
                   IconButton(
                     tooltip: 'WhatsApp',
-                    onPressed: () => _shareWhatsApp(_selectedSales),
+                    onPressed: () =>
+                        _shareSales(_selectedSales, whatsapp: true),
                     icon: const Icon(Icons.chat_outlined),
                   ),
               ]
             : [
+                if (AuthController.instance.canViewPosPage(PosPagePermissions.estimates))
+                  IconButton(
+                    tooltip: 'Estimates',
+                    icon: const Icon(Icons.request_quote_outlined),
+                    onPressed: _openEstimates,
+                  ),
                 IconButton(
                   tooltip: 'Sales Bin',
                   icon: const Icon(Icons.delete_outline),
@@ -1626,10 +1655,10 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                   },
                 ),
                 IconButton(
-                  tooltip: 'Share sale list PDF',
+                  tooltip: 'Share sales list',
                   onPressed: rows.isEmpty
                       ? null
-                      : () => _sharePdf(rows, register: true),
+                      : () => _shareSales(rows, register: true),
                   icon: const Icon(
                     Icons.picture_as_pdf,
                     color: Color(0xffdd493f),
@@ -1890,22 +1919,26 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                       },
                       icon: const Icon(Icons.print_outlined),
                     ),
+                    _previewButton(s),
                     IconButton(
                       tooltip: 'Share invoice',
-                      onPressed: () => _sharePdf([s]),
+                      onPressed: () => _shareSales([s]),
                       icon: const Icon(Icons.shortcut),
                     ),
                     PopupMenuButton<String>(
                       onSelected: (action) {
                         if (action == 'details') _openSaleDetail(s);
+                        if (action == 'delete') _deleteSale(s);
                         if (action == 'select') toggle();
-                        if (action == 'chat') _shareWhatsApp([s]);
+                        if (action == 'chat') _shareSales([s], whatsapp: true);
                       },
                       itemBuilder: (_) => [
                         const PopupMenuItem(
                           value: 'details',
                           child: Text('Sale details'),
                         ),
+                        if (AuthController.instance.isManagerUser())
+                          const PopupMenuItem(value:'delete',child:Text('Delete sale')),
                         PopupMenuItem(
                           value: 'select',
                           child: Text(selected ? 'Deselect' : 'Select'),
@@ -1925,6 +1958,26 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  Future<void> _deleteSale(_SaleRow sale,{BuildContext? sheet}) async {
+    final ok=await showDialog<bool>(context:sheet ?? context,builder:(d)=>AlertDialog(
+      title:const Text('Delete sale?'),
+      content:Text('Move invoice ${sale.invoiceNumber} to the company Bin?'),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(d,false),child:const Text('Cancel')),
+        TextButton(onPressed:()=>Navigator.pop(d,true),child:const Text('Delete')),
+      ],
+    ));
+    if (ok!=true || !mounted) return;
+    try {
+      final result=await PosDataService.instance.deleteSale(sale.id);
+      if(!mounted) return;
+      if(!result.success) { _toast(result.message); return; }
+      if(sheet!=null && sheet.mounted) Navigator.pop(sheet);
+      _toast('Sale moved to Bin');
+      await _loadSales();
+    } catch(e) { if(mounted) _toast(e.toString()); }
   }
 
   Future<void> _editSale(_SaleRow sale) async {
@@ -1968,9 +2021,9 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openBin() async {
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => const PosBinScreen(kind: 'sales'),
-    ));
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const PosBinScreen(kind: 'sales')),
+    );
     if (mounted) await _loadSales();
   }
 
@@ -2073,7 +2126,12 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                         cells: [
                           DataCell(Text(item.name)),
                           DataCell(Text(item.sku.isEmpty ? '—' : item.sku)),
-                          DataCell(Text('${item.qty % 1 == 0 ? item.qty.toStringAsFixed(0) : item.qty} ${item.unitName}'.trim())),
+                          DataCell(
+                            Text(
+                              '${item.qty % 1 == 0 ? item.qty.toStringAsFixed(0) : item.qty} ${item.unitName}'
+                                  .trim(),
+                            ),
+                          ),
                           DataCell(Text(_pkr(item.unitPrice))),
                           DataCell(Text(_pkr(item.costPrice))),
                           DataCell(Text(_pkr(item.profit))),
@@ -2157,10 +2215,11 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                       label: const Text('Print'),
                     ),
                   ),
+                  _previewButton(s),
                   IconButton(
-                    tooltip: 'Share PDF',
+                    tooltip: 'Share invoice',
                     icon: const Icon(Icons.share_outlined),
-                    onPressed: () => _sharePdf([s]),
+                    onPressed: () => _shareSales([s]),
                   ),
                   if (_whatsAppOn) ...[
                     const SizedBox(width: 4),
@@ -2169,7 +2228,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                         style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFF128C7E),
                         ),
-                        onPressed: () => _shareWhatsApp([s]),
+                        onPressed: () => _shareSales([s], whatsapp: true),
                         icon: const Icon(Icons.chat_rounded, size: 17),
                         label: const Text('WhatsApp'),
                       ),
@@ -2182,51 +2241,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final ok = await showDialog<bool>(
-                          context: ctx,
-                          builder: (d) => AlertDialog(
-                            title: const Text('Delete sale?'),
-                            content: const Text(
-                              'Move this sale to the company Bin?',
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(d, false),
-                                child: const Text('Cancel'),
-                              ),
-                              ElevatedButton(
-                                onPressed: () => Navigator.pop(d, true),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: SalesColors.red,
-                                  foregroundColor: Colors.white,
-                                ),
-                                child: const Text('Delete'),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (ok != true || !ctx.mounted) return;
-                        ApiResponse<dynamic> res;
-                        try {
-                          res = await PosDataService.instance.deleteSale(s.id);
-                        } catch (error) {
-                          if (ctx.mounted) _toast(error.toString());
-                          return;
-                        }
-                        if (!ctx.mounted) return;
-                        if (res.success) {
-                          Navigator.of(ctx).pop();
-                          _toast('Sale moved to Bin');
-                          _loadSales();
-                        } else {
-                          _toast(
-                            res.message.isNotEmpty
-                                ? res.message
-                                : 'Failed to delete sale',
-                          );
-                        }
-                      },
+                      onPressed: AuthController.instance.isManagerUser() ? () => _deleteSale(s,sheet:ctx) : null,
                       icon: const Icon(Icons.delete_outline_rounded, size: 17),
                       label: const Text('Delete'),
                       style: OutlinedButton.styleFrom(

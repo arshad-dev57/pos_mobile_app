@@ -14,6 +14,7 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   const printing = MethodChannel('net.nfet.printing');
   Uint8List? preview;
+  var rasterPages = 0;
   const paths = MethodChannel('plugins.flutter.io/path_provider');
   const whatsapp = MethodChannel('pos/invoice');
   const chooser = MethodChannel('dev.fluttercommunity.plus/share');
@@ -36,6 +37,20 @@ void main() {
     dir = await Directory.systemTemp.createTemp('pos-pdf-actions-');
     messenger.setMockMethodCallHandler(printing, (call) async {
       preview = call.arguments['doc'] as Uint8List;
+      for (var i = 0; i < rasterPages; i++) {
+        await messenger.handlePlatformMessage(
+          printing.name,
+          printing.codec.encodeMethodCall(
+            MethodCall('onPageRasterized', {
+              'job': call.arguments['job'],
+              'width': 2,
+              'height': 3,
+              'image': Uint8List.fromList(List.filled(24, 255)),
+            }),
+          ),
+          null,
+        );
+      }
       await messenger.handlePlatformMessage(
         printing.name,
         printing.codec.encodeMethodCall(
@@ -76,6 +91,15 @@ void main() {
     expect(ready(), isTrue);
   }
 
+  Future<void> choosePdf(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Send as image'), findsOneWidget);
+    await tester.tap(find.text('Send as PDF'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+
   Future<Uint8List> attachment(
     WidgetTester tester,
     int index, {
@@ -98,6 +122,36 @@ void main() {
     return bytes;
   }
 
+  testWidgets('Sales row opens a zoomable image and navigates invoice pages', (
+    tester,
+  ) async {
+    rasterPages = 2;
+    addTearDown(() => rasterPages = 0);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 700);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SalesScreen(
+          checkOnline: () async => true,
+          loadCloudSales: () async => rows,
+        ),
+      ),
+    );
+    await wait(tester, () => find.text('TEST-1').evaluate().isNotEmpty);
+    await tester.tap(find.byTooltip('Preview invoice').first);
+    await wait(tester, () => find.text('Page 1 of 2').evaluate().isNotEmpty);
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next page'));
+    await tester.pumpAndSettle();
+    expect(find.text('Page 2 of 2'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('TEST-1'), findsOneWidget);
+    expect(calls, isEmpty);
+  });
+
   testWidgets(
     'Sales list share, WhatsApp and combined invoices attach PDFs',
     (tester) async {
@@ -114,14 +168,17 @@ void main() {
       );
       await wait(tester, () => find.text('TEST-1').evaluate().isNotEmpty);
       await tester.tap(find.byTooltip('Share invoice').first);
+      await choosePdf(tester);
       await attachment(tester, 0);
       await tester.longPress(find.text('TEST-1'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('WhatsApp'));
+      await choosePdf(tester);
       await attachment(tester, 1, phone: '923001234567');
       await tester.tap(find.byTooltip('Select all'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('WhatsApp'));
+      await choosePdf(tester);
       final bytes = await attachment(tester, 2, phone: '');
       expect(
         RegExp(
@@ -156,8 +213,10 @@ void main() {
       await tester.pump();
       expect(preview, pdf);
       await tester.tap(find.text('WhatsApp'));
+      await choosePdf(tester);
       expect(await attachment(tester, 0, phone: '923001234567'), pdf);
-      await tester.tap(find.text('Share PDF'));
+      await tester.tap(find.text('Share invoice'));
+      await choosePdf(tester);
       expect(await attachment(tester, 1), pdf);
     },
     variant: const TargetPlatformVariant(<TargetPlatform>{

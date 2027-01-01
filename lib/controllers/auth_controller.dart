@@ -853,14 +853,18 @@ class AuthController extends ChangeNotifier {
     required bool online,
     String? locationId,
   }) async {
-    if (token.trim().isEmpty || !_masterSqlite.isOpen) return;
-    _scheduleCatalogSync();
+    if (token.trim().isEmpty) return;
+    if (_masterSqlite.isOpen) _scheduleCatalogSync();
     if (!online) return;
     try {
       await PrintPreferenceService.instance.sync(token);
     } catch (err) {
       debugPrint('[pos] Using cached sale print format: $err');
     }
+    try {
+      await PrintPreferenceService.instance.documents(token);
+    } catch(err){debugPrint('[pos] Using cached document and stock settings: $err');}
+    if (!_masterSqlite.isOpen) return;
     try {
       await PosDataService.instance.pushAllPendingLocalData(
         tokenOverride: token,
@@ -1106,4 +1110,3 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
   }
 }
-

@@ -1,7 +1,8 @@
 part of 'sell_screen.dart';
 
-class _FullSaleItemPage extends StatefulWidget {
-  const _FullSaleItemPage({
+class FullSaleItemPage extends StatefulWidget {
+  const FullSaleItemPage({
+    super.key,
     required this.product,
     required this.available,
     required this.save,
@@ -19,10 +20,10 @@ class _FullSaleItemPage extends StatefulWidget {
   final Future<PosProduct?> Function(String)? create;
 
   @override
-  State<_FullSaleItemPage> createState() => _FullSaleItemPageState();
+  State<FullSaleItemPage> createState() => FullSaleItemPageState();
 }
 
-class _FullSaleItemPageState extends State<_FullSaleItemPage> {
+class FullSaleItemPageState extends State<FullSaleItemPage> {
   static const blue = Color(0xff0075ce);
   final name = TextEditingController(),
       qty = TextEditingController(text: '1'),
@@ -180,6 +181,7 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
     revision++;
     setState(() {
       selected = p;
+      if (!editing) desc.text='${p.raw['description'] ?? ''}';
       choices = units(p);
       name.text = p.name;
       manual = false;
@@ -494,6 +496,24 @@ class _FullSaleItemPageState extends State<_FullSaleItemPage> {
                             ),
                           const SizedBox(height: 18),
                           numeric('Rate (Price/Unit)', rate),
+                          if (!widget.purchase && p!=null)
+                            Card(
+                              color:const Color(0xfff1f8fb), elevation:0,
+                              child:ListTile(
+                                key:ValueKey(p.id),
+                                leading:const Icon(Icons.history,color:blue),
+                                title:const Text('Last Sale Prices'),
+                                subtitle:const Text('View all recorded prices',style:TextStyle(fontSize:12)),
+                                trailing:const Icon(Icons.chevron_right,color:Colors.blueGrey),
+                                onTap:() async {
+                                  final picked = await Navigator.of(context).push<double>(
+                                    MaterialPageRoute(builder:(_)=>SalePriceHistoryScreen(productId:p.id,productName:p.name)));
+                                  if (picked!=null && mounted) {
+                                    setState((){rate.text=number(picked);manual=true;error=null;});
+                                  }
+                                },
+                              ),
+                            ),
                           const SizedBox(height: 18),
                           TextFormField(
                             controller: desc,

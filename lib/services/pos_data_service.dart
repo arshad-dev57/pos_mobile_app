@@ -1,3 +1,4 @@
+import 'print_preference_service.dart';
 import 'package:uuid/uuid.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -239,23 +240,62 @@ class PosDataService {
     ).length;
   }
 
-  Future<Map<String,dynamic>> liveCustomerPage(int page,String search,String filter) async {
-    final company=_api.activeCompanyId;
-    final token=await _token();
-    if(company.isEmpty || company!=_api.activeCompanyId || token.isEmpty) throw StateError('Sign in to a company.');
-    final res=await _api.customerPage(token,page,search,filter);
-    if(!res.success || company!=_api.activeCompanyId) throw StateError(res.message);
-    final body=res.data;
-    if(body is! Map || body['pagination']?['page']!=page || body['data'] is! List ||
-        (body['data'] as List).length>20 || (body['data'] as List).any((r) =>
-        r is! Map || r['id'] is! String || (r['companyId'] != null && r['companyId'] != company) ||
-        double.tryParse('${r['balance']}')?.isFinite != true)) {
-      throw StateError('Invalid customer page.');
+  Future<Map<String,dynamic>> liveCustomerPage(int page,String search,String filter,
+      {bool Function()? stillCurrent}) async {
+    final company = _api.activeCompanyId;
+    final token = await _token();
+    void checkScope() {
+      if (company.isEmpty || company != _api.activeCompanyId || token.isEmpty ||
+          stillCurrent?.call() == false) throw StateError('Customer request no longer active.');
     }
-    return {'pagination':body['pagination'],'data':[
-      for(final row in body['data']) {...Map<String,dynamic>.from(row),
-        'accountBalance':double.parse('${row['balance']}')},
-    ]};
+    Future<Map> fetchPage(String mode) async {
+      checkScope();
+      final res = await _api.customerPage(token,page,search,mode);
+      checkScope();
+      if (!res.success) throw StateError(res.message);
+      final body = res.data;
+      if (body is! Map || body['pagination']?['page'] != page ||
+          body['pagination']?['total'] is! int || body['data'] is! List ||
+          (body['data'] as List).length > 20 || (body['data'] as List).any((r) =>
+          r is! Map || r['id'] is! String || (r['companyId'] != null && r['companyId'] != company))) {
+        throw StateError('Invalid customer page.');
+      }
+      return body;
+    }
+    var body = await fetchPage(filter);
+    final initial = body['data'] as List;
+    // An older API filters "owes" using warehouse balances. Start with all
+    // candidates instead so POS-only debtors aren't silently left out.
+    final localFilter = filter == 'owes' && body['pagination']['balanceSource'] != 'pos-ledger' &&
+        (initial.isEmpty || initial.any((r) => r['ledgerClosingCents'] == null));
+    if (localFilter) body = await fetchPage('all');
+    final rows = List<Map<String,dynamic>>.from(body['data']);
+    Future<Map<String,dynamic>> resolve(Map<String,dynamic> row) async {
+      checkScope();
+      var cents = row['ledgerClosingCents'];
+      if (cents == null) {
+        final result = await _api.partyLedger(token,'customer',row['id'],'',{'page':1,'limit':20});
+        checkScope();
+        if (!result.success) throw StateError(result.message);
+        final ledger = result.data;
+        if (ledger is! Map || ledger['party']?['id'] != row['id'] || ledger['kind'] != 'customer') {
+          throw StateError('Invalid customer ledger.');
+        }
+        final summary = ledger['summary'];
+        cents = summary?['closing'];
+        if (cents == null && summary?['opening'] is int && summary?['debit'] is int && summary?['credit'] is int) {
+          cents = summary['opening'] + summary['debit'] - summary['credit'];
+        }
+      }
+      if (cents is! int) throw StateError('The API did not return a ledger closing balance.');
+      return {...row,'accountBalance':cents / 100};
+    }
+    final data = <Map<String,dynamic>>[];
+    for (var i=0; i<rows.length; i+=4) {
+      data.addAll(await Future.wait(rows.skip(i).take(4).map(resolve)));
+    }
+    return {'pagination':body['pagination'],'filteredOnDevice':localFilter,
+      'data':localFilter ? data.where((r)=>r['accountBalance']>0).toList() : data};
   }
 
   Future<List<Map<String, dynamic>>> loadCustomers({
@@ -631,6 +671,60 @@ class PosDataService {
     }
   }
 
+  Future<void> deleteCustomerPayment(String customerId,String source,String id) async {
+    final company=_api.activeCompanyId;
+    final token=await _token();
+    if(company.isEmpty || company!=_api.activeCompanyId || token.isEmpty) throw StateError('Select the active company.');
+    final result=await _api.deleteCustomerPayment(token,customerId,source,id);
+    if(!result.success) throw StateError(result.message);
+  }
+
+  /// Edit a Payment In record. Cloud payments are immutable, so the old record
+  /// is voided (synced) or dropped locally (pending) and a fresh payment is
+  /// posted with the edited values.
+  Future<void> updateCustomerPayment({
+    required String customerId,
+    required String customerName,
+    required String oldClientId,
+    required bool wasSynced,
+    required double amount,
+    required String method,
+    required String note,
+    DateTime? paymentDate,
+    String? billingName,
+    double discount = 0,
+  }) async {
+    if (oldClientId.isEmpty) throw ArgumentError('Missing payment id');
+    if (wasSynced) {
+      await deleteCustomerPayment(customerId, 'pos', oldClientId);
+    }
+    final company = _localDb.activeCompanyId;
+    final rows = await _localDb.getAccountsLedger();
+    if (company != _localDb.activeCompanyId) {
+      throw StateError('Company changed');
+    }
+    await _localDb.saveAccountsLedger([
+      for (final row in rows)
+        if (_accountClientId(row) != oldClientId) row,
+    ]);
+    final queue = await _localDb.getAccountsQueue();
+    await _localDb.saveAccountsQueue([
+      for (final row in queue)
+        if (_accountClientId(row) != oldClientId) row,
+    ]);
+    await recordPartyPayment(
+      'customer',
+      customerId,
+      customerName,
+      amount,
+      method,
+      note,
+      paymentDate: paymentDate,
+      billingName: billingName,
+      discount: discount,
+    );
+  }
+
   Future<ApiResponse<dynamic>> deleteSale(String id) async {
     final company = _sqlite.catalogCompany;
     final token = await _token();
@@ -794,15 +888,43 @@ class PosDataService {
     return saved;
   }
 
-  Future<void> deleteSupplier(String id) async {
-    final cached = await _localDb.getSuppliersCache();
-    cached.removeWhere((s) => s['id'].toString() == id);
-    await _localDb.saveSuppliersCache(cached);
+  Future<Map<String,dynamic>> liveSupplierPage(int page,String query,String status) async {
+    final company=_api.activeCompanyId,token=await _token();
+    if(company.isEmpty || token.isEmpty || company!=_api.activeCompanyId) throw StateError('Select a company.');
+    final res=await _api.supplierPage(token,page,query,status);
+    final body=res.data;
+    if(!res.success || company!=_api.activeCompanyId || body is! Map ||
+        body['pagination']?['page']!=page || body['data'] is! List ||
+        (body['data'] as List).any((r)=>r is! Map || r['id'] is! String || r['companyId']!=company)) {
+      throw StateError('Could not load live suppliers.');
+    }
+    return Map<String,dynamic>.from(body);
+  }
+
+  Future<List<Map<String,dynamic>>> recentSalePrices(String id,{int limit=5}) async {
+    final company=_api.activeCompanyId;
+    final token=await _token();
+    if(company.isEmpty || token.isEmpty || company!=_api.activeCompanyId) throw StateError('Select a company.');
+    final res=await _api.recentSalePrices(token,id,limit:limit);
+    if(!res.success || res.data is! List || company!=_api.activeCompanyId) throw StateError('Price history unavailable.');
+    return List<Map<String,dynamic>>.from(res.data);
+  }
+
+  Future<void> deleteParty(String company,String id,{required bool supplier}) async {
     final token = await _token();
-    if (token.isNotEmpty && !id.startsWith('local-sup-')) {
-      await _api.deleteSupplier(token, id);
-    } else {
-      await _localDb.addSupplierActionToQueue({'action': 'delete', 'id': id});
+    if(company.isEmpty || company!=_api.activeCompanyId || token.isEmpty) throw StateError('Sign in to the selected company.');
+    final res=supplier ? await _api.deleteSupplier(token,id) : await _api.deleteCustomer(token,id);
+    if(!res.success) throw StateError(res.message.isEmpty?'Server refused deletion.':res.message);
+    if(company==_localDb.activeCompanyId && company==_api.activeCompanyId) {
+      final rows=supplier?await _localDb.getSuppliersCache():await _localDb.getCustomersCache();
+      rows.removeWhere((r)=>r['id']==id || r['_id']==id);
+      if(company!=_localDb.activeCompanyId) return;
+      if(supplier) {
+        await _localDb.saveSuppliersCache(rows);
+      } else {
+        await _localDb.saveCustomersCache(rows);
+        if(_sqlite.isOpenForCompany(company)) await _sqlite.deleteCustomersByIds([id]);
+      }
     }
   }
 
@@ -863,6 +985,14 @@ class PosDataService {
   ) async => _api.payPurchase(await _token(), payload);
 
   // ─── Sales, Held Sales & Returns ───────────────────────────────────────────
+  Future<Map<String, dynamic>> saleForInvoice(String id) async {
+    final result = await _api.getSale(await _token(), id);
+    if (!result.success || result.data is! Map) {
+      throw StateError('Could not load the invoice.');
+    }
+    return Map<String, dynamic>.from(result.data as Map);
+  }
+
   Future<Map<String, dynamic>?> versionedSale(Map<String, dynamic> sale) async {
     if (sale['syncStatus'] != 'synced' || sale['updatedAt'] != null) {
       return sale;
@@ -1398,49 +1528,31 @@ class PosDataService {
   Future<ApiResponse<dynamic>> saveReceiptSettings(
     Map<String, dynamic> body,
   ) async {
-    // Always persist locally first so sale receipts match POS Admin preview.
-    await _localDb.saveReceiptSettings(body);
+    final company = _localDb.activeCompanyId;
     final token = await _token();
-    if (token.isEmpty) {
-      return const ApiResponse(success: true, message: 'Saved locally');
-    }
-    final res = await _api.updateReceiptSettings(token, body);
-    if (res.success && res.data is Map) {
-      final saved = Map<String, dynamic>.from(res.data as Map);
-      final localLogo = (body['storeLogo'] ?? '').toString().trim();
-      final cloudLogo = (saved['storeLogo'] ?? '').toString().trim();
-      if (cloudLogo.isEmpty && localLogo.isNotEmpty) {
-        saved['storeLogo'] = localLogo;
-        if (body['showLogo'] == true) saved['showLogo'] = true;
-      }
-      await _localDb.saveReceiptSettings(saved);
-      return ApiResponse(
-        success: true,
-        data: saved,
-        message: res.message.isNotEmpty
-            ? res.message
-            : 'Receipt template saved.',
+    if (token.isEmpty || company != _localDb.activeCompanyId) {
+      return const ApiResponse(
+        success: false,
+        message: 'Sign in to save the receipt template.',
       );
     }
-    if (res.success) {
-      return ApiResponse(
-        success: true,
-        data: body,
-        message: res.message.isNotEmpty
-            ? res.message
-            : 'Receipt template saved.',
+    final res = await _api.updateReceiptSettings(token, body, company: company);
+    if (!res.success) return res;
+    if (res.data is! Map || company != _localDb.activeCompanyId) {
+      return const ApiResponse(
+        success: false,
+        message: 'Reopen settings to refresh the receipt template.',
       );
     }
-    return ApiResponse(
-      success: true,
-      data: body,
-      message: res.message.isNotEmpty
-          ? 'Saved locally (${res.message})'
-          : 'Saved locally (cloud sync failed)',
-    );
+    await _localDb.saveReceiptSettings(Map<String, dynamic>.from(res.data));
+    return res;
   }
 
   Future<Map<String, dynamic>> getPosSettings() => _localDb.getPosSettings();
+
+  Future<void> saveCompanySettings(Map<String, dynamic> values) async {
+    await PrintPreferenceService.instance.saveSettings(await _token(), values);
+  }
 
   Future<void> savePosSettings(Map<String, dynamic> settings) async {
     final existing = await _localDb.getPosSettings();
@@ -2118,6 +2230,23 @@ class PosDataService {
     return Map<String,dynamic>.from(res.data);
   }
 
+  /// Sales of this customer with an open due (`paidAmount < grandTotal`).
+  /// Requires connectivity — the cloud ledger is the source of truth.
+  Future<List<Map<String, dynamic>>> unpaidCustomerSales(
+    String customerId,
+  ) async {
+    final res = await _api.listSales(
+      await _token(),
+      query: {'customerId': customerId, 'unpaid': '1'},
+    );
+    if (!res.success || res.data is! List) {
+      throw StateError(
+        res.message.isEmpty ? 'Could not load unpaid invoices.' : res.message,
+      );
+    }
+    return List<Map<String, dynamic>>.from(res.data as List);
+  }
+
   Future<void> recordPartyPayment(
     String kind,
     String id,
@@ -2129,6 +2258,8 @@ class PosDataService {
     DateTime? paymentDate,
     String? billingName,
     String? clientId,
+    double discount = 0,
+    List<Map<String, dynamic>>? allocations,
   }) async {
     if (!amount.isFinite || amount <= 0 || id.isEmpty ||
         !['customer', 'supplier'].contains(kind)) {
@@ -2152,6 +2283,12 @@ class PosDataService {
       'account': method,
       'debit': kind == 'customer' ? amount : 0,
       'credit': kind == 'supplier' ? amount : 0,
+      if (discount > 0) 'discount': discount,
+      if (allocations != null && allocations.isNotEmpty)
+        'allocations': [
+          for (final a in allocations)
+            {'saleId': '${a['saleId']}', 'amount': a['amount']},
+        ],
     });
     if (token.isEmpty || company != _localDb.activeCompanyId) {
       throw StateError('Sign in to save payments.');

@@ -29,6 +29,7 @@ class InvoiceDraft {
   String? secondMethod;
   double secondAmount = 0;
   String note = '';
+  String billingName='',billingNumber='';
   final transport = <String, String>{};
   final charges = <String, double>{};
 
@@ -635,6 +636,14 @@ class _InvoiceCheckoutScreenState extends State<InvoiceCheckoutScreen> {
                         },
                       ),
                     const SizedBox(height: 14),
+                    if(customer!=null && !widget.purchase)...[
+                      TextFormField(key:ValueKey('billing-name-$customer'),initialValue:d.billingName,
+                        decoration:saleField('Billing name'),onChanged:(s)=>d.billingName=s),
+                      const SizedBox(height:10),
+                      TextFormField(key:ValueKey('billing-number-$customer'),initialValue:d.billingNumber,
+                        keyboardType:TextInputType.phone,decoration:saleField('Billing number'),onChanged:(s)=>d.billingNumber=s),
+                      const SizedBox(height:14),
+                    ],
                     if (widget.items.isNotEmpty) ...[
                       Material(
                         color: const Color(0xff267fc3),

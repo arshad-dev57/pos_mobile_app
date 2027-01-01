@@ -2,8 +2,21 @@ import '../core/database/local_db.dart';
 import '../models/auth_models.dart';
 import 'pos_api_service.dart';
 
+typedef DocumentSettingsRequest =
+    Future<ApiResponse<dynamic>> Function(
+      String token,
+      String company, [
+      Map<String, dynamic>? change,
+    ]);
+
 class PrintPreferenceService {
-  PrintPreferenceService(this.request);
+  PrintPreferenceService(
+    this.request, {
+    DocumentSettingsRequest? documentsRequest,
+  }) : _documentsRequest =
+           documentsRequest ?? PosApiService.instance.documentSettings;
+
+  final DocumentSettingsRequest _documentsRequest;
 
   static final instance = PrintPreferenceService(
     PosApiService.instance.printSettings,
@@ -16,6 +29,88 @@ class PrintPreferenceService {
   )
   request;
   final _db = LocalDb.instance;
+
+  Future<void> documents(String token, {String? field, Object? value}) async {
+    final company = _db.activeCompanyId;
+    if (company.isEmpty || company == '_default' || token.isEmpty) {
+      throw StateError('Sign in to a company.');
+    }
+    final res = await _documentsRequest(
+      token,
+      company,
+      field == null ? null : {'field': field, 'value': value},
+    );
+    if (!res.success ||
+        res.data is! Map ||
+        (field != null && !res.data.containsKey(field))) {
+      throw StateError(
+        res.message.isEmpty ? 'Document settings unavailable' : res.message,
+      );
+    }
+    await _cacheDocumentSettings(company, Map<String, dynamic>.from(res.data));
+  }
+
+  Future<void> saveSettings(String token, Map<String, dynamic> changes) async {
+    final company = _db.activeCompanyId;
+    if (company.isEmpty || company == '_default' || token.isEmpty) {
+      throw StateError('Sign in to a company.');
+    }
+    final res = await _documentsRequest(token, company, {'settings': changes});
+    if (!res.success ||
+        res.data is! Map ||
+        changes.keys.any(
+          (key) => key == 'oauthClientSecret'
+              ? res.data['hasOauthClientSecret'] != true
+              : !res.data.containsKey(key),
+        )) {
+      throw StateError(
+        res.message.isEmpty ? 'Could not save settings.' : res.message,
+      );
+    }
+    await _cacheDocumentSettings(company, Map<String, dynamic>.from(res.data));
+  }
+
+  Future<void> _cacheDocumentSettings(
+    String company,
+    Map<String, dynamic> values,
+  ) async {
+    void checkCompany() {
+      if (company != _db.activeCompanyId) throw StateError('Company changed.');
+    }
+
+    checkCompany();
+    final settings = await _db.getPosSettings();
+    checkCompany();
+    final receipt = values.remove('receiptTemplate');
+    if (receipt is Map) {
+      await _db.saveReceiptSettings(Map<String, dynamic>.from(receipt));
+    }
+    checkCompany();
+    // Re-reading the same configured sequence must preserve locally issued numbers.
+    final localNext = settings['invoiceNext'];
+    final remoteNext = values['invoiceNext'];
+    if (remoteNext is int &&
+        localNext is int &&
+        localNext > remoteNext &&
+        settings['invoicePrefix'] == values['invoicePrefix']) {
+      values['invoiceNext'] = localNext;
+    }
+    final token = values.remove('restaurantToken');
+    if (token is Map &&
+        values['restaurantTokenRevision'] !=
+            settings['restaurantTokenRevision']) {
+      await _db.saveRestaurantTokenSettings(Map<String, dynamic>.from(token));
+    }
+    checkCompany();
+    await _db.savePosSettings({...settings, ...values});
+  }
+
+  Future<void> refresh(String token) async {
+    final company = _db.activeCompanyId;
+    await sync(token);
+    if (company != _db.activeCompanyId) throw StateError('Company changed.');
+    await documents(token);
+  }
 
   // A null mode reads the company preference. Only explicit settings changes write it.
   Future<void> sync(String token, {String? mode}) async {

@@ -9,6 +9,65 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
+    'Refresh caches company documents and preserves issued serials on repeat reads',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('pos-refresh-');
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => dir.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(channel, null);
+        await dir.delete(recursive: true);
+      });
+      final db = LocalDb.instance;
+      await db.setCompanyScope('refresh');
+      var offline = false;
+      final service = PrintPreferenceService(
+        (_, company, mode) async =>
+            const ApiResponse(success: true, data: {'salePrintMode': 'report'}),
+        documentsRequest: (_, company, [change]) async {
+          expect(company, 'refresh');
+          return offline
+              ? const ApiResponse(success: false, message: 'Offline')
+              : const ApiResponse(
+                  success: true,
+                  data: {
+                    'allowNegativeStock': true,
+                    'salesPrintLayout': 'grid',
+                    'reportFields': {'description': false},
+                    'enableWhatsApp': true,
+                    'invoicePrefix': 'SO',
+                    'invoiceNext': 51,
+                    'invoicePad': 4,
+                    'receiptTemplate': {'storeName': 'Branch'},
+                    'restaurantToken': {
+                      'prefix': 'K',
+                      'nextNumber': 9,
+                      'resetMode': 'never',
+                    },
+                    'restaurantTokenRevision': 'version-1',
+                  },
+                );
+        },
+      );
+      await service.refresh('token');
+      expect((await db.getPosSettings())['salesPrintLayout'], 'grid');
+      expect((await db.getPosSettings())['allowNegativeStock'], true);
+      expect((await db.getReceiptSettings())?['storeName'], 'Branch');
+      expect(await db.allocateInvoiceNumber(), 'SO0051');
+      expect(await db.allocateTokenNumber(), 'K0009');
+      await service.refresh('token');
+      expect(await db.allocateInvoiceNumber(), 'SO0052');
+      expect(await db.allocateTokenNumber(), 'K0010');
+      offline = true;
+      await expectLater(service.refresh('token'), throwsStateError);
+      expect((await db.getPosSettings())['reportFields'], {
+        'description': false,
+      });
+    },
+  );
+  test(
     'Print preference writes once, restores on login and survives offline errors',
     () async {
       final dir = await Directory.systemTemp.createTemp('pos-print-');

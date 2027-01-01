@@ -1,5 +1,8 @@
+import '../widgets/party_list_tile.dart';
 import 'party_ledger_screen.dart';
-import '../core/utils/party_search.dart';
+import '../widgets/party_selection.dart';
+import 'dart:async';
+import '../widgets/load_more_list.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:flutter/material.dart';
 
@@ -44,8 +47,10 @@ class PosSupplier {
   String businessType;
   String paymentTerms;
   String syncStatus; // SYNCED | PENDING | LOCAL
+  final int? closing;
 
   PosSupplier({
+    this.closing,
     this.extraSearchFields = const [],
     this.extraPhones = const [],
     required this.id,
@@ -67,7 +72,6 @@ class PosSupplier {
   });
 }
 
-final _suppliers = <PosSupplier>[];
 
 // ── Suppliers Screen ──────────────────────────────────────────────────
 class SuppliersScreen extends StatefulWidget {
@@ -79,11 +83,23 @@ class SuppliersScreen extends StatefulWidget {
   State<SuppliersScreen> createState() => _SuppliersScreenState();
 }
 
-class _SuppliersScreenState extends State<SuppliersScreen> {
+class _SuppliersScreenState extends State<SuppliersScreen> with PartySelection<SuppliersScreen> {
+  final _suppliers=<PosSupplier>[];
+  int _revision=0,_page=0;
+  bool _loading=false,_more=false;
+  String? _error;
+  Map _kpi={};
+  Timer? _debounce;
+  void _changeSearch(String value) {
+    _debounce?.cancel();
+    setState((){_revision++;_search=value.trim();_loading=true;_more=false;_suppliers.clear();});
+    _debounce=Timer(const Duration(milliseconds:220),_loadSuppliers);
+  }
   final _searchCtrl = TextEditingController();
   String _search = '';
   String _filter = 'all'; // all | active | inactive
-  bool _searching = false;
+  bool _searching = false, _openingLedger = false;
+  String? _detailId;
 
   static const _ink = Color(0xff393c50),
       _hint = Color(0xff797f95),
@@ -100,15 +116,21 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     _loadSuppliers();
   }
 
-  Future<void> _loadSuppliers() async {
-    final rows = await PosDataService.instance.loadSuppliers();
-    if (!mounted || rows.isEmpty) return;
+  Future<void> _loadSuppliers({bool append=false}) async {
+    if(append && (_loading || !_more)) return;
+    _debounce?.cancel();
+    final requested=append?_page+1:1,rev=++_revision;
+    setState((){_loading=true;_error=null;if(!append){_suppliers.clear();_more=false;_kpi={};}});
+    try {
+    final body=await PosDataService.instance.liveSupplierPage(requested,_search,_filter);
+    if (!mounted || rev!=_revision) return;
+    final rows=List<Map<String,dynamic>>.from(body['data']);
     setState(() {
-      _suppliers
-        ..clear()
-        ..addAll(
+      _page=requested;_more=body['pagination']['hasNext']==true;_kpi=body['kpi'] ?? {};_loading=false;
+      _suppliers.addAll(
           rows.map(
             (s) => PosSupplier(
+              closing:s['ledgerClosingCents'] as int?,
               extraSearchFields: [s['taxId'], s['supplierNumber']],
               extraPhones: [s['mobile'], s['alternatePhone']],
               id: (s['id'] ?? s['_id'] ?? '').toString(),
@@ -130,26 +152,18 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           ),
         );
     });
+    } catch(e){if(mounted && rev==_revision) setState((){_error=e.toString();_loading=false;});}
   }
 
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _debounce?.cancel();
     super.dispose();
   }
 
   List<PosSupplier> get _visible {
-    final search = PartySearch(_search);
-    return _suppliers.where((r) {
-      final status = r.status == 'inactive' ? 'inactive' : 'active';
-      if (_filter != 'all' && status != _filter) return false;
-      if (_search.isEmpty) return true;
-      return search.matches([
-        r.name, r.companyName, r.email, r.city, r.code, r.contactPerson,
-        r.address, r.country, r.department, r.industry, r.businessType,
-        ...r.extraSearchFields,
-      ], phones: [r.phone, ...r.extraPhones]);
-    }).toList();
+    return _suppliers;
   }
 
   void _toast(String msg) {
@@ -165,7 +179,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   int get _activeCount =>
-      _suppliers.where((r) => r.status != 'inactive').length;
+      _kpi['active'] ?? 0;
 
   Widget _panel(Widget child) => Card(
     margin: EdgeInsets.zero,
@@ -180,9 +194,9 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
   Future<void> _chooseFilter() async {
     FocusScope.of(context).unfocus();
-    final inactive = _suppliers.length - _activeCount;
+    final inactive = _kpi['inactive'] ?? 0;
     final counts = {
-      'all': _suppliers.length,
+      'all': _kpi['total'] ?? 0,
       'active': _activeCount,
       'inactive': inactive,
     };
@@ -225,28 +239,15 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     );
     if (!mounted || choice == null || choice == _filter) return;
     setState(() => _filter = choice);
+    await _loadSuppliers();
   }
 
   // ── Build ───────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    Widget total(String label, int value) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(color: _hint, fontSize: 12)),
-        Text(
-          '$value',
-          style: const TextStyle(
-            color: _ink,
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ],
-    );
     return Scaffold(
       backgroundColor: const Color(0xffe5f3ff),
-      appBar: AppBar(
+      appBar: pickedParties.isNotEmpty ? selectionBar(supplier:true,reload:_loadSuppliers) : AppBar(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
         foregroundColor: _ink,
@@ -257,8 +258,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             ? TextField(
                 controller: _searchCtrl,
                 autofocus: true,
-                onChanged: (v) =>
-                    setState(() => _search = v.trim().toLowerCase()),
+                onChanged: _changeSearch,
                 decoration: const InputDecoration(
                   hintText: 'Name, phone, code or city',
                   hintStyle: TextStyle(fontSize: 14),
@@ -276,7 +276,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             onPressed: () {
               if (_searching) {
                 _searchCtrl.clear();
-                _search = '';
+                _changeSearch('');
               }
               setState(() => _searching = !_searching);
             },
@@ -317,35 +317,23 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                     horizontal: 11,
                     vertical: 7,
                   ),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    children: [
-                      total('Total Suppliers', _suppliers.length),
-                      total('Active', _activeCount),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          backgroundColor: const Color(0xffedf6ff),
-                          foregroundColor: _blue,
-                          minimumSize: const Size(0, 32),
-                          textStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        onPressed: _chooseFilter,
-                        icon: const Icon(Icons.tune, size: 16),
-                        label: Text(
-                          _filter == 'all' ? 'Status' : _filters[_filter]!,
-                        ),
-                      ),
-                    ],
-                  ),
+                  child: Row(children: [
+                    const Icon(Icons.search, color: _blue),
+                    const SizedBox(width: 12),
+                    Expanded(child: TextField(controller: _searchCtrl, onChanged: _changeSearch,
+                      decoration: const InputDecoration(hintText: 'Search Suppliers', border: InputBorder.none))),
+                    IconButton(tooltip: 'Filter suppliers', onPressed: _chooseFilter,
+                      icon: const Icon(Icons.filter_alt_outlined, color: _blue)),
+                  ]),
                 ),
               ),
             ),
-            Expanded(child: _list()),
+            Expanded(child: MediaQuery.sizeOf(context).width < 800 ? _list() :
+              Row(children: [
+                Expanded(child: _list()),
+                SizedBox(width:MediaQuery.sizeOf(context).width >= 1100 ? 420 : 370,
+                  child:ColoredBox(color:Colors.white,child:_tabletDetails())),
+              ])),
           ],
         ),
       ),
@@ -355,6 +343,8 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   // ── List ────────────────────────────────────────────────────────────
   Widget _list() {
     final rows = _visible;
+    if(rows.isEmpty && _loading) return const Center(child:CircularProgressIndicator());
+    if(rows.isEmpty && _error!=null) return Center(child:TextButton(onPressed:_loadSuppliers,child:const Text('Could not load suppliers. Retry')));
     if (rows.isEmpty) {
       return Center(
         child: Padding(
@@ -370,7 +360,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               const SizedBox(height: 10),
               Text(
                 _suppliers.isEmpty
-                    ? 'No suppliers yet. Add Supplier ya cloud Pull use karein.'
+                    ? 'No matching suppliers.'
                     : 'No suppliers match this filter.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: SuppColors.muted, fontSize: 13),
@@ -380,185 +370,38 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         ),
       );
     }
-    return RefreshIndicator(
+    return LoadMoreList(onLoadMore:_more && !_loading && _error==null?()=>_loadSuppliers(append:true):null,child:RefreshIndicator(
       onRefresh: _loadSuppliers,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(9, 2, 9, 100),
-        itemCount: rows.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 11),
-        itemBuilder: (_, i) => _supplierTile(rows[i]),
+        itemCount: rows.length+(_more?1:0),
+        separatorBuilder: (_, _) => const SizedBox(height: 1),
+        itemBuilder: (_, i) => i<rows.length?_supplierTile(rows[i]):TextButton(onPressed:_loading?null:()=>_loadSuppliers(append:true),child:Text(_loading?'Loading…':_error==null?'Load more suppliers':'Retry loading suppliers')),
       ),
-    );
+    ));
   }
 
   Widget _supplierTile(PosSupplier s) {
-    final active = s.status != 'inactive';
-    const detail = TextStyle(fontSize: 12, color: _hint);
-    final subtitle = [
-      if (s.companyName.isNotEmpty) s.companyName,
-      if (s.phone.isNotEmpty) s.phone,
-      if (s.city.isNotEmpty) s.city,
-    ].join(' · ');
-    return _panel(
-      InkWell(
-        onTap: () => _openSupplierDetail(s),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(11, 10, 0, 0),
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(right: 11),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: const Color(0xffedf6ff),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        s.name.isNotEmpty ? s.name[0].toUpperCase() : '?',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: _blue,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            s.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _ink,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            s.contactPerson.isNotEmpty
-                                ? s.contactPerson
-                                : (s.companyName.isNotEmpty
-                                      ? s.companyName
-                                      : '—'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: _ink,
-                              fontSize: 15,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.sizeOf(context).width * .29,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: active
-                                  ? const Color(0xffd2f3ea)
-                                  : const Color(0xffffe6eb),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 4,
-                              ),
-                              child: Text(
-                                active ? 'ACTIVE' : 'INACTIVE',
-                                style: TextStyle(
-                                  color: active
-                                      ? const Color(0xff008c69)
-                                      : const Color(0xffbf3650),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (s.code.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: Text(
-                                s.code,
-                                style: detail,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          subtitle.isEmpty ? 'No contact details' : subtitle,
-                          style: detail,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (s.syncStatus != 'SYNCED')
-                          Text(
-                            s.syncStatus,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xffa86400),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Edit Supplier',
-                    icon: const Icon(
-                      Icons.edit_outlined,
-                      size: 20,
-                      color: _hint,
-                    ),
-                    onPressed: () => _openSupplierForm(s),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete Supplier',
-                    icon: const Icon(
-                      Icons.delete_outline_rounded,
-                      size: 21,
-                      color: _hint,
-                    ),
-                    onPressed: () => _delete(s),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+    return PartyListTile(
+      name: s.name,
+      subtitle: [s.phone, s.contactPerson, s.companyName, s.code].firstWhere((v) => v.isNotEmpty, orElse: () => ''),
+      receivable: s.closing == null ? null : -s.closing! / 100,
+      selecting: pickedParties.isNotEmpty,
+      selected: pickedParties.containsKey(s.id),
+      detailsLabel: 'Supplier details',
+      onDetails: () => _openSupplierDetail(s),
+      onLongPress: () => toggleParty(s.id, s.name),
+      onTap: () async {
+        if (pickedParties.isNotEmpty) { toggleParty(s.id, s.name); return; }
+        if (_openingLedger) return;
+        _openingLedger = true;
+        try {
+          await PartyLedgerScreen.open(context, 'supplier', s.id);
+          if (mounted) await _loadSuppliers();
+        } finally { _openingLedger = false; }
+      },
     );
   }
 
@@ -582,14 +425,29 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   // ── Detail ──────────────────────────────────────────────────────────
+  Widget _tabletDetails() {
+    final s = _suppliers.where((v) => v.id == _detailId).firstOrNull;
+    if (s == null) return const Center(child: Text('Select a supplier to see their account'));
+    return _detailsBody(s, () => setState(() => _detailId = null));
+  }
+
   void _openSupplierDetail(PosSupplier s) {
+    if (MediaQuery.sizeOf(context).width >= 800) {
+      setState(() => _detailId = s.id);
+      return;
+    }
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => FractionallySizedBox(
         heightFactor: 0.85,
-        child: Container(
+        child: _detailsBody(s, () => Navigator.pop(ctx)),
+      ),
+    );
+  }
+
+  Widget _detailsBody(PosSupplier s, VoidCallback close) => Container(
           decoration: const BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
@@ -615,7 +473,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                       label: const Text('Ledger'),
                     ),
                     IconButton(
-                      onPressed: () => Navigator.pop(ctx),
+                      onPressed: close,
                       icon: const Icon(Icons.close_rounded),
                     ),
                   ],
@@ -727,7 +585,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                       height: 48,
                       child: ElevatedButton(
                         onPressed: () {
-                          Navigator.pop(ctx);
+                          close();
                           _openSupplierForm(s);
                         },
                         style: ElevatedButton.styleFrom(
@@ -748,10 +606,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
+        );
 
   // ── Form ───────────────────────────────────────────────────────────
   Future<void> _openSupplierForm(PosSupplier? existing) async {
@@ -773,6 +628,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     };
     var status = s?.status ?? 'active';
     var businessType = s?.businessType ?? '';
+    bool saving=false;
     String? error;
 
     await showModalBottomSheet(
@@ -981,7 +837,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                         Expanded(
                           flex: 2,
                           child: ElevatedButton(
-                            onPressed: () {
+                            onPressed: saving?null:() async {
                               final name = ctrls['name']!.text.trim();
                               if (name.isEmpty) {
                                 setSheet(
@@ -989,63 +845,18 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                                 );
                                 return;
                               }
-                              PosSupplier target;
-                              if (isEdit) {
-                                target = s;
-                              } else {
-                                target = PosSupplier(
-                                  id: 's${DateTime.now().millisecondsSinceEpoch}',
-                                  name: '',
-                                  syncStatus: 'LOCAL',
-                                );
-                              }
-                              setState(() {
-                                target.name = name;
-                                target.companyName = ctrls['companyName']!.text
-                                    .trim();
-                                target.code = ctrls['code']!.text.trim();
-                                target.status = status;
-                                target.contactPerson = ctrls['contactPerson']!
-                                    .text
-                                    .trim();
-                                target.department = ctrls['department']!.text
-                                    .trim();
-                                target.phone = ctrls['phone']!.text.trim();
-                                target.email = ctrls['email']!.text.trim();
-                                target.address = ctrls['address']!.text.trim();
-                                target.city = ctrls['city']!.text.trim();
-                                target.country = ctrls['country']!.text.trim();
-                                target.industry = ctrls['industry']!.text
-                                    .trim();
-                                target.businessType = businessType;
-                                target.paymentTerms = ctrls['paymentTerms']!
-                                    .text
-                                    .trim();
-                                if (!isEdit) _suppliers.insert(0, target);
-                                PosDataService.instance.saveSupplier({
-                                  'id': target.id,
-                                  'name': target.name,
-                                  'companyName': target.companyName,
-                                  'code': target.code,
-                                  'status': target.status,
-                                  'contactPerson': target.contactPerson,
-                                  'department': target.department,
-                                  'phone': target.phone,
-                                  'email': target.email,
-                                  'address': target.address,
-                                  'city': target.city,
-                                  'country': target.country,
-                                  'industry': target.industry,
-                                  'businessType': target.businessType,
-                                  'paymentTerms': target.paymentTerms,
-                                }, isEdit: isEdit);
-                              });
-                              Navigator.pop(ctx);
-                              _toast(
-                                isEdit
-                                    ? 'Supplier updated — will upload on Sync'
-                                    : 'Supplier saved — will upload on Sync',
-                              );
+                              setSheet(()=>saving=true);
+                              try {
+                                final result=await PosDataService.instance.saveSupplier({
+                                  if(isEdit)'id':s.id,
+                                  for(final e in ctrls.entries)e.key:e.value.text.trim(),
+                                  'status':status,'businessType':businessType,
+                                },isEdit:isEdit);
+                                if(!ctx.mounted) return;
+                                if(!result.success) throw StateError(result.message);
+                                Navigator.pop(ctx);
+                                if(mounted){_toast(result.message.isEmpty?'Supplier saved':result.message);await _loadSuppliers();}
+                              } catch(e){if(ctx.mounted)setSheet((){saving=false;error='$e';});}
                             },
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xff146bb5),
@@ -1157,39 +968,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
   }
 
   // ── Delete ─────────────────────────────────────────────────────────
-  void _delete(PosSupplier s) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          'Delete supplier?',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-        ),
-        content: Text(
-          'Delete supplier “${s.name}”? It will be removed on the next cloud sync.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() => _suppliers.remove(s));
-              PosDataService.instance.deleteSupplier(s.id);
-              _toast('Supplier deleted locally — will sync on Push');
-            },
-            child: const Text(
-              'Delete',
-              style: TextStyle(color: SuppColors.red),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   // ── Helpers ─────────────────────────────────────────────────────────
   InputDecoration _boxDeco() {

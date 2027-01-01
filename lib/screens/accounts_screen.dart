@@ -1,3 +1,6 @@
+import 'package:pdf/widgets.dart' as pw;
+import '../services/sale_pdf_document.dart';
+import '../services/invoice_share_service.dart';
 import 'dart:math' as math;
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
@@ -5,6 +8,7 @@ import 'package:bisonstechs_pos_mobile/core/utils/business_day.dart';
 import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/notifications_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/party_payment_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/party_ledger_screen.dart';
 import 'package:bisonstechs_pos_mobile/services/party_statement.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/report_export_service.dart';
@@ -79,6 +83,7 @@ class AccEntry {
   final String clientId;
   final String partyId;
   final String syncStatus;
+  final String billingName;
 
   const AccEntry({
     required this.date,
@@ -94,6 +99,7 @@ class AccEntry {
     this.clientId = '',
     this.partyId = '',
     this.syncStatus = 'pending',
+    this.billingName = '',
   });
 
   double get amount => debit > 0 ? debit : credit;
@@ -247,10 +253,6 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
   }
 
   void _setPage(int tab, [String? book]) {
-    if (book == 'payment-in' || book == 'payment-out') {
-      _openPartyPicker(book == 'payment-in' ? 'customer' : 'supplier');
-      return;
-    }
     setState(() {
       _tab = tab;
       if (book != null) _bookTab = book;
@@ -373,6 +375,7 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
                 clientId: (e['clientId'] ?? '').toString(),
                 partyId: (e['partyId'] ?? '').toString(),
                 syncStatus: (e['syncStatus'] ?? 'pending').toString(),
+                billingName: (e['billingName'] ?? '').toString(),
               );
             }),
           );
@@ -644,19 +647,27 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
       floatingActionButton:
-          showingCustomerList || _bookTab == 'payment-out' || _bookTab == 'payment-in' || MediaQuery.viewInsetsOf(context).bottom > 0
+          showingCustomerList || MediaQuery.viewInsetsOf(context).bottom > 0
           ? null
           : FloatingActionButton.extended(
               shape: const StadiumBorder(),
               foregroundColor: Colors.white,
               backgroundColor: const Color(0xffed1539),
-              onPressed: () => _openAddEntrySheet(
-                initialKind: _bookTab == 'cash' ? 'cash_bank' : 'expense',
-              ),
+              onPressed: () => _bookTab == 'payment-in'
+                  ? _openPartyPicker('customer')
+                  : _bookTab == 'payment-out'
+                  ? _openPartyPicker('supplier')
+                  : _openAddEntrySheet(
+                      initialKind: _bookTab == 'cash' ? 'cash_bank' : 'expense',
+                    ),
               icon: const Icon(Icons.add),
-              label: const Text(
-                'Add Entry',
-                style: TextStyle(fontWeight: FontWeight.bold),
+              label: Text(
+                _bookTab == 'payment-in'
+                    ? 'Add Payment-In'
+                    : _bookTab == 'payment-out'
+                    ? 'Add Payment-Out'
+                    : 'Add Entry',
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
       body: DecoratedBox(
@@ -2265,17 +2276,19 @@ class _AccountsModuleScreenState extends State<AccountsModuleScreen> {
       );
     }
     if (_bookTab == 'payment-in') {
-      return const PartyPaymentScreen(
-        key: ValueKey('payment-in'),
-        kind: 'customer',
-        embedded: true,
+      return _PaymentRegisterPage(
+        key: const ValueKey('payment-in'),
+        kind: 'customer_payment',
+        onRefresh: _loadAccounts,
+        entries: _entries,
       );
     }
     if (_bookTab == 'payment-out') {
-      return const PartyPaymentScreen(
-        key: ValueKey('payment-out'),
-        kind: 'supplier',
-        embedded: true,
+      return _PaymentRegisterPage(
+        key: const ValueKey('payment-out'),
+        kind: 'supplier_payment',
+        onRefresh: _loadAccounts,
+        entries: _entries,
       );
     }
     if (_bookTab == 'payables') {
@@ -4125,4 +4138,475 @@ class _DonutPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DonutPainter oldDelegate) => true;
+}
+
+// ── Payment In / Payment Out register (Vyapar-style All Transactions) ────────
+class _PaymentRegisterPage extends StatefulWidget {
+  const _PaymentRegisterPage({
+    super.key,
+    required this.kind,
+    required this.entries,
+    required this.onRefresh,
+  });
+  final String kind; // 'customer_payment' | 'supplier_payment'
+  final List<AccEntry> entries;
+  final Future<void> Function() onRefresh;
+
+  @override
+  State<_PaymentRegisterPage> createState() => _PaymentRegisterPageState();
+}
+
+class _PaymentRegisterPageState extends State<_PaymentRegisterPage> {
+  String _period = 'all'; // all | today | week | month | year | custom
+  DateTime _from = DateTime.now(), _to = DateTime.now();
+  String _method = 'all', _status = 'all';
+  final _partyCtrl = TextEditingController();
+  static const _periods = {
+    'all': 'All time',
+    'today': 'Today',
+    'week': 'This week',
+    'month': 'This month',
+    'year': 'This year',
+    'custom': 'Custom',
+  };
+
+  bool get _in => widget.kind == 'customer_payment';
+  String get _tag => _in ? 'PayIn' : 'PayOut';
+
+  @override
+  void dispose() {
+    _partyCtrl.dispose();
+    super.dispose();
+  }
+
+  bool _inPeriod(DateTime d) {
+    final now = DateTime.now();
+    return switch (_period) {
+      'today' => _sameDay(d, now),
+      'week' => !d.isBefore(
+            DateTime(now.year, now.month, now.day - now.weekday + 1),
+          ) &&
+          !d.isAfter(now),
+      'month' => d.year == now.year && d.month == now.month,
+      'year' => d.year == now.year,
+      'custom' => !d.isBefore(_from) && !d.isAfter(_to),
+      _ => true,
+    };
+  }
+
+  bool _sameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  List<AccEntry> get _rows {
+    final q = _partyCtrl.text.trim().toLowerCase();
+    return widget.entries
+        .where(
+          (e) =>
+              e.type == widget.kind &&
+              _inPeriod(e.date) &&
+              (_method == 'all' ||
+                  e.method.toLowerCase() == _method.toLowerCase()) &&
+              (_status == 'all' ||
+                  e.syncStatus.toLowerCase() == _status) &&
+              (q.isEmpty ||
+                  e.party.toLowerCase().contains(q) ||
+                  e.particular.toLowerCase().contains(q)),
+        )
+        .toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+  }
+
+  void _openEntry(AccEntry e) {
+    if (_in && e.clientId.isNotEmpty && e.partyId.isNotEmpty) {
+      _editPayment(e);
+      return;
+    }
+    if (e.partyId.isNotEmpty) {
+      PartyLedgerScreen.open(context, _in ? 'customer' : 'supplier', e.partyId);
+    }
+  }
+
+  Future<void> _editPayment(AccEntry e) async {
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PartyPaymentScreen(
+          kind: 'customer',
+          edit: {
+            'clientId': e.clientId,
+            'partyId': e.partyId,
+            'partyName': e.displayName,
+            'amount': e.amount,
+            'method': e.method,
+            'note': e.particular.startsWith('Payment ·') ? '' : e.particular,
+            'billingName': e.billingName,
+            'date': e.date,
+            'synced': e.syncStatus.toLowerCase() == 'synced',
+          },
+        ),
+      ),
+    );
+    if (changed == true && mounted) await widget.onRefresh();
+  }
+
+  Future<void> _pickDate(bool from) async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: from ? _from : _to,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null && mounted) {
+      setState(
+        () => from
+            ? _from = DateTime(picked.year, picked.month, picked.day)
+            : _to = DateTime(
+                picked.year,
+                picked.month,
+                picked.day,
+                23,
+                59,
+                59,
+              ),
+      );
+    }
+  }
+
+  Widget _drop<T>({
+    required String label,
+    required T value,
+    required Map<T, String> items,
+    required ValueChanged<T> onChanged,
+  }) {
+    return SizedBox(
+      width: 158,
+      child: DropdownButtonFormField<T>(
+        initialValue: value,
+        isExpanded: true,
+        isDense: true,
+        decoration: InputDecoration(
+          labelText: label,
+          labelStyle: const TextStyle(fontSize: 12),
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 8,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: const BorderSide(color: Color(0xffd5dae3)),
+          ),
+        ),
+        items: [
+          for (final e in items.entries)
+            DropdownMenuItem(value: e.key, child: Text(e.value)),
+        ],
+        onChanged: (v) {
+          if (v != null) onChanged(v);
+        },
+      ),
+    );
+  }
+
+  Widget _dateChip(String label, DateTime d, bool from) => InkWell(
+    borderRadius: BorderRadius.circular(8),
+    onTap: () => _pickDate(from),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        border: Border.all(color: const Color(0xffd5dae3)),
+        borderRadius: BorderRadius.circular(8),
+        color: Colors.white,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label ${_dateStr(d)}',
+            style: const TextStyle(fontSize: 12.5, color: AccColors.ink),
+          ),
+          const SizedBox(width: 6),
+          const Icon(Icons.calendar_today_outlined, size: 14),
+        ],
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    final methods = <String>{
+      for (final e in widget.entries)
+        if (e.type == widget.kind && e.method.trim().isNotEmpty) e.method,
+    }.toList()..sort();
+    final total = rows.fold<double>(0, (n, e) => n + e.amount);
+
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(12),
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _drop(
+                label: 'Period',
+                value: _period,
+                items: _periods,
+                onChanged: (v) => setState(() => _period = v),
+              ),
+              if (_period == 'custom') ...[
+                _dateChip('From', _from, true),
+                _dateChip('To', _to, false),
+              ],
+              _drop(
+                label: 'Method',
+                value: _method,
+                items: {
+                  'all': 'All methods',
+                  for (final m in methods) m.toLowerCase(): m,
+                },
+                onChanged: (v) => setState(() => _method = v),
+              ),
+              _drop(
+                label: 'Status',
+                value: _status,
+                items: const {
+                  'all': 'All status',
+                  'synced': 'Synced',
+                  'pending': 'Pending',
+                },
+                onChanged: (v) => setState(() => _status = v),
+              ),
+              SizedBox(
+                width: 200,
+                child: TextField(
+                  controller: _partyCtrl,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'Party Name',
+                    hintText: 'All parties',
+                    isDense: true,
+                    suffixIcon: _partyCtrl.text.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.close, size: 16),
+                            onPressed: () =>
+                                setState(() => _partyCtrl.clear()),
+                          ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(
+                        color: Color(0xffd5dae3),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AccColors.pillBg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  '${rows.length} payment${rows.length == 1 ? '' : 's'}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: AccColors.ink,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  'Total ${_pkr(total)}',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: _in ? AccColors.green : AccColors.red,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (rows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 60),
+              child: Center(
+                child: Text(
+                  'No payments in this period.',
+                  style: TextStyle(color: AccColors.muted),
+                ),
+              ),
+            )
+          else
+            for (final e in rows)
+              _PaymentRow(
+                entry: e,
+                tag: _tag,
+                inward: _in,
+                onTap: () => _openEntry(e),
+              ),
+          const SizedBox(height: 90),
+        ],
+      ),
+    );
+  }
+}
+
+class _PaymentRow extends StatelessWidget {
+  const _PaymentRow({
+    required this.entry,
+    required this.tag,
+    required this.inward,
+    this.onTap,
+  });
+  final AccEntry entry;
+  final String tag;
+  final bool inward;
+  final VoidCallback? onTap;
+
+  Future<void> share(BuildContext context) async {
+    final box = context.findRenderObject() as RenderBox;
+    final origin = box.localToGlobal(Offset.zero) & box.size;
+    final title = inward ? 'Payment In' : 'Payment Out';
+    try {
+      final doc = await salePdfDocument();
+      doc.addPage(
+        pw.MultiPage(
+          build: (_) => [
+            pw.Header(level: 0, text: title),
+            for (final e in {
+              'Party': entry.party,
+              'Date': _time(entry.date),
+              'Voucher': entry.voucher,
+              'Amount': _pkr(entry.amount),
+              'Method': entry.method,
+              'Details': entry.particular,
+            }.entries)
+              if (e.value.isNotEmpty)
+                pw.Paragraph(text: '${e.key}: ${e.value}'),
+          ],
+        ),
+      );
+      await InvoiceShareService.share(
+        await doc.save(),
+        title,
+        origin,
+        partyName: entry.party.trim().isEmpty ? 'Party' : entry.party,
+        whatsappPhone: '',
+      );
+    } catch (e) {
+      if (context.mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not share payment: $e')));
+    }
+  }
+
+  String _time(DateTime d) {
+    final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+    final ap = d.hour >= 12 ? 'PM' : 'AM';
+    return '${_dateStr(d)} · ${h.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')} $ap';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = entry;
+    final synced = e.syncStatus.toLowerCase() == 'synced';
+    final note = e.particular.startsWith('Payment ·') ? '' : e.particular;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xffe4e7ec)),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      e.displayName.isEmpty ? 'Party' : e.displayName,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                        color: AccColors.ink,
+                      ),
+                    ),
+                  ),
+                  IconButton(tooltip:'Share payment PDF',icon:const Icon(Icons.share_outlined),onPressed:()=>share(context)),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '$tag · ${e.voucher.length > 8 ? e.voucher.substring(0, 8) : e.voucher}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AccColors.muted,
+                        ),
+                      ),
+                      Text(
+                        '${inward ? '+' : '−'} ${_pkr(e.amount)}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          color: inward ? AccColors.green : AccColors.red,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _time(e.date),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AccColors.muted,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    [
+                      e.method,
+                      if (note.isNotEmpty) note,
+                      synced ? 'synced' : 'pending',
+                    ].join('  ·  '),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: synced ? AccColors.green : Colors.orange.shade700,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

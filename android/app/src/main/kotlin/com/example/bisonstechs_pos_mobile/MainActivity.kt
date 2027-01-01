@@ -42,9 +42,15 @@ class MainActivity : FlutterActivity() {
                         putExtra(Intent.EXTRA_STREAM, uris.first())
                     }
                 }
+                val text = call.argument<String>("text").orEmpty()
                 intent.apply {
                     type = if (image) "image/png" else "application/pdf"
-                    clipData = ClipData.newUri(contentResolver, files.first().name, uris.first())
+                    if (text.isNotEmpty()) {
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    clipData = ClipData.newUri(contentResolver, files.first().name, uris.first()).apply {
+                        uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                    }
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     // Some WhatsApp versions still ask the user to choose a contact.
                     if (phone.matches(Regex("[1-9][0-9]{6,14}"))) {

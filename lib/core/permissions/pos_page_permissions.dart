@@ -21,6 +21,9 @@ class PosPagePermissions {
   static const dashboard = 'pos-dashboard';
   static const sell = 'pos-sell';
   static const sales = 'pos-sales';
+  static const estimates = 'pos-estimates';
+  static const salesOrders = 'pos-sales-orders';
+  static const deliveryNotes = 'pos-delivery-notes';
   static const returns = 'pos-returns';
   static const held = 'pos-held';
   static const customers = 'pos-customers';
@@ -57,6 +60,25 @@ class PosPagePermissions {
       page: sales,
       label: 'Sales',
       navIndex: 2,
+      cashierDefault: true,
+    ),
+    // Order documents — sidebar tiles pushed over the shell (navIndex -1).
+    PosPagePerm(
+      page: estimates,
+      label: 'Quotations / Estimates',
+      navIndex: -1,
+      cashierDefault: true,
+    ),
+    PosPagePerm(
+      page: salesOrders,
+      label: 'Sales Orders',
+      navIndex: -1,
+      cashierDefault: true,
+    ),
+    PosPagePerm(
+      page: deliveryNotes,
+      label: 'Delivery Notes',
+      navIndex: -1,
       cashierDefault: true,
     ),
     PosPagePerm(
@@ -206,6 +228,11 @@ class PosPagePermissions {
       }
       if (page == sales) {
         out.add(priceList);
+        // Order-document pages ride with Sales for users allotted before
+        // they existed — the checklist can still grant them standalone.
+        out.add(estimates);
+        out.add(salesOrders);
+        out.add(deliveryNotes);
       }
       if (page == 'pos-management') {
         out.add(admin);

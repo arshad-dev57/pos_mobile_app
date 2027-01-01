@@ -1,3 +1,4 @@
+import '../core/database/local_db.dart';
 import 'sale_pdf_document.dart';
 import 'classic_sale_invoice.dart';
 import 'dart:typed_data';
@@ -42,6 +43,7 @@ class SalePrintService {
       final price = _num(i['unitPrice'] ?? i['price']);
       final total = _num(i['lineTotal'] ?? i['total'], qty * price);
       return ReceiptLineItem(
+        description:(i['description'] ?? i['notes'] ?? '').toString(),
         name: (i['productName'] ?? i['name'] ?? 'Item').toString(),
         sku: (i['sku'] ?? '').toString(),
         unitName: (i['unitName'] ?? i['salesUnit'] ?? 'Pcs').toString(),
@@ -119,10 +121,14 @@ class SalePrintService {
 
   Future<Uint8List> buildInvoices(List<ReceiptSaleData> sales) async {
     final layout = await salesLayout();
+    final pos = await PosDataService.instance.getPosSettings();
+    final fields = pos['reportFields'];
+    final paperSize = '${pos['reportPaperSize'] ?? 'A4'}' == 'A5' ? 'A5' : 'A4';
+    final template = ReceiptTemplate.fromMap(await LocalDb.instance.getReceiptSettings());
     final branding = await SaleBranding.load();
     final doc = await salePdfDocument();
     for (final sale in sales) {
-      doc.addPage(classicSaleInvoice(sale, branding: branding, layout: layout));
+      doc.addPage(classicSaleInvoice(sale, branding: branding, layout: layout,showLoyalty: template.showLoyalty,reportFields:fields is Map?fields:const {},paperSize:paperSize));
     }
     return doc.save();
   }
@@ -146,10 +152,13 @@ class SalePrintService {
     );
   }
 
-  Future<List<Uint8List>> invoicePreview(Future<Uint8List> pdf) async {
+  Future<List<Uint8List>> invoicePreview(
+    Future<Uint8List> pdf, {
+    double dpi = 100,
+  }) async {
     return Printing.raster(
       await pdf,
-      dpi: 100,
+      dpi: dpi,
     ).asyncMap((page) => page.toPng()).toList();
   }
 

@@ -2,7 +2,11 @@ import 'package:uuid/uuid.dart';
 import 'package:flutter/material.dart';
 import '../core/database/local_db.dart';
 import '../services/party_statement.dart';
+import '../services/payment_receipt.dart';
 import '../services/pos_data_service.dart';
+import '../services/sale_branding.dart';
+import 'document_preview_screen.dart';
+import 'unpaid_invoices_screen.dart';
 
 const _blue = Color(0xff0074e4);
 const _page = Color(0xfff2f2f2);
@@ -21,6 +25,7 @@ class PartyPaymentScreen extends StatefulWidget {
     this.initialMethod,
     this.initialNote,
     this.embedded = false,
+    this.edit,
   });
   final String kind;
   final String? id;
@@ -29,6 +34,7 @@ class PartyPaymentScreen extends StatefulWidget {
   final double? initialAmount;
   final String? initialMethod, initialNote;
   final bool embedded;
+  final Map<String, dynamic>? edit;
   @override
   State<PartyPaymentScreen> createState() => _PartyPaymentScreenState();
 }
@@ -36,6 +42,7 @@ class PartyPaymentScreen extends StatefulWidget {
 class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
   final form = GlobalKey<FormState>();
   final amount = TextEditingController();
+  final discount = TextEditingController();
   final note = TextEditingController();
   final billing = TextEditingController();
   final partyCtrl = TextEditingController();
@@ -49,6 +56,7 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
 
   PartyStatement? _loaded;
   String? _partyId;
+  List<Map<String, dynamic>> _allocations = [];
   bool _partyBusy = false;
   final FocusNode partyFocus = FocusNode();
   List<Map<String, dynamic>> _parties = [];
@@ -58,23 +66,37 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
 
   PartyStatement? get _stmt => widget.statement ?? _loaded;
   bool get _pickMode => widget.statement == null;
+  bool get _editMode => widget.edit != null;
   String get _selectedId => widget.id ?? _partyId ?? '';
 
   int get due =>
       (widget.sale?['outstanding'] as int? ?? _stmt?.closing ?? 0) - paidHere;
+
+  double get _discountValue {
+    final n = double.tryParse(discount.text.trim());
+    return n != null && n.isFinite && n > 0 ? n : 0;
+  }
+
+  int get _discountCents => (_discountValue * 100).round();
 
   bool get isCustomer => widget.kind == 'customer';
 
   @override
   void initState() {
     super.initState();
-    _fillAmount();
-    if (widget.initialAmount != null) {
-      amount.text = widget.initialAmount!.toStringAsFixed(2);
+    if (_editMode) {
+      _initEdit();
+    } else {
+      _fillAmount();
+      if (widget.initialAmount != null) {
+        amount.text = widget.initialAmount!.toStringAsFixed(2);
+      }
+      if (methods.contains(widget.initialMethod)) {
+        method = widget.initialMethod!;
+      }
+      note.text = widget.initialNote ?? '';
     }
-    if (methods.contains(widget.initialMethod)) method = widget.initialMethod!;
-    note.text = widget.initialNote ?? '';
-    if (_pickMode) {
+    if (_pickMode && !_editMode) {
       _loadParties();
       partyFocus.addListener(() {
         if (!partyFocus.hasFocus && mounted) {
@@ -85,12 +107,56 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
   }
 
   void _fillAmount() {
-    amount.text = due > 0 ? (due / 100).toStringAsFixed(2) : '';
+    final left = due - _discountCents;
+    amount.text = left > 0 ? (left / 100).toStringAsFixed(2) : '';
+  }
+
+  void _initEdit() {
+    final edit = widget.edit!;
+    _partyId = '${edit['partyId'] ?? ''}';
+    partyCtrl.text = '${edit['partyName'] ?? ''}';
+    final amt = (edit['amount'] as num?)?.toDouble() ?? 0;
+    amount.text = amt > 0 ? amt.toStringAsFixed(2) : '';
+    final m = '${edit['method'] ?? ''}'.trim();
+    if (m.isNotEmpty && !methods.contains(m)) methods.add(m);
+    if (m.isNotEmpty) method = m;
+    note.text = '${edit['note'] ?? ''}';
+    billing.text = '${edit['billingName'] ?? ''}';
+    final disc = (edit['discount'] as num?)?.toDouble() ?? 0;
+    discount.text = disc > 0 ? disc.toStringAsFixed(2) : '';
+    final d = edit['date'];
+    paymentDate = d is DateTime
+        ? d
+        : DateTime.tryParse('$d') ?? DateTime.now();
+    _loadEditStatement();
+  }
+
+  Future<void> _loadEditStatement() async {
+    if (_partyId == null || _partyId!.isEmpty) return;
+    setState(() => _partyBusy = true);
+    try {
+      final data = await PosDataService.instance.partyStatement(
+        widget.kind,
+        _partyId!,
+      );
+      if (!mounted) return;
+      setState(() {
+        _loaded = PartyStatement(data);
+        if (partyCtrl.text.trim().isEmpty) {
+          partyCtrl.text = _loaded!.name;
+        }
+      });
+    } catch (_) {
+      // Statement is for display only; editing can continue without it.
+    } finally {
+      if (mounted) setState(() => _partyBusy = false);
+    }
   }
 
   @override
   void dispose() {
     amount.dispose();
+    discount.dispose();
     note.dispose();
     billing.dispose();
     partyCtrl.dispose();
@@ -265,11 +331,88 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
     );
   }
 
+  // "Link" — distributes the received amount across the customer's open
+  // invoices; the allocations ride along the payment record to the cloud.
+  Future<void> _linkInvoices() async {
+    final pid = _selectedId;
+    if (pid.isEmpty) {
+      _toast('Select a customer first');
+      return;
+    }
+    final result = await UnpaidInvoicesScreen.open(
+      context,
+      partyId: pid,
+      partyName: (_stmt?.name ?? partyCtrl.text.trim()),
+      received: double.tryParse(amount.text.trim()) ?? 0,
+    );
+    if (!mounted || result == null) return;
+    setState(() => _allocations = result);
+  }
+
+  double get _linkedTotal => _allocations.fold(
+    0.0,
+    (s, a) => s + (a['amount'] as num).toDouble(),
+  );
+
+  // Prepares the receipt data (no context needed) for the post-save preview.
+  Future<Map<String, Object?>> _receiptData(
+    String partyName,
+    double value,
+  ) async {
+    final settings = await PosDataService.instance.getPosSettings();
+    final branding = await SaleBranding.load();
+    final cents = (value * 100).round();
+    final text = paymentReceiptMessage(
+      settings,
+      received: isCustomer,
+      amount: 'Rs ${ledgerMoney(cents)}',
+      partyName: partyName,
+      businessName: branding.name,
+    );
+    return {
+      'cents': cents,
+      'text': text,
+      'branding': branding,
+      'phone': '${_stmt?.data['party']?['phone'] ?? ''}',
+    };
+  }
+
+  DocumentPreviewScreen _receiptPreview(
+    String partyName,
+    Map<String, Object?> d,
+  ) {
+    final cents = d['cents'] as int;
+    final branding = d['branding'] as SaleBranding;
+    final ref = 'Pay-${paymentId.split('-').first.toUpperCase()}';
+    return DocumentPreviewScreen(
+      reference: ref,
+      title: isCustomer ? 'Payment In receipt' : 'Payment Out receipt',
+      shareText: '${d['text'] ?? ''}',
+      whatsappPhone: '${d['phone'] ?? ''}',
+      loadPdf: () => buildPaymentReceiptPdf(
+        received: isCustomer,
+        businessName: branding.name,
+        partyName: partyName,
+        voucher: ref,
+        method: method,
+        amountCents: cents,
+        date: paymentDate,
+        balanceCents: due - cents,
+        note: note.text.trim(),
+        logo: branding.logo,
+      ),
+    );
+  }
+
   Future<void> save({bool addNew = false}) async {
     if (busy || !form.currentState!.validate()) return;
     final stmt = _stmt;
     final pid = _selectedId;
-    if (stmt == null || pid.isEmpty) {
+    final partyName =
+        (stmt?.name ?? '').trim().isNotEmpty
+            ? stmt!.name
+            : partyCtrl.text.trim();
+    if (pid.isEmpty || (!_editMode && stmt == null) || partyName.isEmpty) {
       _toast('Select ${isCustomer ? 'a customer' : 'a supplier'} first');
       return;
     }
@@ -277,10 +420,29 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
     setState(() => busy = true);
     try {
       final value = double.parse(amount.text);
+      final disc = _discountValue;
+      if (_editMode) {
+        await PosDataService.instance.updateCustomerPayment(
+          customerId: pid,
+          customerName: partyName,
+          oldClientId: '${widget.edit?['clientId'] ?? ''}',
+          wasSynced: widget.edit?['synced'] == true,
+          amount: value,
+          method: method,
+          note: note.text.trim(),
+          paymentDate: paymentDate,
+          billingName:
+              billing.text.trim().isEmpty ? null : billing.text.trim(),
+          discount: disc,
+        );
+        if (!mounted) return;
+        Navigator.pop(context, true);
+        return;
+      }
       await PosDataService.instance.recordPartyPayment(
         widget.kind,
         pid,
-        stmt.name,
+        partyName,
         value,
         method,
         note.text.trim(),
@@ -288,26 +450,38 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
         paymentDate: paymentDate,
         billingName: billing.text.trim(),
         clientId: paymentId,
+        discount: disc,
+        allocations: _allocations.isEmpty ? null : _allocations,
       );
       if (!mounted) return;
       savedAny = true;
       if (addNew) {
         setState(() {
           paymentId = const Uuid().v4();
-          paidHere += (value * 100).round();
+          paidHere += ((value + disc) * 100).round();
           paymentDate = DateTime.now();
           note.clear();
           billing.clear();
+          discount.clear();
           _fillAmount();
         });
         _toast('Payment saved');
       } else {
+        final receipt = await _receiptData(partyName, value);
+        if (!mounted) return;
         if (widget.embedded) {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => _receiptPreview(partyName, receipt),
+            ),
+          );
+          if (!mounted) return;
           setState(() {
             paymentId = const Uuid().v4();
             paidHere = 0;
             paymentDate = DateTime.now();
             amount.clear();
+            discount.clear();
             note.clear();
             billing.clear();
             partyCtrl.clear();
@@ -315,10 +489,19 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
             _loaded = null;
             _query = '';
             _showList = false;
+            _allocations = [];
           });
           _toast('Payment saved');
         } else {
+          // Pop first so the ledger refreshes underneath, then show the
+          // receipt on the same navigator — closing it lands on the ledger.
+          final nav = Navigator.of(context);
           Navigator.pop(context, true);
+          await nav.push(
+            MaterialPageRoute(
+              builder: (_) => _receiptPreview(partyName, receipt),
+            ),
+          );
         }
       }
     } catch (e) {
@@ -334,7 +517,7 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _soon() => _toast('Ye feature abhi available nahi hai');
+
 
   Future<void> _pickDate() async {
     final date = await showDatePicker(
@@ -410,8 +593,27 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
         !RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(v ?? '')) {
       return 'Enter a valid positive amount';
     }
-    if (widget.sale != null && (n * 100).round() > due) {
-      return 'Amount exceeds the sale balance';
+    if (widget.sale != null && (n * 100).round() + _discountCents > due) {
+      return 'Received + discount exceeds the sale balance';
+    }
+    return null;
+  }
+
+  String? _validateDiscount(String? v) {
+    final t = (v ?? '').trim();
+    if (t.isEmpty) return null;
+    final n = double.tryParse(t);
+    if (n == null ||
+        !n.isFinite ||
+        n < 0 ||
+        !RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(t)) {
+      return 'Enter a valid discount';
+    }
+    final cents =
+        ((double.tryParse(amount.text.trim()) ?? 0) * 100).round() +
+        (n * 100).round();
+    if (widget.sale != null && cents > due) {
+      return 'Received + discount exceeds the sale balance';
     }
     return null;
   }
@@ -437,7 +639,11 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
               foregroundColor: _text,
               titleSpacing: 8,
               title: Text(
-                isCustomer ? 'Payment-In' : 'Payment-Out',
+                _editMode
+                    ? 'Edit Payment-In'
+                    : isCustomer
+                    ? 'Payment-In'
+                    : 'Payment-Out',
                 style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
               ),
               shape: const Border(bottom: BorderSide(color: Color(0xffdddddd))),
@@ -475,7 +681,22 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
                   padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
                   child: Column(
                     children: [
-                      if (_pickMode) ...[
+                      if (_stmt != null || _editMode)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              'Balance Due: $currency ${ledgerMoney(due > 0 ? due : 0)}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xffd32f2f),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_pickMode && !_editMode) ...[
                         TextFormField(
                           controller: partyCtrl,
                           focusNode: partyFocus,
@@ -517,7 +738,8 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
                         if (_showList) _partyList(),
                       ] else
                         TextFormField(
-                          initialValue: s?.name ?? '',
+                          controller: _editMode ? partyCtrl : null,
+                          initialValue: _editMode ? null : (s?.name ?? ''),
                           readOnly: true,
                           style: const TextStyle(fontSize: 14),
                           decoration: _outlined(
@@ -543,20 +765,27 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
                     children: [
                       _amountRow(
                         'Discount Amount',
-                        GestureDetector(
-                          onTap: _soon,
-                          child: _dotted(currency, const SizedBox()),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      _amountRow(
-                        'Balance Due',
                         _dotted(
                           currency,
-                          Text(
-                            ((due > 0 ? due : 0) / 100).toStringAsFixed(2),
+                          TextFormField(
+                            controller: discount,
                             textAlign: TextAlign.right,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
                             style: const TextStyle(fontSize: 14),
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              filled: false,
+                              contentPadding: EdgeInsets.zero,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              errorMaxLines: 2,
+                              hintText: '0.00',
+                            ),
+                            validator: _validateDiscount,
+                            onChanged: (_) => setState(() {}),
                           ),
                         ),
                       ),
@@ -582,8 +811,53 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
                               errorMaxLines: 2,
                             ),
                             validator: _validateAmount,
+                            onChanged: (_) => setState(() {}),
                           ),
                           color: _blue,
+                        ),
+                      ),
+                      if (isCustomer && !_editMode)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: _blue,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 2,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: busy ? null : _linkInvoices,
+                            icon: const Icon(Icons.link, size: 15),
+                            label: Text(
+                              _allocations.isEmpty
+                                  ? 'Link'
+                                  : 'Linked · ${_allocations.length} ${_allocations.length == 1 ? 'invoice' : 'invoices'} · Rs ${_linkedTotal.toStringAsFixed(2)}',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 10),
+                      _amountRow(
+                        'Total',
+                        _dotted(
+                          currency,
+                          Text(
+                            ((double.tryParse(amount.text.trim()) ?? 0) +
+                                    _discountValue)
+                                .toStringAsFixed(2),
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -693,6 +967,25 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
 
   Widget _bottomBar() {
     const shape = RoundedRectangleBorder();
+    if (_editMode) {
+      return Material(
+        color: Colors.white,
+        child: SafeArea(
+          child: SizedBox(
+            height: 42,
+            child: FilledButton(
+              onPressed: busy ? null : () => save(),
+              style: FilledButton.styleFrom(
+                backgroundColor: _blue,
+                shape: shape,
+                minimumSize: const Size.fromHeight(42),
+              ),
+              child: Text(busy ? 'Updating…' : 'Update'),
+            ),
+          ),
+        ),
+      );
+    }
     return Material(
       color: Colors.white,
       child: SafeArea(

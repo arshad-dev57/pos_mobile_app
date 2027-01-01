@@ -1,3 +1,6 @@
+import 'order_documents_screen.dart';
+import '../models/order_document_kind.dart';
+import '../core/permissions/pos_page_permissions.dart';
 import '../widgets/profile_avatar.dart';
 import '../models/sales_overview.dart';
 import '../widgets/sales_total.dart';
@@ -13,11 +16,11 @@ import 'package:bisonstechs_pos_mobile/screens/categories_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/customers_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/deals_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/held_screen.dart';
+import 'package:bisonstechs_pos_mobile/screens/loyalty_settings_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/price_list_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/products_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/reports_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/returns_screen.dart';
-import 'package:bisonstechs_pos_mobile/screens/party_payment_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/sales_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/sell_screen.dart';
 import 'package:bisonstechs_pos_mobile/screens/stock_screen.dart';
@@ -80,49 +83,10 @@ const _navItems = [
   NavItem(Icons.sell_rounded, 'Prices'),
 ];
 
-const _navGroups = <(String, List<int>)>[
-  ('MAIN', [0, 1, 2]),
-  ('CATALOG', [8, 7, 9, 10, 16, 17]),
-  ('PEOPLE', [5, 6]),
-  ('OPERATIONS', [3, 4, 11, 13, 12, 15, 14]),
-];
-
-const _accountPages = <(int, String?, IconData, String)>[
-  (3, 'sales', Icons.receipt_long_outlined, 'POS Sales'),
-  (3, 'shifts', Icons.schedule_rounded, 'Shifts'),
-  (3, 'daybook', Icons.menu_book_outlined, 'Day Book'),
-  (3, 'cashbook', Icons.payments_outlined, 'Cash Book'),
-  (3, 'bankbook', Icons.account_balance_outlined, 'Bank Book'),
-  (3, 'ledgers', Icons.receipt_long_outlined, 'Ledgers'),
-  (3, 'cash', Icons.swap_horiz_rounded, 'Cash & Bank Entry'),
-  (3, 'expenses', Icons.trending_up_rounded, 'Income / Expense'),
-  (3, 'receivables', Icons.call_received_rounded, 'Receivables'),
-  (3, 'payment-in', Icons.move_to_inbox_outlined, 'Payment In'),
-  (3, 'payment-out', Icons.outbox_outlined, 'Payment Out'),
-  (3, 'payables', Icons.call_made_rounded, 'Payables'),
-  (3, 'closing', Icons.lock_clock_outlined, 'Daily Closing'),
-  (2, null, Icons.bar_chart_rounded, 'Account Reports'),
-];
-
 const _sideInk = Color(0xff393c50);
 const _sideHint = Color(0xff797f95);
 const _sideBlue = Color(0xff146bb5);
 const _sideBlueSoft = Color(0xffedf6ff);
-
-NavItem _resolvedNavItem(int i, bool isRestaurant) {
-  var item = _navItems[i];
-  if (isRestaurant) {
-    if (i == 1) {
-      item = const NavItem(Icons.restaurant_menu_rounded, 'New Order');
-    } else if (i == 8) {
-      item = const NavItem(Icons.inventory_2_rounded, 'Items');
-    }
-  }
-  if (i == 2) {
-    item = const NavItem(Icons.receipt_long_rounded, 'Sales');
-  }
-  return item;
-}
 
 class Txn {
   final String invoice, customer, method, time, status;
@@ -278,16 +242,6 @@ class _PosHomePageState extends State<PosHomePage> {
       );
       return;
     }
-    if (book == 'payment-in' || book == 'payment-out') {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => PartyPaymentScreen(
-            kind: book == 'payment-in' ? 'customer' : 'supplier',
-          ),
-        ),
-      );
-      return;
-    }
     setState(() {
       _index = 13;
       _accountsExpanded = true;
@@ -321,7 +275,6 @@ class _PosHomePageState extends State<PosHomePage> {
               child: _Sidebar(
                 index: _index,
                 inDrawer: true,
-                accountsExpanded: _accountsExpanded,
                 accountsTab: _accountsTab,
                 accountsBook: _accountsBook,
                 onSelect: (i) {
@@ -349,7 +302,6 @@ class _PosHomePageState extends State<PosHomePage> {
               width: 260,
               child: _Sidebar(
                 index: _index,
-                accountsExpanded: _accountsExpanded,
                 accountsTab: _accountsTab,
                 accountsBook: _accountsBook,
                 onSelect: _select,
@@ -440,11 +392,10 @@ class _PosHomePageState extends State<PosHomePage> {
   }
 }
 
-class _Sidebar extends StatelessWidget {
+class _Sidebar extends StatefulWidget {
   final int index;
   final ValueChanged<int> onSelect;
   final bool inDrawer;
-  final bool accountsExpanded;
   final int accountsTab;
   final String accountsBook;
   final void Function(int tab, String? book)? onSelectAccountsPage;
@@ -452,11 +403,393 @@ class _Sidebar extends StatelessWidget {
     required this.index,
     required this.onSelect,
     this.inDrawer = false,
-    this.accountsExpanded = false,
     this.accountsTab = 3,
     this.accountsBook = 'daybook',
     this.onSelectAccountsPage,
   });
+
+  @override
+  State<_Sidebar> createState() => _SidebarState();
+}
+
+class _SidebarState extends State<_Sidebar> {
+  final Set<String> _open = <String>{};
+
+  bool _navActive(int i) => widget.index == i;
+  bool _accActive(int tab, String? book) =>
+      widget.index == 13 &&
+      widget.accountsTab == tab &&
+      (book == null || widget.accountsBook == book);
+
+  void _toggleGroup(String key) => setState(
+    () => _open.contains(key) ? _open.remove(key) : _open.add(key),
+  );
+
+  void _openDoc(OrderDocumentKind kind) {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => OrderDocumentsScreen(kind: kind)));
+  }
+
+  Widget _menuTile(
+    IconData icon,
+    String label, {
+    bool active = false,
+    bool nested = false,
+    VoidCallback? onTap,
+  }) => _MenuTile(
+    icon: icon,
+    label: label,
+    active: active,
+    nested: nested,
+    onTap: onTap ?? () {},
+  );
+
+  Widget _menuGroup(String key, IconData icon, String label, List<Widget> rows) {
+    final open = _open.contains(key);
+    return Column(
+      children: [
+        _MenuTile(
+          icon: icon,
+          label: label,
+          expandable: true,
+          expanded: open,
+          onTap: () => _toggleGroup(key),
+        ),
+        if (open) ...rows,
+      ],
+    );
+  }
+
+  Widget _menuSection(BuildContext context, String title, List<Widget> tiles) {
+    if (tiles.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 7),
+            child: Text(
+              context.t(title),
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: _sideInk,
+              ),
+            ),
+          ),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x140b1f33),
+                  blurRadius: 10,
+                  offset: Offset(0, 3),
+                ),
+              ],
+            ),
+            child: Column(children: tiles),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _menuTiles(BuildContext context) {
+    final auth = AuthController.instance;
+    final isRestaurant = auth.isRestaurantPos;
+    final children = <Widget>[];
+
+    // ── People ──
+    final people = <Widget>[
+      if (auth.canViewNavIndex(5))
+        _menuTile(
+          Icons.people_alt_rounded,
+          'Customers',
+          active: _navActive(5),
+          onTap: () => widget.onSelect(5),
+        ),
+      if (auth.canViewNavIndex(6))
+        _menuTile(
+          Icons.local_shipping_rounded,
+          'Suppliers',
+          active: _navActive(6),
+          onTap: () => widget.onSelect(6),
+        ),
+    ];
+    children.add(_menuSection(context, 'People', people));
+
+    // ── My Business ──
+    final biz = <Widget>[
+      if (auth.canViewNavIndex(0))
+        _menuTile(
+          Icons.dashboard_rounded,
+          'Dashboard',
+          active: _navActive(0),
+          onTap: () => widget.onSelect(0),
+        ),
+    ];
+    final saleRows = <Widget>[
+      if (auth.canViewNavIndex(1))
+        _menuTile(
+          Icons.point_of_sale_rounded,
+          'New Sale',
+          nested: true,
+          active: _navActive(1),
+          onTap: () => widget.onSelect(1),
+        ),
+      if (auth.canViewNavIndex(2))
+        _menuTile(
+          Icons.receipt_long_outlined,
+          'Sales',
+          nested: true,
+          active: _navActive(2),
+          onTap: () => widget.onSelect(2),
+        ),
+      if (auth.canViewNavIndex(13))
+        _menuTile(
+          Icons.move_to_inbox_outlined,
+          'Payment In',
+          nested: true,
+          active: _accActive(3, 'payment-in'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'payment-in'),
+        ),
+      if (auth.canViewPosPage(PosPagePermissions.estimates))
+        _menuTile(
+          Icons.request_quote_outlined,
+          'Quotations / Estimates',
+          nested: true,
+          onTap: () => _openDoc(OrderDocumentKind.estimate),
+        ),
+      if (auth.canViewPosPage(PosPagePermissions.salesOrders))
+        _menuTile(
+          Icons.assignment_outlined,
+          'Sales Orders',
+          nested: true,
+          onTap: () => _openDoc(OrderDocumentKind.salesOrder),
+        ),
+      if (auth.canViewPosPage(PosPagePermissions.deliveryNotes))
+        _menuTile(
+          Icons.local_shipping_outlined,
+          'Delivery Notes',
+          nested: true,
+          onTap: () => _openDoc(OrderDocumentKind.deliveryNote),
+        ),
+      if (auth.canViewNavIndex(3))
+        _menuTile(
+          Icons.assignment_return_outlined,
+          'Returns',
+          nested: true,
+          active: _navActive(3),
+          onTap: () => widget.onSelect(3),
+        ),
+      if (auth.canViewNavIndex(4))
+        _menuTile(
+          Icons.pause_circle_outlined,
+          'Held',
+          nested: true,
+          active: _navActive(4),
+          onTap: () => widget.onSelect(4),
+        ),
+    ];
+    if (saleRows.isNotEmpty) {
+      biz.add(_menuGroup('sale', Icons.paid_outlined, 'Sale', saleRows));
+    }
+    final purchaseRows = <Widget>[
+      _menuTile(
+        Icons.outbox_outlined,
+        'Payment Out',
+        nested: true,
+        active: _accActive(3, 'payment-out'),
+        onTap: () => widget.onSelectAccountsPage?.call(3, 'payment-out'),
+      ),
+      _menuTile(
+        Icons.call_made_rounded,
+        'Payables',
+        nested: true,
+        active: _accActive(3, 'payables'),
+        onTap: () => widget.onSelectAccountsPage?.call(3, 'payables'),
+      ),
+    ];
+    if (auth.canViewNavIndex(13)) {
+      biz.add(
+        _menuGroup(
+          'purchase',
+          Icons.shopping_cart_outlined,
+          'Purchase',
+          purchaseRows,
+        ),
+      );
+      biz.add(
+        _menuTile(
+          Icons.account_balance_wallet_outlined,
+          'Expenses',
+          active: _accActive(3, 'expenses'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'expenses'),
+        ),
+      );
+    }
+    if (auth.canViewNavIndex(11)) {
+      biz.add(
+        _menuTile(
+          Icons.assignment_outlined,
+          'Reports',
+          active: _navActive(11),
+          onTap: () => widget.onSelect(11),
+        ),
+      );
+    }
+    if (auth.canViewNavIndex(14)) {
+      biz.add(
+        _menuTile(
+          Icons.currency_rupee_outlined,
+          'Loyalty Points',
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const LoyaltySettingsScreen()),
+          ),
+        ),
+      );
+    }
+    children.add(_menuSection(context, 'My Business', biz));
+
+    // ── Cash & Bank ──
+    final cash = <Widget>[
+      if (auth.canViewNavIndex(13)) ...[
+        _menuTile(
+          Icons.account_balance_outlined,
+          'Bank Accounts',
+          active: _accActive(3, 'bankbook'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'bankbook'),
+        ),
+        _menuTile(
+          Icons.payments_outlined,
+          'Cash In-Hand',
+          active: _accActive(3, 'cashbook'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'cashbook'),
+        ),
+        _menuTile(
+          Icons.swap_horiz_rounded,
+          'Cash & Bank Entry',
+          active: _accActive(3, 'cash'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'cash'),
+        ),
+        _menuTile(
+          Icons.call_received_rounded,
+          'Receivables',
+          active: _accActive(3, 'receivables'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'receivables'),
+        ),
+        _menuTile(
+          Icons.receipt_long_outlined,
+          'Ledgers',
+          active: _accActive(3, 'ledgers'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'ledgers'),
+        ),
+        _menuTile(
+          Icons.menu_book_outlined,
+          'Day Book',
+          active: _accActive(3, 'daybook'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'daybook'),
+        ),
+        _menuTile(
+          Icons.schedule_rounded,
+          'Shifts',
+          active: _accActive(3, 'shifts'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'shifts'),
+        ),
+        _menuTile(
+          Icons.lock_clock_outlined,
+          'Daily Closing',
+          active: _accActive(3, 'closing'),
+          onTap: () => widget.onSelectAccountsPage?.call(3, 'closing'),
+        ),
+        _menuTile(
+          Icons.bar_chart_rounded,
+          'Account Reports',
+          active: _accActive(2, null),
+          onTap: () => widget.onSelectAccountsPage?.call(2, null),
+        ),
+      ],
+    ];
+    children.add(_menuSection(context, 'Cash & Bank', cash));
+
+    // ── Catalog ──
+    final catalog = <Widget>[
+      if (auth.canViewNavIndex(8))
+        _menuTile(
+          Icons.inventory_2_outlined,
+          'Items',
+          active: _navActive(8),
+          onTap: () => widget.onSelect(8),
+        ),
+      if (auth.canViewNavIndex(7))
+        _menuTile(
+          Icons.category_rounded,
+          'Categories',
+          active: _navActive(7),
+          onTap: () => widget.onSelect(7),
+        ),
+      if (auth.canViewNavIndex(9))
+        _menuTile(
+          Icons.warehouse_rounded,
+          'Inventory',
+          active: _navActive(9),
+          onTap: () => widget.onSelect(9),
+        ),
+      if (auth.canViewNavIndex(10))
+        _menuTile(
+          Icons.event_busy_rounded,
+          'Expiry',
+          active: _navActive(10),
+          onTap: () => widget.onSelect(10),
+        ),
+      if (auth.canViewNavIndex(17))
+        _menuTile(
+          Icons.sell_rounded,
+          'Prices',
+          active: _navActive(17),
+          onTap: () => widget.onSelect(17),
+        ),
+      if (isRestaurant && auth.canViewNavIndex(16))
+        _menuTile(
+          Icons.local_offer_rounded,
+          'Deals',
+          active: _navActive(16),
+          onTap: () => widget.onSelect(16),
+        ),
+    ];
+    children.add(_menuSection(context, 'Catalog', catalog));
+
+    // ── Manage ──
+    final manage = <Widget>[
+      if (isRestaurant && auth.canViewNavIndex(15))
+        _menuTile(
+          Icons.restaurant_rounded,
+          'Restaurant',
+          onTap: () => widget.onSelect(15),
+        ),
+      if (auth.canViewNavIndex(12))
+        _menuTile(
+          Icons.admin_panel_settings_rounded,
+          'POS Admin',
+          active: _navActive(12),
+          onTap: () => widget.onSelect(12),
+        ),
+      if (auth.canViewNavIndex(14))
+        _menuTile(
+          Icons.settings_rounded,
+          'Settings',
+          active: _navActive(14),
+          onTap: () => widget.onSelect(14),
+        ),
+    ];
+    children.add(_menuSection(context, 'Manage', manage));
+    return children;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -530,7 +863,7 @@ class _Sidebar extends StatelessWidget {
                         ],
                       ),
                     ),
-                    if (inDrawer)
+                    if (widget.inDrawer)
                       IconButton(
                         tooltip: 'Close',
                         onPressed: () => Navigator.of(context).maybePop(),
@@ -541,83 +874,12 @@ class _Sidebar extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: Builder(
-                builder: (context) {
-                  final auth = AuthController.instance;
-                  final isRestaurant = auth.isRestaurantPos;
-                  final children = <Widget>[];
-                  for (final group in _navGroups) {
-                    final indices = <int>[
-                      for (final i in group.$2)
-                        if ((i != 15 || isRestaurant) &&
-                            auth.canViewNavIndex(i))
-                          i,
-                    ];
-                    if (indices.isEmpty) continue;
-                    children.add(
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-                        child: Text(
-                          context.t(group.$1),
-                          style: const TextStyle(
-                            fontSize: 11,
-                            letterSpacing: 1.1,
-                            fontWeight: FontWeight.w700,
-                            color: _sideHint,
-                          ),
-                        ),
-                      ),
-                    );
-                    for (final i in indices) {
-                      if (i == 13) {
-                        children.add(
-                          _SideTile(
-                            item: _resolvedNavItem(i, isRestaurant),
-                            active: i == index,
-                            trailing: Icon(
-                              accountsExpanded
-                                  ? Icons.expand_less_rounded
-                                  : Icons.expand_more_rounded,
-                              size: 20,
-                              color: i == index ? _sideBlue : _sideHint,
-                            ),
-                            onTap: () => onSelect(i),
-                          ),
-                        );
-                        if (accountsExpanded) {
-                          for (final page in _accountPages) {
-                            final (tab, book, icon, label) = page;
-                            final pageActive =
-                                index == 13 &&
-                                accountsTab == tab &&
-                                (book == null || accountsBook == book);
-                            children.add(
-                              _SideTile(
-                                nested: true,
-                                item: NavItem(icon, label),
-                                active: pageActive,
-                                onTap: () =>
-                                    onSelectAccountsPage?.call(tab, book),
-                              ),
-                            );
-                          }
-                        }
-                        continue;
-                      }
-                      children.add(
-                        _SideTile(
-                          item: _resolvedNavItem(i, isRestaurant),
-                          active: i == index,
-                          onTap: () => onSelect(i),
-                        ),
-                      );
-                    }
-                  }
-                  return ListView(
-                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
-                    children: children,
-                  );
-                },
+              child: Container(
+                color: const Color(0xfff3f6fb),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(0, 4, 0, 14),
+                  children: _menuTiles(context),
+                ),
               ),
             ),
             const _ShiftStatusCard(),
@@ -742,90 +1004,65 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-class _SideTile extends StatelessWidget {
-  final NavItem item;
+class _MenuTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
   final bool active;
-  final VoidCallback onTap;
   final bool nested;
-  final Widget? trailing;
-  const _SideTile({
-    required this.item,
-    required this.active,
+  final bool expandable;
+  final bool expanded;
+  final VoidCallback onTap;
+  const _MenuTile({
+    required this.icon,
+    required this.label,
     required this.onTap,
+    this.active = false,
     this.nested = false,
-    this.trailing,
+    this.expandable = false,
+    this.expanded = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(9),
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            padding: EdgeInsets.fromLTRB(
-              nested ? 22 : 10,
-              nested ? 8 : 10,
-              10,
-              nested ? 8 : 10,
+    final fg = active ? _sideBlue : _sideInk;
+    final iconColor = active ? _sideBlue : _sideHint;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          height: 48,
+          padding: EdgeInsets.only(left: nested ? 34 : 14, right: 10),
+          decoration: BoxDecoration(
+            color: active ? _sideBlueSoft : Colors.transparent,
+            border: const Border(
+              bottom: BorderSide(color: Color(0xfff0f1f6)),
             ),
-            decoration: BoxDecoration(
-              color: active ? _sideBlueSoft : Colors.transparent,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 32,
-                  height: 32,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: active ? Colors.white : const Color(0xfff4f6fa),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(
-                    item.icon,
-                    size: 18,
-                    color: active ? _sideBlue : _sideHint,
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 21, color: iconColor),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  context.t(label),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: fg,
                   ),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    context.t(item.label),
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                      color: active ? _sideBlue : _sideInk,
-                    ),
-                  ),
-                ),
-                ?trailing,
-                if (item.badge != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: active ? Colors.white : const Color(0xfffff2dc),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      '${item.badge}',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: active ? _sideBlue : const Color(0xffbc7000),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+              ),
+              Icon(
+                expandable
+                    ? (expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded)
+                    : Icons.chevron_right_rounded,
+                size: 22,
+                color: _sideBlue,
+              ),
+            ],
           ),
         ),
       ),

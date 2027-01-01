@@ -117,11 +117,12 @@ void main() {
       pdf,
       'INV/101',
       Rect.zero,
+      partyName: sale.customerName,
       whatsappPhone: sale.customerPhone,
     );
     expect(calls.single.arguments['phone'], '923001234567');
-    final file = File(calls.single.arguments['path']);
-    expect(file.path, endsWith('Invoice-INV_101.pdf'));
+    final file = File(calls.single.arguments['paths'].single);
+    expect(file.path, endsWith('Sample Customer.pdf'));
     expect(await file.readAsBytes(), pdf);
     await InvoiceShareService.share(
       pdf,
@@ -145,6 +146,79 @@ void main() {
     );
     expect(systemCalls, hasLength(2));
   });
+  test(
+    'Image sharing rasterizes the invoice and attaches every PNG in order',
+    () async {
+      const printing = MethodChannel('net.nfet.printing');
+      const chooser = MethodChannel('dev.fluttercommunity.plus/share');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final pdf = await SalePrintService.instance.buildNewSaleInvoice(sale);
+      final dir = await Directory.systemTemp.createTemp('invoice-images-');
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      messenger.setMockMethodCallHandler(paths, (_) async => dir.path);
+      addTearDown(() async {
+        for (final channel in [paths, printing, chooser]) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+        await dir.delete(recursive: true);
+      });
+      messenger.setMockMethodCallHandler(printing, (call) async {
+        expect(call.arguments['doc'], pdf);
+        final job = call.arguments['job'];
+        for (final gray in [0, 255]) {
+          await messenger.handlePlatformMessage(
+            printing.name,
+            printing.codec.encodeMethodCall(
+              MethodCall('onPageRasterized', {
+                'job': job,
+                'width': 1,
+                'height': 1,
+                'image': Uint8List.fromList([gray, gray, gray, 255]),
+              }),
+            ),
+            null,
+          );
+        }
+        await messenger.handlePlatformMessage(
+          printing.name,
+          printing.codec.encodeMethodCall(
+            MethodCall('onPageRasterEnd', {'job': job}),
+          ),
+          null,
+        );
+        return null;
+      });
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(chooser, (call) async {
+        calls.add(call);
+        return 'selected';
+      });
+      await InvoiceShareService.share(
+        pdf,
+        'INV/77',
+        Rect.zero,
+        format: InvoiceShareFormat.image,
+      );
+      final args = calls.single.arguments;
+      expect(args['mimeTypes'], ['image/png', 'image/png']);
+      final files = List<String>.from(args['paths']);
+      for (var i = 0; i < files.length; i++) {
+        expect(files[i], endsWith('Invoice-INV_77-${i + 1}.png'));
+        expect((await File(files[i]).readAsBytes()).take(8), [
+          137,
+          80,
+          78,
+          71,
+          13,
+          10,
+          26,
+          10,
+        ]);
+      }
+    },
+  );
+
   testWidgets('Sale done shows contact and PDF actions on narrow phones', (
     tester,
   ) async {
@@ -165,7 +239,7 @@ void main() {
     await tester.pump();
     for (final label in [
       'Sale Done',
-      'Share PDF',
+      'Share invoice',
       'WhatsApp',
       'Print',
       'New Sale',

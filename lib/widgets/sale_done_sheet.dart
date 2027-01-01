@@ -1,3 +1,5 @@
+import '../screens/document_preview_screen.dart';
+import 'share_format_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/receipt_service.dart';
@@ -25,8 +27,13 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
   late final preview = SalePrintService.instance.invoicePreview(widget.pdf);
   bool busy = false;
   String? error;
-  Future<void> share(bool whatsapp, {bool image = false}) async {
+  Future<void> share(bool whatsapp) async {
     if (busy) return;
+    final format = await pickShareFormat(
+      context,
+      title: whatsapp ? 'Send on WhatsApp' : 'Share invoice',
+    );
+    if (!mounted || format == null) return;
     final box = context.findRenderObject() as RenderBox;
     final origin = box.localToGlobal(Offset.zero) & box.size;
     setState(() {
@@ -34,25 +41,16 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
       error = null;
     });
     try {
-      if (image) {
-        final pages = await preview;
-        if (!mounted) return;
-        await InvoiceShareService.shareImage(
-          pages,
-          widget.sale.invoiceNumber,
-          origin,
-          whatsappPhone: whatsapp ? widget.sale.customerPhone : null,
-        );
-      } else {
-        final bytes = await widget.pdf;
-        if (!mounted) return;
-        await InvoiceShareService.share(
-          bytes,
-          widget.sale.invoiceNumber,
-          origin,
-          whatsappPhone: whatsapp ? widget.sale.customerPhone : null,
-        );
-      }
+      final bytes = await widget.pdf;
+      if (!mounted) return;
+      await InvoiceShareService.share(
+        bytes,
+        widget.sale.invoiceNumber,
+        origin,
+        partyName:widget.sale.customerName,
+        format: format,
+        whatsappPhone: whatsapp ? widget.sale.customerPhone : null,
+      );
     } catch (_) {
       if (mounted) {
         setState(() => error = 'Could not share the file. Your sale is saved.');
@@ -60,38 +58,6 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
-  }
-
-  Future<void> shareWhatsApp() async {
-    final format = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 14, 16, 6),
-              child: Text(
-                'Send on WhatsApp',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.picture_as_pdf_outlined),
-              title: const Text('Send as PDF'),
-              onTap: () => Navigator.pop(ctx, 'pdf'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.image_outlined),
-              title: const Text('Send as image'),
-              onTap: () => Navigator.pop(ctx, 'image'),
-            ),
-            const SizedBox(height: 6),
-          ],
-        ),
-      ),
-    );
-    if (format != null) await share(true, image: format == 'image');
   }
 
   @override
@@ -219,7 +185,7 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
                             ),
                             onPressed: busy ? null : () => share(false),
                             icon: const Icon(Icons.share_outlined, size: 19),
-                            label: const Text('Share PDF'),
+                            label: const Text('Share invoice'),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -232,7 +198,7 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
                                 horizontal: 4,
                               ),
                             ),
-                            onPressed: busy ? null : shareWhatsApp,
+                            onPressed: busy ? null : () => share(true),
                             icon: const Icon(Icons.chat_outlined, size: 19),
                             label: const Text('WhatsApp'),
                           ),
@@ -242,12 +208,14 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
                     if (error != null)
                       Text(error!, style: const TextStyle(color: Colors.red)),
                     const SizedBox(height: 18),
-                    const Text(
-                      'Invoice preview',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 16,
+                    OutlinedButton.icon(
+                      onPressed: () => DocumentPreviewScreen.open(
+                        context,
+                        reference: sale.invoiceNumber,
+                        loadPdf: () => widget.pdf,
                       ),
+                      icon: const Icon(Icons.zoom_in),
+                      label: const Text('Preview invoice'),
                     ),
                     const SizedBox(height: 8),
                     FutureBuilder<List<Uint8List>>(

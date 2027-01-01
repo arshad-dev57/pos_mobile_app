@@ -82,7 +82,12 @@ pw.MultiPage classicSaleInvoice(
   ReceiptSaleData sale, {
   SaleBranding? branding,
   String layout = 'classic_sale',
+  Map reportFields=const {},
+  bool showLoyalty = true,
+  String paperSize = 'A4',
 }) {
+  final a5 = paperSize == 'A5';
+  final fs = a5 ? .72 : 1.0;
   final confirmation = layout == 'confirmation';
   final procurement = layout == 'procurement';
   final grid = layout == 'grid';
@@ -101,9 +106,6 @@ pw.MultiPage classicSaleInvoice(
   final previous = double.tryParse('${details['previousBalance']}') ?? 0.0;
   final due = (sale.total - sale.amountPaid).clamp(0.0, double.infinity);
   final qty = sale.items.fold<double>(0, (sum, item) => sum + item.qty);
-  final earned =
-      details['earnedPoints'] ??
-      (sale.loyaltyPoints > 0 ? sale.loyaltyPoints : null);
   const rule = pw.BorderSide(width: .65);
   pw.Widget text(
     String value, {
@@ -116,7 +118,7 @@ pw.MultiPage classicSaleInvoice(
     textAlign: right ? pw.TextAlign.right : pw.TextAlign.left,
     style: pw.TextStyle(
       color: color ?? ink,
-      fontSize: size,
+      fontSize: size * fs,
       fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
       lineSpacing: 1.5,
     ),
@@ -200,8 +202,10 @@ pw.MultiPage classicSaleInvoice(
     ),
   );
   return pw.MultiPage(
-    pageFormat: PdfPageFormat.a4,
-    margin: const pw.EdgeInsets.fromLTRB(55, 45, 55, 36),
+    pageFormat: a5 ? PdfPageFormat.a5 : PdfPageFormat.a4,
+    margin: a5
+        ? const pw.EdgeInsets.fromLTRB(34, 28, 34, 22)
+        : const pw.EdgeInsets.fromLTRB(55, 45, 55, 36),
     header: (_) =>
         branding?.header(
           ink: ink,
@@ -230,12 +234,12 @@ pw.MultiPage classicSaleInvoice(
           pw.Expanded(
             flex: 36,
             child: block('Bill To', [
-              sale.customerName.toUpperCase(),
-              "Contact No. : ${sale.customerPhone.isEmpty ? '-' : sale.customerPhone}",
+              '${details['billingName'] ?? sale.customerName}'.toUpperCase(),
+              if(reportFields['contact']!=false) "Contact No. : ${details['billingNumber'] ?? sale.customerPhone}",
             ], boldFirst: true),
           ),
           pw.SizedBox(width: 12),
-          pw.Expanded(
+          if(reportFields['transport']!=false) pw.Expanded(
             flex: 38,
             child: block('Transportation Details', [
               for (final key in [
@@ -282,7 +286,7 @@ pw.MultiPage classicSaleInvoice(
           for (final (i, item) in sale.items.indexed)
             row([
               '${i + 1}',
-              item.name.toUpperCase(),
+              [item.name.toUpperCase(),if(reportFields['description']!=false && item.description.trim().isNotEmpty) item.description.trim()].join('\n'),
               _qty(item.qty),
               item.unitName.toUpperCase(),
               'Rs ${_money(item.unitPrice)}',
@@ -313,9 +317,9 @@ pw.MultiPage classicSaleInvoice(
                   child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
-                      text('Invoice Amount In Words', bold: true, size: 11.5),
+                      if(reportFields['amountWords']!=false)...[text('Invoice Amount In Words', bold: true, size: 11.5),
                       pw.SizedBox(height: 8),
-                      text(invoiceAmountWords(sale.total), size: 10.4),
+                      text(invoiceAmountWords(sale.total), size: 10.4)],
                       pw.SizedBox(height: 16),
                       block('Payment mode', [sale.paymentMethod]),
                     ],
@@ -349,16 +353,9 @@ pw.MultiPage classicSaleInvoice(
                       pw.SizedBox(height: 8),
                       amount('Previous Balance', previous),
                       amount('Current Balance', previous + due),
-                      amount(
-                        'Earned Points',
-                        num.tryParse('$earned'),
-                        points: true,
-                      ),
-                      amount(
-                        'Available Points',
-                        num.tryParse("${details['availablePoints']}"),
-                        points: true,
-                      ),
+                      if (showLoyalty)
+                        for (final entry in sale.loyaltySummary.entries)
+                          amount(entry.key, entry.value, points:true),
                     ],
                   ),
                 ),

@@ -1,3 +1,7 @@
+import 'loyalty_settings_screen.dart';
+import '../services/receipt_service.dart';
+import 'dart:async';
+import 'estimates_screen.dart';
 import '../widgets/pos_section_page.dart';
 import 'package:bisonstechs_pos_mobile/controllers/auth_controller.dart';
 import 'package:bisonstechs_pos_mobile/services/print_preference_service.dart';
@@ -8,7 +12,6 @@ import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/services/mj_menu_seed.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
 import 'package:bisonstechs_pos_mobile/services/sale_print_service.dart';
-import 'package:bisonstechs_pos_mobile/services/whatsapp_share_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
@@ -60,6 +63,7 @@ const _sections = [
     'Receipt serial sequence',
     Icons.tag_rounded,
   ),
+  _SettingsSectionMeta('loyalty', 'Loyalty points', 'Customer earning rule', Icons.stars_outlined),
   _SettingsSectionMeta(
     'reports',
     'Reports',
@@ -108,7 +112,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _printModeLoaded = false;
   String? _syncedPrintMode;
   String _salesLayout = 'classic_sale';
+  String _paperSize = 'A4';
+  Map _reportFields={};
   bool _enableWhatsApp = false;
+  final _remBankCtrl = TextEditingController();
+  final _remAccountCtrl = TextEditingController();
+  final _remHolderCtrl = TextEditingController();
+  final _remEasypaisaCtrl = TextEditingController();
+  final _remNoteCtrl = TextEditingController();
+  final _receiptMsgCtrl = TextEditingController();
+  bool _savingReminder = false;
+  bool _savingReceiptMsg = false;
   bool? _itemCodes;
   bool? _allowNegativeStock;
   bool _savingStock = false;
@@ -145,13 +159,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadSettings();
   }
 
+  bool _refreshing = false;
+  bool? _printLoyalty;
+  bool _savingLoyaltyPrint = false;
+  Future<void> _handleSetting(FutureOr<void> Function() action) async {
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) _toast('$e', isError: true);
+    }
+  }
+
+  Future<void> _refreshSettings() async {
+    setState(() => _refreshing = true);
+    await _handleSetting(() async {
+      await PrintPreferenceService.instance.refresh(
+        AuthController.instance.session?.accessToken ?? '',
+      );
+      await _loadSettings();
+      if (mounted) _toast('Company settings refreshed');
+    });
+    if (mounted) setState(() => _refreshing = false);
+  }
+
   Future<void> _loadSettings() async {
     final pos = await PosDataService.instance.getPosSettings();
     if (!mounted) return;
     setState(() {
       _itemCodes = pos['itemCodesEnabled'] == true;
       _fullSale = pos['saleEntryMode'] == 'full';
+      _reportFields=pos['reportFields'] as Map? ?? {};
+      _paperSize = pos['reportPaperSize'] == 'A5' ? 'A5' : 'A4';
       _allowNegativeStock = PosStockPolicy.fromSettings(pos).allowNegative;
+      final rem = pos['paymentReminder'];
+      if (rem is Map) {
+        _remBankCtrl.text = '${rem['bankName'] ?? ''}';
+        _remAccountCtrl.text = '${rem['accountNo'] ?? ''}';
+        _remHolderCtrl.text = '${rem['accountHolder'] ?? ''}';
+        _remEasypaisaCtrl.text = '${rem['easypaisa'] ?? ''}';
+        _remNoteCtrl.text = '${rem['extraNote'] ?? ''}';
+      }
+      _receiptMsgCtrl.text = '${pos['paymentReceiptMessage'] ?? ''}';
       _salePrintMode = pos['salePrintMode'] == 'report' ? 'report' : 'receipt';
       _syncedPrintMode = pos['syncedPrintMode']?.toString();
       _printModeLoaded = true;
@@ -164,6 +212,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final printFlow = await PosDataService.instance.getPostSalePrintFlow();
     if (!mounted) return;
     setState(() {
+      _printLoyalty = ReceiptTemplate.fromMap(receipt).showLoyalty;
       _connectionStatus = online ? 'Online' : 'Offline';
       _pendingSync = pending;
       _postSalePrintFlow = printFlow;
@@ -171,6 +220,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _salesLayout = SalePrintService.layouts.any((l) => l.$1 == rawLayout)
           ? rawLayout
           : 'classic_sale';
+      _hasOauthSecret = pos['hasOauthClientSecret'] == true;
       _enableWhatsApp = pos['enableWhatsApp'] == true;
 
       if (receipt != null) {
@@ -292,32 +342,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveSalesLayout(String layout) async {
-    setState(() => _salesLayout = layout);
-    await PosDataService.instance.savePosSettings({'salesPrintLayout': layout});
-    _toast('Report format saved');
+    try{
+      await PrintPreferenceService.instance.documents(AuthController.instance.session?.accessToken ?? '',field:'salesPrintLayout',value:layout);
+      if(mounted) setState(()=>_salesLayout=layout);
+    } catch(e){if(mounted) _toast('$e',isError:true);}
   }
 
   Future<void> _saveWhatsApp(bool enabled) async {
-    setState(() => _enableWhatsApp = enabled);
-    await WhatsAppShareService.instance.setEnabled(enabled);
-    _toast(enabled ? 'WhatsApp ON' : 'WhatsApp OFF');
+    await _handleSetting(() async {
+      await PosDataService.instance.saveCompanySettings({
+        'enableWhatsApp': enabled,
+      });
+      if (!mounted) return;
+      setState(() => _enableWhatsApp = enabled);
+      _toast(enabled ? 'WhatsApp ON' : 'WhatsApp OFF');
+    });
   }
 
   Future<void> _savePostSalePrintFlow(String flow) async {
     final next = flow == 'token' ? 'token' : 'receipt';
-    setState(() => _postSalePrintFlow = next);
-    await PosDataService.instance.savePosSettings({
-      'postSalePrintFlow': next,
+    await _handleSetting(() async {
+      final existing = await PosDataService.instance
+          .getRestaurantTokenSettings();
+      await PosDataService.instance.saveCompanySettings({
+        'postSalePrintFlow': next,
+        'restaurantToken': {...existing, 'enabled': next == 'token'},
+      });
+      if (!mounted) return;
+      setState(() => _postSalePrintFlow = next);
+      _toast(
+        next == 'token'
+            ? 'New sale will print token'
+            : 'New sale will open the bill',
+      );
     });
-    final existing =
-        await PosDataService.instance.getRestaurantTokenSettings();
-    await PosDataService.instance.saveRestaurantTokenSettings({
-      ...existing,
-      'enabled': next == 'token',
-    });
-    _toast(next == 'token'
-        ? 'New sale will print token'
-        : 'New sale will open the bill');
   }
 
   Map<String, dynamic> _tokenSettingsPayload() => {
@@ -348,17 +406,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       };
 
   Future<void> _resetTokenCounter() async {
+    final existing = await PosDataService.instance.getRestaurantTokenSettings();
+    await PosDataService.instance.saveCompanySettings({
+      'restaurantToken': {
+        ...existing,
+        'nextNumber': 1,
+        'padLength': 4,
+        'lastResetAt': DateTime.now().toIso8601String(),
+      },
+    });
+    if (!mounted) return;
     setState(() {
       _tokenNextCtrl.text = '1';
       _tokenPadCtrl.text = '4';
-    });
-    final existing =
-        await PosDataService.instance.getRestaurantTokenSettings();
-    await PosDataService.instance.saveRestaurantTokenSettings({
-      ...existing,
-      'nextNumber': 1,
-      'padLength': 4,
-      'lastResetAt': DateTime.now().toIso8601String(),
     });
     _toast('Token counter reset — next is $_nextTokenPreview');
   }
@@ -429,46 +489,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _resetMjMenu() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Load MJ BBQ menu (local)?'),
-        content: const Text(
-          'This device only — nothing is uploaded to cloud.\n\n'
-          'Clears local catalog, then saves MJ Hot & Spicy BBQ:\n'
-          '• Categories (Beef Rolls, Tikka, BBQ…)\n'
-          '• Items as Made to order (Menu Item)\n'
-          '• Deals for New Order sidebar\n\n'
-          'New Order will show items category-wise from local data.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: SetColors.brand),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Load locally'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    setState(() => _resettingMenu = true);
-    try {
-      await MjMenuSeed.resetMenuFromPdf();
-      if (!mounted) return;
-      _toast('MJ menu saved locally — categories, menu items & deals');
-    } catch (err) {
-      if (!mounted) return;
-      _toast('MJ menu load failed — $err');
-    } finally {
-      if (mounted) setState(() => _resettingMenu = false);
-    }
-  }
-
   bool _tokenShowTicket = true;
   bool _tokenShowItemsCust = false;
   bool _tokenShowCashier = false;
@@ -490,7 +510,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _retrying = false;
   bool _backingUp = false;
   bool _restoring = false;
-  bool _resettingMenu = false;
   bool _clearingCatalog = false;
 
   // Backup
@@ -500,6 +519,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _backupTime3Ctrl = TextEditingController(text: '21:00');
   final _oauthIdCtrl = TextEditingController();
   final _oauthSecretCtrl = TextEditingController();
+  bool _hasOauthSecret = false;
   String _selectedDriveBackup = '';
   final List<String> _driveBackups = [];
 
@@ -540,9 +560,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   String get _nextInvoicePreview {
-    final prefix = _invPrefixCtrl.text.trim().isEmpty
-        ? 'INV'
-        : _invPrefixCtrl.text.trim();
+    final prefix = _invPrefixCtrl.text.trim();
     final numVal = int.tryParse(_invNextCtrl.text.trim()) ?? 1;
     final pad = (int.tryParse(_invPadCtrl.text.trim()) ?? 6).clamp(1, 12);
     return '$prefix${numVal.toString().padLeft(pad, '0')}';
@@ -815,8 +833,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     return PosSectionPage(
       title: 'Settings',
+      actions: [
+        TextButton.icon(
+          onPressed: _refreshing ? null : _refreshSettings,
+          icon: const Icon(Icons.refresh),
+          label: Text(_refreshing ? 'Refreshing…' : 'Refresh'),
+        ),
+      ],
       onBack: widget.onBack,
-      child: LayoutBuilder(builder: (_, size) => size.maxWidth >= 760 ? _wideBody() : _mobileBody()),
+      child: AbsorbPointer(
+        absorbing: _refreshing,
+        child: LayoutBuilder(
+          builder: (_, size) =>
+              size.maxWidth >= 760 ? _wideBody() : _mobileBody(),
+        ),
+      ),
     );
   }
 
@@ -863,13 +894,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  void _selectSection(String key) {
+    if (key == 'loyalty') {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => const LoyaltySettingsScreen()));
+    } else {
+      setState(() => _section = key);
+    }
+  }
+
+  Future<void> _setLoyaltyPrint(bool enabled) async {
+    setState(() => _savingLoyaltyPrint = true);
+    await _handleSetting(() async {
+      await PrintPreferenceService.instance.documents(
+        AuthController.instance.session?.accessToken ?? '',
+        field: 'showLoyalty', value: enabled,
+      );
+      if (mounted) setState(() => _printLoyalty = enabled);
+    });
+    if (mounted) setState(() => _savingLoyaltyPrint = false);
+  }
+
   Widget _navTile(_SettingsSectionMeta s) {
     final active = _section == s.key;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
-        onTap: () => setState(() => _section = s.key),
+        onTap: () => _selectSection(s.key),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
@@ -937,7 +988,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 final active = _section == s.key;
                 return PosFilterChip(
                   icon: s.icon, label: s.title, selected: active,
-                  onTap: () => setState(() => _section = s.key),
+                  onTap: () => _selectSection(s.key),
                 );
               },
             ),
@@ -971,12 +1022,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // ══════════════════════════════════════════════════════════════════
   //  1. PRINTING & SLIPS
   // ══════════════════════════════════════════════════════════════════
-  Future<void> _setSaleEntryMode(bool full) async {
-    await PosDataService.instance.savePosSettings({
+  Future<void> _setSaleEntryMode(bool full) => _handleSetting(() async {
+    await PosDataService.instance.saveCompanySettings({
       'saleEntryMode': full ? 'full' : 'mobile',
     });
     if (mounted) setState(() => _fullSale = full);
-  }
+  });
 
   Widget _printingSection() {
     final tokenFlow = _postSalePrintFlow == 'token';
@@ -989,7 +1040,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _settingsCard(
           title: 'New Sale layout',
-          tag: 'This device',
+          tag: 'Company',
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
           badgeText: _fullSale ? 'FULL' : 'MOBILE',
@@ -1009,7 +1060,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _settingsCard(
           title: 'After-sale print',
-          tag: 'This device',
+          tag: 'Company',
           tagColor: SetColors.orange,
           tagBg: SetColors.orangeBg,
           badgeText: tokenFlow ? 'TOKEN' : 'BILL',
@@ -1036,6 +1087,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ],
+        ),
+        ListTile(
+          leading: const Icon(Icons.request_quote_outlined),
+          title: const Text('Quotation / estimate layout'),
+          subtitle: const Text('Company design, logo and printed details'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => EstimatesScreen.open(context, settings: true),
         ),
         _settingsCard(
           title: 'Sale print format',
@@ -1101,7 +1159,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 children: [
                   _btn('Save token settings', SetColors.brand, () async {
                     await PosDataService.instance
-                        .saveRestaurantTokenSettings(_tokenSettingsPayload());
+                        .saveCompanySettings({'restaurantToken':_tokenSettingsPayload()});
                     _toast('Token settings saved');
                   }),
                   _btn('Reset to 0001', SetColors.teal, _resetTokenCounter),
@@ -1158,11 +1216,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _settingsCard(
           title: 'Sales report format',
-          tag: 'This device',
+          tag: 'Company',
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
-          subtitle: 'Choose a layout for saved sales. New Sale uses Classic Sale Invoice.',
+          subtitle: 'Choose the layout and details for new invoices and reprints.',
           children: [
+            SwitchListTile(
+              title: const Text('Print loyalty points'),
+              subtitle: const Text('Show points earned and the customer’s balance on invoices and receipts.'),
+              value: _printLoyalty ?? false,
+              onChanged: _printLoyalty == null || _savingLoyaltyPrint ? null : _setLoyaltyPrint,
+            ),
+            for(final e in {'contact':'Billing number','transport':'Transportation details','description':'Item descriptions','amountWords':'Amount in words'}.entries)
+              SwitchListTile(title:Text(e.value),value:_reportFields[e.key]!=false,onChanged:(v)async{
+                final next={..._reportFields,e.key:v};
+                try{
+                  await PrintPreferenceService.instance.documents(AuthController.instance.session?.accessToken ?? '',field:'reportFields',value:Map<String,dynamic>.from(next));
+                  if(mounted)setState(()=>_reportFields=next);
+                } catch(e){if(mounted)_toast('$e',isError:true);}
+              }),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('Paper size',
+                      style: TextStyle(fontWeight: FontWeight.w700)),
+                ),
+                for (final size in ['A4', 'A5'])
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: ChoiceChip(
+                      label: Text(size),
+                      selected: _paperSize == size,
+                      onSelected: (_) => _handleSetting(() async {
+                        await PosDataService.instance.saveCompanySettings(
+                            {'reportPaperSize': size});
+                        if (mounted) setState(() => _paperSize = size);
+                      }),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
             for (final layout in SalePrintService.layouts)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -1230,13 +1324,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _savingStock = true);
     try {
       final data = PosDataService.instance;
-      await data.savePosSettings({PosStockPolicy.key: enabled});
+      await PrintPreferenceService.instance.documents(AuthController.instance.session?.accessToken ?? '',field:PosStockPolicy.key,value:enabled);
       final saved = PosStockPolicy.fromSettings(await data.getPosSettings());
       if (!mounted) return;
       setState(() => _allowNegativeStock = saved.allowNegative);
       if (saved.allowNegative != enabled) _toast('Could not save stock setting');
-    } catch (_) {
-      if (mounted) _toast('Could not save stock setting');
+    } catch (e) {
+      if (mounted) _toast('Could not save stock setting: $e',isError:true);
     } finally {
       if (mounted) setState(() => _savingStock = false);
     }
@@ -1311,7 +1405,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _settingsCard(
           title: 'WhatsApp sharing',
-          tag: 'This device',
+          tag: 'Company',
           tagColor: SetColors.green,
           tagBg: SetColors.greenBg,
           badgeText: _enableWhatsApp ? 'ON' : 'OFF',
@@ -1328,8 +1422,102 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
         ),
+        _settingsCard(
+          title: 'Payment reminder',
+          tag: 'Company',
+          tagColor: SetColors.blue,
+          tagBg: SetColors.blueBg,
+          subtitle:
+              'Bank details sent with the ledger "Send Reminder" WhatsApp message.',
+          children: [
+            if (_savingReminder) const LinearProgressIndicator(),
+            _grid([
+              _input('Bank name', _remBankCtrl,
+                  onChanged: (_) => setState(() {})),
+              _input('Bank account no', _remAccountCtrl,
+                  keyboard: TextInputType.number,
+                  onChanged: (_) => setState(() {})),
+              _input("Account holder's name", _remHolderCtrl,
+                  onChanged: (_) => setState(() {})),
+              _input('EasyPaisa account', _remEasypaisaCtrl,
+                  keyboard: TextInputType.phone,
+                  onChanged: (_) => setState(() {})),
+            ]),
+            const SizedBox(height: 10),
+            _input('Extra note (optional)', _remNoteCtrl,
+                onChanged: (_) => setState(() {})),
+            const SizedBox(height: 12),
+            _btn(
+              'Save reminder details',
+              SetColors.brand,
+              _savePaymentReminder,
+              loading: _savingReminder,
+            ),
+          ],
+        ),
+        _settingsCard(
+          title: 'Payment receipt message',
+          tag: 'Company',
+          tagColor: SetColors.blue,
+          tagBg: SetColors.blueBg,
+          subtitle:
+              'Text shared together with the receipt image after a payment. '
+              'Placeholders: {amount} {party} {business}',
+          children: [
+            if (_savingReceiptMsg) const LinearProgressIndicator(),
+            TextField(
+              controller: _receiptMsgCtrl,
+              minLines: 3,
+              maxLines: 5,
+              decoration: const InputDecoration(
+                hintText:
+                    'e.g. Payment received {amount} from {party} — {business}',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            _btn(
+              'Save message',
+              SetColors.brand,
+              _saveReceiptMessage,
+              loading: _savingReceiptMsg,
+            ),
+          ],
+        ),
       ],
     );
+  }
+
+  Future<void> _saveReceiptMessage() async {
+    setState(() => _savingReceiptMsg = true);
+    await _handleSetting(() async {
+      await PosDataService.instance.saveCompanySettings({
+        'paymentReceiptMessage': _receiptMsgCtrl.text.trim(),
+      });
+      if (mounted) _toast('Receipt message saved');
+    });
+    if (mounted) setState(() => _savingReceiptMsg = false);
+  }
+
+  Future<void> _savePaymentReminder() async {
+    setState(() => _savingReminder = true);
+    await _handleSetting(() async {
+      await PrintPreferenceService.instance.documents(
+        AuthController.instance.session?.accessToken ?? '',
+        field: 'paymentReminder',
+        value: {
+          'bankName': _remBankCtrl.text.trim(),
+          'accountNo': _remAccountCtrl.text.trim(),
+          'accountHolder': _remHolderCtrl.text.trim(),
+          'easypaisa': _remEasypaisaCtrl.text.trim(),
+          'extraNote': _remNoteCtrl.text.trim(),
+        },
+      );
+      if (mounted) _toast('Payment reminder details saved');
+    });
+    if (mounted) setState(() => _savingReminder = false);
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -1345,7 +1533,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _settingsCard(
           title: 'Invoice / receipt serial',
-          tag: 'This device',
+          tag: 'Company',
           tagColor: SetColors.green,
           tagBg: SetColors.greenBg,
           subtitle:
@@ -1368,7 +1556,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               runSpacing: 8,
               children: [
                 _btn('Save serial settings', SetColors.brand, () async {
-                  await PosDataService.instance.savePosSettings({
+                  await PosDataService.instance.saveCompanySettings({
                     'invoicePrefix': _invPrefixCtrl.text.trim(),
                     'invoiceNext': int.tryParse(_invNextCtrl.text.trim()) ?? 1,
                     'invoicePad': int.tryParse(_invPadCtrl.text.trim()) ?? 6,
@@ -1377,9 +1565,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 }),
                 _btn('Fix empty / temp invoices', SetColors.teal, () async {
                   final queue = await LocalDb.instance.getSalesQueue();
-                  final prefix = _invPrefixCtrl.text.trim().isEmpty
-                      ? 'INV'
-                      : _invPrefixCtrl.text.trim();
+                  final prefix = _invPrefixCtrl.text.trim();
                   var next = int.tryParse(_invNextCtrl.text.trim()) ?? 1;
                   final pad =
                       (int.tryParse(_invPadCtrl.text.trim()) ?? 6).clamp(1, 12);
@@ -1396,7 +1582,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   if (fixed > 0) {
                     await LocalDb.instance.saveSalesQueue(queue);
                     _invNextCtrl.text = '$next';
-                    await PosDataService.instance.savePosSettings({
+                    await PosDataService.instance.saveCompanySettings({
                       'invoiceNext': next,
                     });
                   }
@@ -1456,13 +1642,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SetColors.red,
               _clearLocalCatalog,
               loading: _clearingCatalog,
-            ),
-            const SizedBox(height: 8),
-            _btn(
-              _resettingMenu ? 'Loading locally…' : 'Load MJ BBQ menu (local)',
-              SetColors.brand,
-              _resetMjMenu,
-              loading: _resettingMenu,
             ),
           ],
         ),
@@ -1602,7 +1781,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   SizedBox(height: 6),
                   Text(
                     '• Items · stock · categories · subcategories\n'
-                    '• Customers · suppliers · customer ledger / loyalty\n'
+                    '• Customers · suppliers · customer ledger\n'
                     '• Sales · returns · held sales · shifts\n'
                     '• Accounts ledger · day closing\n'
                     '• Receipt template · invoice serial · token settings',
@@ -1674,7 +1853,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
               children: [
                 _input('Client ID', _oauthIdCtrl),
-                _input('Client Secret', _oauthSecretCtrl, obscure: true),
+                _input(_hasOauthSecret ? 'Replace saved client secret' : 'Client secret', _oauthSecretCtrl, obscure: true),
               ],
             ),
             const SizedBox(height: 10),
@@ -1683,13 +1862,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               runSpacing: 8,
               children: [
                 _btn('Save backup settings', SetColors.brand, () async {
-                  await PosDataService.instance.savePosSettings({
+                  await PosDataService.instance.saveCompanySettings({
                     'backupScheduled': _scheduledBackup,
                     'backupTime1': _backupTime1Ctrl.text.trim(),
                     'backupTime2': _backupTime2Ctrl.text.trim(),
                     'backupTime3': _backupTime3Ctrl.text.trim(),
                     'oauthClientId': _oauthIdCtrl.text.trim(),
+                    if (_oauthSecretCtrl.text.trim().isNotEmpty) 'oauthClientSecret': _oauthSecretCtrl.text.trim(),
                   });
+                  if (!mounted) return;
+                  if (_oauthSecretCtrl.text.trim().isNotEmpty) {
+                    _oauthSecretCtrl.clear();
+                    setState(() => _hasOauthSecret = true);
+                  }
                   _toast('Backup settings saved');
                 }),
                 _btn('Connect Google Drive', SetColors.brand,
@@ -1981,7 +2166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _btn(
     String label,
     Color bg,
-    VoidCallback onPressed, {
+    FutureOr<void> Function() onPressed, {
     bool loading = false,
     bool enabled = true,
   }) {
@@ -1989,7 +2174,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return SizedBox(
       width: double.infinity,
       child: ElevatedButton(
-        onPressed: canTap ? onPressed : null,
+        onPressed: canTap ? ()=>_handleSetting(onPressed) : null,
         style: ElevatedButton.styleFrom(
           backgroundColor: bg,
           foregroundColor: Colors.white,
