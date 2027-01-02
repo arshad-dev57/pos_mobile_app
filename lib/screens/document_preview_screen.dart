@@ -10,6 +10,8 @@ class DocumentPreviewScreen extends StatefulWidget {
   const DocumentPreviewScreen({
     super.key,
     required this.reference,
+    required this.partyName,
+    this.documentType = 'Sale',
     required this.loadPdf,
     this.title = 'Invoice preview',
     this.shareText,
@@ -17,6 +19,8 @@ class DocumentPreviewScreen extends StatefulWidget {
   });
 
   final String reference;
+  final String partyName;
+  final String documentType;
   final String title;
   final Future<Uint8List> Function() loadPdf;
 
@@ -29,6 +33,8 @@ class DocumentPreviewScreen extends StatefulWidget {
   static Future<void> open(
     BuildContext context, {
     required String reference,
+    required String partyName,
+    String documentType = 'Sale',
     required Future<Uint8List> Function() loadPdf,
     String title = 'Invoice preview',
     String? shareText,
@@ -37,6 +43,8 @@ class DocumentPreviewScreen extends StatefulWidget {
     MaterialPageRoute(
       builder: (_) => DocumentPreviewScreen(
         reference: reference,
+        partyName: partyName,
+        documentType: documentType,
         title: title,
         loadPdf: loadPdf,
         shareText: shareText,
@@ -88,7 +96,10 @@ class _DocumentPreviewScreenState extends State<DocumentPreviewScreen> {
             try {
               final bytes = await widget.loadPdf();
               await Printing.layoutPdf(
-                name: '${widget.reference}.pdf',
+                name: InvoiceShareService.partyFilename(
+                  widget.partyName,
+                  documentType: widget.documentType,
+                ),
                 onLayout: (_) => bytes,
               );
             } catch (_) {
@@ -119,6 +130,8 @@ class _DocumentPreviewScreenState extends State<DocumentPreviewScreen> {
                 box == null
                     ? Rect.zero
                     : box.localToGlobal(Offset.zero) & box.size,
+                partyName: widget.partyName,
+                documentType: widget.documentType,
                 format: format,
                 whatsappPhone: widget.whatsappPhone,
                 text: format == InvoiceShareFormat.image

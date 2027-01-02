@@ -27,8 +27,13 @@ String paymentReceiptMessage(
       .replaceAll('{business}', businessName);
 }
 
-/// Professional payment voucher: business header band, voucher meta, party
-/// block, detail grid, cheque-style amount strip with amount in words.
+/// Professional payment voucher: branded company header with contact lines,
+/// party block with contact details, payment detail grid, cheque-style amount
+/// strip with amount in words, invoice allocation table and signature row.
+///
+/// Layout rules (the pdf package silently drops overflowing content):
+/// single-line clipped text everywhere except the note, generous fixed page
+/// height, and an Expanded+Spacer pair absorbing any slack above the footer.
 Future<Uint8List> buildPaymentReceiptPdf({
   required bool received,
   required String businessName,
@@ -40,11 +45,15 @@ Future<Uint8List> buildPaymentReceiptPdf({
   int? balanceCents,
   String note = '',
   pw.MemoryImage? logo,
+  String companyAddress = '',
+  String companyPhone = '',
+  String companyEmail = '',
+  String partyContact = '',
+  int discountCents = 0,
+  List<Map<String, dynamic>> allocations = const [],
 }) async {
   final theme = pw.ThemeData.withFont(
-    base: pw.Font.ttf(
-      await rootBundle.load('assets/fonts/Roboto-Regular.ttf'),
-    ),
+    base: pw.Font.ttf(await rootBundle.load('assets/fonts/Roboto-Regular.ttf')),
     bold: pw.Font.ttf(await rootBundle.load('assets/fonts/Roboto-Bold.ttf')),
   );
   final doc = pw.Document(
@@ -52,411 +61,523 @@ Future<Uint8List> buildPaymentReceiptPdf({
     title: received ? 'Payment In receipt' : 'Payment Out receipt',
   );
 
-  pw.MemoryImage? bisonsLogo;
-  try {
-    bisonsLogo = pw.MemoryImage(
-      (await rootBundle.load('assets/images/bisonstechs_logo.png'))
-          .buffer
-          .asUint8List(),
-    );
-  } catch (_) {}
-
   const teal = PdfColor.fromInt(0xFF0F6E63);
   const red = PdfColor.fromInt(0xFFC0392B);
   const ink = PdfColor.fromInt(0xFF1D2B36);
   const muted = PdfColor.fromInt(0xFF5B6B78);
   const line = PdfColor.fromInt(0xFFDDE5EC);
   const soft = PdfColor.fromInt(0xFFF4F7FA);
-  const accent = PdfColor.fromInt(0xFF146BB5);
   final accentColor = received ? teal : red;
+  final tintColor = PdfColor.fromInt(received ? 0xFFE8F4F2 : 0xFFFAEDEB);
 
   String dateText() {
     const months = [
-      'January', 'February', 'March', 'April', 'May', 'June', 'July',
-      'August', 'September', 'October', 'November', 'December',
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
     ];
     return '${date.day} ${months[date.month - 1]} ${date.year}';
   }
 
-  pw.Widget meta(String label, String value) => pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.Text(
-            label.toUpperCase(),
-            style: pw.TextStyle(
-              fontSize: 7.5,
-              letterSpacing: 0.8,
-              fontWeight: pw.FontWeight.bold,
-              color: muted,
-            ),
-          ),
-          pw.SizedBox(height: 2),
-          pw.Text(
-            value,
-            style: pw.TextStyle(
-              fontSize: 11,
-              fontWeight: pw.FontWeight.bold,
-              color: ink,
-            ),
-          ),
-        ],
-      );
+  pw.Text txt(
+    String value,
+    double size,
+    PdfColor color, {
+    bool bold = false,
+    double spacing = 0,
+    bool wrap = false,
+  }) => pw.Text(
+    value,
+    maxLines: wrap ? 3 : 1,
+    softWrap: wrap,
+    overflow: wrap ? null : pw.TextOverflow.clip,
+    style: pw.TextStyle(
+      fontSize: size,
+      color: color,
+      fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+      letterSpacing: spacing == 0 ? null : spacing,
+    ),
+  );
 
-  pw.Widget badge() => pw.Container(
-        padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: pw.BoxDecoration(
-          color: accentColor,
-          borderRadius: pw.BorderRadius.circular(20),
-        ),
-        child: pw.Text(
-          received ? 'RECEIVED' : 'PAID',
-          style: pw.TextStyle(
-            fontSize: 9,
-            letterSpacing: 1.2,
-            fontWeight: pw.FontWeight.bold,
-            color: PdfColors.white,
-          ),
-        ),
-      );
+  pw.Widget meta(String label, String value) => pw.Column(
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: [
+      txt(label.toUpperCase(), 7.5, muted, bold: true, spacing: .8),
+      pw.SizedBox(height: 2),
+      txt(value, 11, ink, bold: true),
+    ],
+  );
+
+  final companyContact = [
+    companyAddress,
+    [companyPhone, companyEmail].where((x) => x.isNotEmpty).join('  ·  '),
+  ].where((x) => x.isNotEmpty).toList();
+
+  final shown = allocations.take(8).toList();
+  final extraAllocations = allocations.length - shown.length;
+  final linkedTotal = allocations.fold<double>(
+    0,
+    (s, a) => s + (a['amount'] as num).toDouble(),
+  );
+
+  // Fixed deterministic height; the Spacer above the footer absorbs slack.
+  final height =
+      445.0 +
+      companyContact.length * 12.0 +
+      (partyContact.isEmpty ? 0 : 12.0) +
+      (discountCents > 0 || balanceCents != null ? 30.0 : 0) +
+      (shown.isEmpty ? 0 : 32.0 + shown.length * 16.0) +
+      (note.trim().isEmpty ? 0 : 40.0);
 
   doc.addPage(
     pw.Page(
-      pageFormat: const PdfPageFormat(480, 500, marginAll: 0),
-      build: (context) => pw.Container(
-        width: 480,
+      pageFormat: PdfPageFormat(480, height, marginAll: 0),
+      build: (_) => pw.Container(
         color: PdfColors.white,
         child: pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.stretch,
           children: [
-            // ── Header band ──
+            pw.Container(height: 5, color: accentColor),
+
+            // ── Company header band ──
             pw.Container(
               color: ink,
-              padding: const pw.EdgeInsets.symmetric(
-                horizontal: 26,
-                vertical: 16,
-              ),
-              child: pw.Row(
+              padding: const pw.EdgeInsets.fromLTRB(26, 15, 26, 15),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  pw.Container(
-                    width: 44,
-                    height: 44,
-                    decoration: const pw.BoxDecoration(
-                      color: PdfColors.white,
-                      shape: pw.BoxShape.circle,
-                    ),
-                    alignment: pw.Alignment.center,
-                    child: logo != null
-                        ? pw.ClipOval(
+                  pw.Row(
+                    children: [
+                      if (logo != null) ...[
+                        pw.Container(
+                          width: 40,
+                          height: 40,
+                          decoration: const pw.BoxDecoration(
+                            color: PdfColors.white,
+                            shape: pw.BoxShape.circle,
+                          ),
+                          alignment: pw.Alignment.center,
+                          child: pw.ClipOval(
                             child: pw.Image(
                               logo,
-                              width: 38,
-                              height: 38,
+                              width: 34,
+                              height: 34,
                               fit: pw.BoxFit.contain,
                             ),
-                          )
-                        : pw.Text(
-                            businessName.isEmpty
-                                ? 'B'
-                                : businessName[0].toUpperCase(),
-                            style: pw.TextStyle(
-                              fontSize: 18,
-                              fontWeight: pw.FontWeight.bold,
-                              color: accent,
-                            ),
-                          ),
-                  ),
-                  pw.SizedBox(width: 12),
-                  pw.Expanded(
-                    child: pw.Text(
-                      businessName.toUpperCase(),
-                      style: pw.TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.white,
-                      ),
-                    ),
-                  ),
-                  pw.Text(
-                    received ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER',
-                    style: pw.TextStyle(
-                      fontSize: 10.5,
-                      letterSpacing: 1.4,
-                      fontWeight: pw.FontWeight.bold,
-                      color: PdfColor.fromInt(0xFFB9C7D2),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // ── Title row: voucher no + status ──
-            pw.Padding(
-              padding: const pw.EdgeInsets.fromLTRB(26, 18, 26, 0),
-              child: pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(
-                          received ? 'Payment In' : 'Payment Out',
-                          style: pw.TextStyle(
-                            fontSize: 20,
-                            fontWeight: pw.FontWeight.bold,
-                            color: ink,
                           ),
                         ),
-                        pw.SizedBox(height: 3),
-                        pw.Text(
-                          'Voucher $voucher  ·  ${dateText()}',
-                          style: const pw.TextStyle(
-                            fontSize: 10.5,
-                            color: muted,
-                          ),
-                        ),
+                        pw.SizedBox(width: 11),
                       ],
-                    ),
+                      pw.Expanded(
+                        child: txt(
+                          businessName.toUpperCase(),
+                          16,
+                          PdfColors.white,
+                          bold: true,
+                          spacing: .3,
+                        ),
+                      ),
+                      pw.SizedBox(width: 10),
+                      txt(
+                        received ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER',
+                        9.5,
+                        const PdfColor.fromInt(0xFFB9C7D2),
+                        bold: true,
+                        spacing: 1.3,
+                      ),
+                    ],
                   ),
-                  badge(),
+                  if (companyContact.isNotEmpty) ...[
+                    pw.SizedBox(height: 5),
+                    for (final line in companyContact)
+                      txt(line, 9, const PdfColor.fromInt(0xFF9FB1BE)),
+                  ],
                 ],
               ),
             ),
 
-            // ── Party block ──
-            pw.Container(
-              margin: const pw.EdgeInsets.fromLTRB(26, 16, 26, 0),
-              padding: const pw.EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 10,
-              ),
-              decoration: pw.BoxDecoration(
-                color: soft,
-                borderRadius: pw.BorderRadius.circular(8),
-              ),
-              child: pw.Row(
-                children: [
-                  pw.Container(
-                    width: 30,
-                    height: 30,
-                    decoration: pw.BoxDecoration(
-                      color: PdfColors.white,
-                      shape: pw.BoxShape.circle,
-                      border: pw.Border.all(color: line),
-                    ),
-                    alignment: pw.Alignment.center,
-                    child: pw.Text(
-                      partyName.isEmpty ? 'P' : partyName[0].toUpperCase(),
-                      style: pw.TextStyle(
-                        fontSize: 13,
-                        fontWeight: pw.FontWeight.bold,
-                        color: accent,
-                      ),
-                    ),
-                  ),
-                  pw.SizedBox(width: 10),
-                  pw.Expanded(
-                    child: pw.Column(
+            pw.Expanded(
+              child: pw.Padding(
+                padding: const pw.EdgeInsets.fromLTRB(26, 16, 26, 0),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                  children: [
+                    // ── Title row ──
+                    pw.Row(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(
-                          received ? 'RECEIVED FROM' : 'PAID TO',
-                          style: pw.TextStyle(
-                            fontSize: 7.5,
-                            letterSpacing: 0.8,
-                            fontWeight: pw.FontWeight.bold,
-                            color: muted,
-                          ),
-                        ),
-                        pw.SizedBox(height: 2),
-                        pw.Text(
-                          partyName,
-                          style: pw.TextStyle(
-                            fontSize: 13,
-                            fontWeight: pw.FontWeight.bold,
-                            color: ink,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // ── Detail grid ──
-            pw.Container(
-              margin: const pw.EdgeInsets.fromLTRB(26, 12, 26, 0),
-              padding: const pw.EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 10,
-              ),
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(color: line),
-                borderRadius: pw.BorderRadius.circular(8),
-              ),
-              child: pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Expanded(child: meta('Reference', voucher)),
-                  pw.Expanded(child: meta('Payment method', method)),
-                  pw.Expanded(
-                    child: meta(
-                      balanceCents != null
-                          ? (received
-                              ? 'Balance receivable'
-                              : 'Balance payable')
-                          : 'Date',
-                      balanceCents != null
-                          ? 'Rs ${ledgerMoney(balanceCents.abs())}'
-                          : dateText(),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // ── Amount strip (cheque style) ──
-            pw.Container(
-              margin: const pw.EdgeInsets.fromLTRB(26, 12, 26, 0),
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(color: accentColor, width: 1.2),
-                borderRadius: pw.BorderRadius.circular(8),
-              ),
-              child: pw.Column(
-                children: [
-                  pw.Container(
-                    padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    decoration: pw.BoxDecoration(
-                      color: PdfColor.fromInt(
-                        received ? 0xFFE8F4F2 : 0xFFFAEDEB,
-                      ),
-                      borderRadius: const pw.BorderRadius.vertical(
-                        top: pw.Radius.circular(7),
-                      ),
-                    ),
-                    child: pw.Row(
                       children: [
                         pw.Expanded(
-                          child: pw.Text(
-                            received ? 'AMOUNT RECEIVED' : 'AMOUNT PAID',
-                            style: pw.TextStyle(
-                              fontSize: 8.5,
-                              letterSpacing: 1,
-                              fontWeight: pw.FontWeight.bold,
-                              color: accentColor,
-                            ),
+                          child: pw.Column(
+                            crossAxisAlignment: pw.CrossAxisAlignment.start,
+                            children: [
+                              txt(
+                                received ? 'Payment In' : 'Payment Out',
+                                20,
+                                ink,
+                                bold: true,
+                              ),
+                              pw.SizedBox(height: 3),
+                              txt(
+                                'Voucher $voucher  ·  ${dateText()}',
+                                10.5,
+                                muted,
+                              ),
+                            ],
                           ),
                         ),
-                        pw.Text(
-                          'Rs ${ledgerMoney(amountCents)}',
-                          style: pw.TextStyle(
-                            fontSize: 19,
-                            fontWeight: pw.FontWeight.bold,
+                        pw.Container(
+                          padding: const pw.EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: pw.BoxDecoration(
                             color: accentColor,
+                            borderRadius: pw.BorderRadius.circular(9),
+                          ),
+                          child: txt(
+                            received ? 'RECEIVED' : 'PAID',
+                            9,
+                            PdfColors.white,
+                            bold: true,
+                            spacing: 1.2,
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  pw.Container(
-                    width: double.infinity,
-                    padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
-                    ),
-                    child: pw.Text(
-                      'IN WORDS  ·  ${invoiceAmountWords(amountCents / 100)}',
-                      style: const pw.TextStyle(
-                        fontSize: 9.5,
-                        color: muted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
 
-            if (note.trim().isNotEmpty)
-              pw.Padding(
-                padding: const pw.EdgeInsets.fromLTRB(26, 10, 26, 0),
-                child: pw.Row(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      'NOTE',
-                      style: pw.TextStyle(
-                        fontSize: 7.5,
-                        letterSpacing: 0.8,
-                        fontWeight: pw.FontWeight.bold,
-                        color: muted,
+                    // ── Party block ──
+                    pw.Container(
+                      margin: const pw.EdgeInsets.only(top: 14),
+                      padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: pw.BoxDecoration(
+                        color: soft,
+                        borderRadius: pw.BorderRadius.circular(8),
+                      ),
+                      child: pw.Row(
+                        children: [
+                          pw.Container(
+                            width: 34,
+                            height: 34,
+                            decoration: pw.BoxDecoration(
+                              color: PdfColors.white,
+                              shape: pw.BoxShape.circle,
+                              border: pw.Border.all(color: line),
+                            ),
+                            alignment: pw.Alignment.center,
+                            child: txt(
+                              partyName.isEmpty
+                                  ? 'P'
+                                  : partyName[0].toUpperCase(),
+                              14,
+                              accentColor,
+                              bold: true,
+                            ),
+                          ),
+                          pw.SizedBox(width: 10),
+                          pw.Expanded(
+                            child: pw.Column(
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
+                              children: [
+                                txt(
+                                  received ? 'RECEIVED FROM' : 'PAID TO',
+                                  7.5,
+                                  muted,
+                                  bold: true,
+                                  spacing: .8,
+                                ),
+                                pw.SizedBox(height: 2),
+                                txt(partyName, 13, ink, bold: true),
+                                if (partyContact.isNotEmpty) ...[
+                                  pw.SizedBox(height: 1),
+                                  txt(partyContact, 9.5, muted),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    pw.SizedBox(width: 8),
-                    pw.Expanded(
-                      child: pw.Text(
-                        note.trim(),
-                        style: const pw.TextStyle(
-                          fontSize: 10,
-                          color: ink,
+
+                    // ── Payment detail grid ──
+                    pw.Container(
+                      margin: const pw.EdgeInsets.only(top: 10),
+                      padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: pw.BoxDecoration(
+                        border: pw.Border.all(color: line),
+                        borderRadius: pw.BorderRadius.circular(8),
+                      ),
+                      child: pw.Column(
+                        children: [
+                          pw.Row(
+                            crossAxisAlignment: pw.CrossAxisAlignment.start,
+                            children: [
+                              pw.Expanded(child: meta('Voucher no', voucher)),
+                              pw.Expanded(child: meta('Date', dateText())),
+                              pw.Expanded(child: meta('Method', method)),
+                            ],
+                          ),
+                          if (discountCents > 0 || balanceCents != null) ...[
+                            pw.SizedBox(height: 9),
+                            pw.Row(
+                              crossAxisAlignment: pw.CrossAxisAlignment.start,
+                              children: [
+                                pw.Expanded(
+                                  child: discountCents > 0
+                                      ? meta(
+                                          'Discount',
+                                          'Rs ${ledgerMoney(discountCents)}',
+                                        )
+                                      : pw.SizedBox(),
+                                ),
+                                pw.Expanded(
+                                  child: balanceCents != null
+                                      ? meta(
+                                          received
+                                              ? 'Balance receivable'
+                                              : 'Balance payable',
+                                          'Rs ${ledgerMoney(balanceCents.abs())}',
+                                        )
+                                      : pw.SizedBox(),
+                                ),
+                                pw.Expanded(child: pw.SizedBox()),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+
+                    // ── Amount strip (cheque style) ──
+                    pw.Container(
+                      margin: const pw.EdgeInsets.only(top: 10),
+                      decoration: pw.BoxDecoration(
+                        border: pw.Border.all(color: accentColor, width: 1.2),
+                        borderRadius: pw.BorderRadius.circular(8),
+                      ),
+                      child: pw.Column(
+                        children: [
+                          pw.Container(
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
+                            ),
+                            decoration: pw.BoxDecoration(
+                              color: tintColor,
+                              borderRadius: const pw.BorderRadius.vertical(
+                                top: pw.Radius.circular(7),
+                              ),
+                            ),
+                            child: pw.Row(
+                              children: [
+                                pw.Expanded(
+                                  child: txt(
+                                    received
+                                        ? 'AMOUNT RECEIVED'
+                                        : 'AMOUNT PAID',
+                                    8.5,
+                                    accentColor,
+                                    bold: true,
+                                    spacing: 1,
+                                  ),
+                                ),
+                                txt(
+                                  'Rs ${ledgerMoney(amountCents)}',
+                                  19,
+                                  accentColor,
+                                  bold: true,
+                                ),
+                              ],
+                            ),
+                          ),
+                          pw.Container(
+                            width: double.infinity,
+                            padding: const pw.EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            child: txt(
+                              'IN WORDS  ·  ${invoiceAmountWords(amountCents / 100)}',
+                              9.5,
+                              muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // ── Invoice allocations ──
+                    if (shown.isNotEmpty) ...[
+                      pw.SizedBox(height: 12),
+                      txt(
+                        'APPLIED TO INVOICES',
+                        8,
+                        muted,
+                        bold: true,
+                        spacing: 1,
+                      ),
+                      pw.SizedBox(height: 5),
+                      pw.Container(
+                        decoration: pw.BoxDecoration(
+                          border: pw.Border.all(color: line),
+                          borderRadius: pw.BorderRadius.circular(8),
                         ),
+                        child: pw.Column(
+                          children: [
+                            for (var i = 0; i < shown.length; i++)
+                              pw.Container(
+                                padding: const pw.EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 5,
+                                ),
+                                decoration: pw.BoxDecoration(
+                                  border:
+                                      i < shown.length - 1 ||
+                                          allocations.length > 1
+                                      ? pw.Border(
+                                          bottom: pw.BorderSide(
+                                            color: line,
+                                            width: .6,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                                child: pw.Row(
+                                  children: [
+                                    pw.Expanded(
+                                      child: txt(
+                                        '${shown[i]['invoiceNumber'] ?? shown[i]['saleId'] ?? ''}',
+                                        10,
+                                        ink,
+                                      ),
+                                    ),
+                                    txt(
+                                      'Rs ${ledgerMoney(((shown[i]['amount'] as num) * 100).round())}',
+                                      10,
+                                      ink,
+                                      bold: true,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (allocations.length > 1)
+                              pw.Container(
+                                padding: const pw.EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 5,
+                                ),
+                                color: soft,
+                                child: pw.Row(
+                                  children: [
+                                    pw.Expanded(
+                                      child: txt(
+                                        extraAllocations > 0
+                                            ? 'Total applied (+$extraAllocations more)'
+                                            : 'Total applied',
+                                        9.5,
+                                        muted,
+                                        bold: true,
+                                      ),
+                                    ),
+                                    txt(
+                                      'Rs ${ledgerMoney((linkedTotal * 100).round())}',
+                                      9.5,
+                                      ink,
+                                      bold: true,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    // ── Note ──
+                    if (note.trim().isNotEmpty) ...[
+                      pw.SizedBox(height: 10),
+                      pw.Row(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          txt('NOTE', 7.5, muted, bold: true, spacing: .8),
+                          pw.SizedBox(width: 8),
+                          pw.Expanded(
+                            child: txt(note.trim(), 10, ink, wrap: true),
+                          ),
+                        ],
+                      ),
+                    ],
+
+                    // ── Signatures ──
+                    pw.SizedBox(height: 26),
+                    pw.Row(
+                      children: [
+                        pw.Expanded(
+                          child: pw.Column(
+                            children: [
+                              pw.Container(height: .8, color: line),
+                              pw.SizedBox(height: 3),
+                              txt(
+                                received ? 'Received by' : 'Paid by',
+                                8.5,
+                                muted,
+                              ),
+                            ],
+                          ),
+                        ),
+                        pw.SizedBox(width: 60),
+                        pw.Expanded(
+                          child: pw.Column(
+                            children: [
+                              pw.Container(height: .8, color: line),
+                              pw.SizedBox(height: 3),
+                              txt('Authorized signature', 8.5, muted),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    pw.Spacer(),
+
+                    // ── Footer ──
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.only(bottom: 8),
+                      child: pw.Row(
+                        children: [
+                          pw.Expanded(
+                            child: txt(
+                              received
+                                  ? 'Thank you for your payment.'
+                                  : 'Payment recorded successfully.',
+                              9.5,
+                              muted,
+                            ),
+                          ),
+                          if (companyPhone.isNotEmpty)
+                            txt(companyPhone, 9.5, ink, bold: true),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
-
-            pw.Spacer(),
-
-            // ── Footer ──
-            pw.Padding(
-              padding: const pw.EdgeInsets.fromLTRB(26, 0, 26, 8),
-              child: pw.Row(
-                children: [
-                  pw.Expanded(
-                    child: pw.Text(
-                      received
-                          ? 'Thank you for your payment.'
-                          : 'Payment recorded successfully.',
-                      style: const pw.TextStyle(
-                        fontSize: 9.5,
-                        color: muted,
-                      ),
-                    ),
-                  ),
-                  pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.end,
-                    children: [
-                      pw.Text(
-                        'SENT VIA',
-                        style: pw.TextStyle(
-                          fontSize: 7,
-                          letterSpacing: 0.8,
-                          fontWeight: pw.FontWeight.bold,
-                          color: muted,
-                        ),
-                      ),
-                      pw.SizedBox(height: 2),
-                      if (bisonsLogo != null)
-                        pw.Image(bisonsLogo, height: 20, fit: pw.BoxFit.contain)
-                      else
-                        pw.Text(
-                          'BisonsTechs',
-                          style: pw.TextStyle(
-                            fontSize: 10,
-                            fontWeight: pw.FontWeight.bold,
-                            color: accent,
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
             ),
-            pw.Container(height: 6, color: accentColor),
+            pw.Container(height: 5, color: accentColor),
           ],
         ),
       ),

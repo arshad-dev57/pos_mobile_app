@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:bisonstechs_pos_mobile/services/classic_sale_invoice.dart';
 import 'package:bisonstechs_pos_mobile/services/invoice_share_service.dart';
 import 'package:bisonstechs_pos_mobile/services/sale_print_service.dart';
@@ -122,7 +123,7 @@ void main() {
     );
     expect(calls.single.arguments['phone'], '923001234567');
     final file = File(calls.single.arguments['paths'].single);
-    expect(file.path, endsWith('Sample Customer.pdf'));
+    expect(file.path, endsWith('Sample Customer - Sale.pdf'));
     expect(await file.readAsBytes(), pdf);
     await InvoiceShareService.share(
       pdf,
@@ -166,7 +167,7 @@ void main() {
       messenger.setMockMethodCallHandler(printing, (call) async {
         expect(call.arguments['doc'], pdf);
         final job = call.arguments['job'];
-        for (final gray in [0, 255]) {
+        for (final alpha in [0, 255]) {
           await messenger.handlePlatformMessage(
             printing.name,
             printing.codec.encodeMethodCall(
@@ -174,7 +175,7 @@ void main() {
                 'job': job,
                 'width': 1,
                 'height': 1,
-                'image': Uint8List.fromList([gray, gray, gray, 255]),
+                'image': Uint8List.fromList([0, 0, 0, alpha]),
               }),
             ),
             null,
@@ -199,22 +200,27 @@ void main() {
         'INV/77',
         Rect.zero,
         format: InvoiceShareFormat.image,
+        partyName: sale.customerName,
+        documentType: 'Quotation',
       );
       final args = calls.single.arguments;
       expect(args['mimeTypes'], ['image/png', 'image/png']);
       final files = List<String>.from(args['paths']);
       for (var i = 0; i < files.length; i++) {
-        expect(files[i], endsWith('Invoice-INV_77-${i + 1}.png'));
-        expect((await File(files[i]).readAsBytes()).take(8), [
-          137,
-          80,
-          78,
-          71,
-          13,
-          10,
-          26,
-          10,
-        ]);
+        expect(files[i], endsWith('Sample Customer - Quotation-${i + 1}.png'));
+        final bytes = await File(files[i]).readAsBytes();
+        final codec = await ui.instantiateImageCodec(bytes);
+        final frame = await codec.getNextFrame();
+        final pixels = await frame.image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        expect(
+          pixels!.buffer.asUint8List(),
+          i == 0 ? [255, 255, 255, 255] : [0, 0, 0, 255],
+        );
+        frame.image.dispose();
+        codec.dispose();
+        expect(bytes.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
       }
     },
   );

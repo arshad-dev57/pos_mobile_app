@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/database/local_db.dart';
 import '../services/party_statement.dart';
 import '../services/payment_receipt.dart';
+import '../services/receipt_service.dart';
 import '../services/pos_data_service.dart';
 import '../services/sale_branding.dart';
 import 'document_preview_screen.dart';
@@ -125,9 +126,7 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
     final disc = (edit['discount'] as num?)?.toDouble() ?? 0;
     discount.text = disc > 0 ? disc.toStringAsFixed(2) : '';
     final d = edit['date'];
-    paymentDate = d is DateTime
-        ? d
-        : DateTime.tryParse('$d') ?? DateTime.now();
+    paymentDate = d is DateTime ? d : DateTime.tryParse('$d') ?? DateTime.now();
     _loadEditStatement();
   }
 
@@ -221,7 +220,9 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
           final party = '${r['party'] ?? ''}'.trim().toLowerCase();
           if (party.isEmpty) continue;
           final amount =
-              double.tryParse('${r['amount'] ?? r['debit'] ?? r['credit'] ?? 0}') ??
+              double.tryParse(
+                '${r['amount'] ?? r['debit'] ?? r['credit'] ?? 0}',
+              ) ??
               0;
           final credit = double.tryParse('${r['credit'] ?? 0}') ?? 0;
           byName[party] =
@@ -349,10 +350,8 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
     setState(() => _allocations = result);
   }
 
-  double get _linkedTotal => _allocations.fold(
-    0.0,
-    (s, a) => s + (a['amount'] as num).toDouble(),
-  );
+  double get _linkedTotal =>
+      _allocations.fold(0.0, (s, a) => s + (a['amount'] as num).toDouble());
 
   // Prepares the receipt data (no context needed) for the post-save preview.
   Future<Map<String, Object?>> _receiptData(
@@ -361,6 +360,10 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
   ) async {
     final settings = await PosDataService.instance.getPosSettings();
     final branding = await SaleBranding.load();
+    final receiptSettings = await PosDataService.instance.getReceiptSettings();
+    final company = ReceiptTemplate.fromMap(
+      receiptSettings,
+    ).resolvedWithCompany();
     final cents = (value * 100).round();
     final text = paymentReceiptMessage(
       settings,
@@ -369,11 +372,19 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
       partyName: partyName,
       businessName: branding.name,
     );
+    final party = _stmt?.data['party'] is Map
+        ? _stmt!.data['party'] as Map
+        : const {};
     return {
       'cents': cents,
       'text': text,
       'branding': branding,
-      'phone': '${_stmt?.data['party']?['phone'] ?? ''}',
+      'company': company,
+      'phone': '${party['phone'] ?? ''}',
+      'partyContact': [
+        party['phone'],
+        party['email'],
+      ].where((x) => x != null && '$x'.trim().isNotEmpty).join('  ·  '),
     };
   }
 
@@ -386,21 +397,32 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
     final ref = 'Pay-${paymentId.split('-').first.toUpperCase()}';
     return DocumentPreviewScreen(
       reference: ref,
+      partyName: partyName,
+      documentType: isCustomer ? 'Payment In' : 'Payment Out',
       title: isCustomer ? 'Payment In receipt' : 'Payment Out receipt',
       shareText: '${d['text'] ?? ''}',
       whatsappPhone: '${d['phone'] ?? ''}',
-      loadPdf: () => buildPaymentReceiptPdf(
-        received: isCustomer,
-        businessName: branding.name,
-        partyName: partyName,
-        voucher: ref,
-        method: method,
-        amountCents: cents,
-        date: paymentDate,
-        balanceCents: due - cents,
-        note: note.text.trim(),
-        logo: branding.logo,
-      ),
+      loadPdf: () {
+        final company = d['company'] as ReceiptTemplate;
+        return buildPaymentReceiptPdf(
+          received: isCustomer,
+          businessName: branding.name,
+          partyName: partyName,
+          voucher: ref,
+          method: method,
+          amountCents: cents,
+          date: paymentDate,
+          balanceCents: due - cents,
+          note: note.text.trim(),
+          logo: branding.logo,
+          companyAddress: company.storeAddress,
+          companyPhone: company.phone,
+          companyEmail: company.email,
+          partyContact: '${d['partyContact'] ?? ''}',
+          discountCents: (_discountValue * 100).round(),
+          allocations: _allocations,
+        );
+      },
     );
   }
 
@@ -408,10 +430,9 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
     if (busy || !form.currentState!.validate()) return;
     final stmt = _stmt;
     final pid = _selectedId;
-    final partyName =
-        (stmt?.name ?? '').trim().isNotEmpty
-            ? stmt!.name
-            : partyCtrl.text.trim();
+    final partyName = (stmt?.name ?? '').trim().isNotEmpty
+        ? stmt!.name
+        : partyCtrl.text.trim();
     if (pid.isEmpty || (!_editMode && stmt == null) || partyName.isEmpty) {
       _toast('Select ${isCustomer ? 'a customer' : 'a supplier'} first');
       return;
@@ -431,8 +452,7 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
           method: method,
           note: note.text.trim(),
           paymentDate: paymentDate,
-          billingName:
-              billing.text.trim().isEmpty ? null : billing.text.trim(),
+          billingName: billing.text.trim().isEmpty ? null : billing.text.trim(),
           discount: disc,
         );
         if (!mounted) return;
@@ -516,8 +536,6 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
   }
-
-
 
   Future<void> _pickDate() async {
     final date = await showDatePicker(
@@ -644,314 +662,316 @@ class _PartyPaymentScreenState extends State<PartyPaymentScreen> {
                     : isCustomer
                     ? 'Payment-In'
                     : 'Payment-Out',
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               shape: const Border(bottom: BorderSide(color: Color(0xffdddddd))),
             ),
       bottomNavigationBar: _bottomBar(),
       body: Form(
-          key: form,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Receipt / Date / Time strip
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: IntrinsicHeight(
-                    child: Row(
-                      children: [
-                        _headerCell(
-                          'Receipt No.',
-                          '${paymentDate.year}   ${widget.sale?['reference'] ?? '-'}',
-                        ),
-                        const VerticalDivider(width: 1),
-                        _headerCell('Date', date, onTap: _pickDate),
-                        const VerticalDivider(width: 1),
-                        _headerCell('Time', time, onTap: _pickTime),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 9),
-                // Party fields
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
-                  child: Column(
-                    children: [
-                      if (_stmt != null || _editMode)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              'Balance Due: $currency ${ledgerMoney(due > 0 ? due : 0)}',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xffd32f2f),
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (_pickMode && !_editMode) ...[
-                        TextFormField(
-                          controller: partyCtrl,
-                          focusNode: partyFocus,
-                          textCapitalization: TextCapitalization.words,
-                          onTap: () => setState(() {
-                            _query = partyCtrl.text;
-                            _showList = true;
-                          }),
-                          onChanged: (v) => setState(() {
-                            _query = v;
-                            _showList = true;
-                            _partyId = null;
-                            _loaded = null;
-                            paidHere = 0;
-                          }),
-                          style: const TextStyle(fontSize: 14),
-                          decoration: _outlined(
-                            isCustomer ? 'Customer Name *' : 'Supplier Name *',
-                          ).copyWith(
-                            hintText: 'Search & select',
-                            suffixIcon: _partyBusy
-                                ? const Padding(
-                                    padding: EdgeInsets.all(12),
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    ),
-                                  )
-                                : const Icon(
-                                    Icons.search,
-                                    color: _grey,
-                                    size: 20,
-                                  ),
-                          ),
-                        ),
-                        if (_showList) _partyList(),
-                      ] else
-                        TextFormField(
-                          controller: _editMode ? partyCtrl : null,
-                          initialValue: _editMode ? null : (s?.name ?? ''),
-                          readOnly: true,
-                          style: const TextStyle(fontSize: 14),
-                          decoration: _outlined(
-                            isCustomer ? 'Customer Name *' : 'Supplier Name *',
-                          ),
-                        ),
-                      const SizedBox(height: 20),
-                      TextFormField(
-                        controller: billing,
-                        style: const TextStyle(fontSize: 14),
-                        decoration: _outlined(
-                          null,
-                          hint: 'Billing Name(Optional)',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // Amounts with zigzag edge
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
-                  child: Column(
-                    children: [
-                      _amountRow(
-                        'Discount Amount',
-                        _dotted(
-                          currency,
-                          TextFormField(
-                            controller: discount,
-                            textAlign: TextAlign.right,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            style: const TextStyle(fontSize: 14),
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              filled: false,
-                              contentPadding: EdgeInsets.zero,
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              errorMaxLines: 2,
-                              hintText: '0.00',
-                            ),
-                            validator: _validateDiscount,
-                            onChanged: (_) => setState(() {}),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      _amountRow(
-                        isCustomer ? 'Received' : 'Paid',
-                        _dotted(
-                          currency,
-                          TextFormField(
-                            controller: amount,
-                            textAlign: TextAlign.right,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            style: const TextStyle(fontSize: 14),
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              filled: false,
-                              contentPadding: EdgeInsets.zero,
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              errorMaxLines: 2,
-                            ),
-                            validator: _validateAmount,
-                            onChanged: (_) => setState(() {}),
-                          ),
-                          color: _blue,
-                        ),
-                      ),
-                      if (isCustomer && !_editMode)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            style: TextButton.styleFrom(
-                              foregroundColor: _blue,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 2,
-                              ),
-                              minimumSize: Size.zero,
-                              tapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: busy ? null : _linkInvoices,
-                            icon: const Icon(Icons.link, size: 15),
-                            label: Text(
-                              _allocations.isEmpty
-                                  ? 'Link'
-                                  : 'Linked · ${_allocations.length} ${_allocations.length == 1 ? 'invoice' : 'invoices'} · Rs ${_linkedTotal.toStringAsFixed(2)}',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 10),
-                      _amountRow(
-                        'Total',
-                        _dotted(
-                          currency,
-                          Text(
-                            ((double.tryParse(amount.text.trim()) ?? 0) +
-                                    _discountValue)
-                                .toStringAsFixed(2),
-                            textAlign: TextAlign.right,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(
-                  height: 8,
-                  child: CustomPaint(painter: _ZigZagPainter()),
-                ),
-                const SizedBox(height: 9),
-                // Payment type
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Text(
-                            'Payment Type',
-                            style: TextStyle(color: _grey, fontSize: 12.5),
-                          ),
-                          const Spacer(),
-                          Container(
-                            width: 20,
-                            height: 13,
-                            color: const Color(0xff2e9e4f),
-                            child: const Icon(
-                              Icons.currency_rupee,
-                              size: 10,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              value: method,
-                              style: const TextStyle(
-                                color: _text,
-                                fontSize: 13,
-                              ),
-                              items: [
-                                for (final m in methods)
-                                  DropdownMenuItem(value: m, child: Text(m)),
-                              ],
-                              onChanged: (v) =>
-                                  setState(() => method = v ?? 'Cash'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      TextButton.icon(
-                        onPressed: _addMethod,
-                        style: TextButton.styleFrom(
-                          foregroundColor: _blue,
-                          padding: EdgeInsets.zero,
-                        ),
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('Add Payment Type'),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 9),
-                // Description + image
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
+        key: form,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Receipt / Date / Time strip
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: IntrinsicHeight(
                   child: Row(
                     children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 64,
-                          child: TextFormField(
-                            controller: note,
-                            expands: true,
-                            maxLines: null,
-                            textAlignVertical: TextAlignVertical.top,
-                            style: const TextStyle(fontSize: 13),
-                            decoration: _outlined(
-                              'Description',
-                              hint: 'Add Note',
+                      _headerCell(
+                        'Receipt No.',
+                        '${paymentDate.year}   ${widget.sale?['reference'] ?? '-'}',
+                      ),
+                      const VerticalDivider(width: 1),
+                      _headerCell('Date', date, onTap: _pickDate),
+                      const VerticalDivider(width: 1),
+                      _headerCell('Time', time, onTap: _pickTime),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 9),
+              // Party fields
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
+                child: Column(
+                  children: [
+                    if (_stmt != null || _editMode)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'Balance Due: $currency ${ledgerMoney(due > 0 ? due : 0)}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xffd32f2f),
                             ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                    if (_pickMode && !_editMode) ...[
+                      TextFormField(
+                        controller: partyCtrl,
+                        focusNode: partyFocus,
+                        textCapitalization: TextCapitalization.words,
+                        onTap: () => setState(() {
+                          _query = partyCtrl.text;
+                          _showList = true;
+                        }),
+                        onChanged: (v) => setState(() {
+                          _query = v;
+                          _showList = true;
+                          _partyId = null;
+                          _loaded = null;
+                          paidHere = 0;
+                        }),
+                        style: const TextStyle(fontSize: 14),
+                        decoration:
+                            _outlined(
+                              isCustomer
+                                  ? 'Customer Name *'
+                                  : 'Supplier Name *',
+                            ).copyWith(
+                              hintText: 'Search & select',
+                              suffixIcon: _partyBusy
+                                  ? const Padding(
+                                      padding: EdgeInsets.all(12),
+                                      child: SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.search,
+                                      color: _grey,
+                                      size: 20,
+                                    ),
+                            ),
+                      ),
+                      if (_showList) _partyList(),
+                    ] else
+                      TextFormField(
+                        controller: _editMode ? partyCtrl : null,
+                        initialValue: _editMode ? null : (s?.name ?? ''),
+                        readOnly: true,
+                        style: const TextStyle(fontSize: 14),
+                        decoration: _outlined(
+                          isCustomer ? 'Customer Name *' : 'Supplier Name *',
+                        ),
+                      ),
+                    const SizedBox(height: 20),
+                    TextFormField(
+                      controller: billing,
+                      style: const TextStyle(fontSize: 14),
+                      decoration: _outlined(
+                        null,
+                        hint: 'Billing Name(Optional)',
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              // Amounts with zigzag edge
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+                child: Column(
+                  children: [
+                    _amountRow(
+                      'Discount Amount',
+                      _dotted(
+                        currency,
+                        TextFormField(
+                          controller: discount,
+                          textAlign: TextAlign.right,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          style: const TextStyle(fontSize: 14),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            filled: false,
+                            contentPadding: EdgeInsets.zero,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            errorMaxLines: 2,
+                            hintText: '0.00',
+                          ),
+                          validator: _validateDiscount,
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    _amountRow(
+                      isCustomer ? 'Received' : 'Paid',
+                      _dotted(
+                        currency,
+                        TextFormField(
+                          controller: amount,
+                          textAlign: TextAlign.right,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          style: const TextStyle(fontSize: 14),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            filled: false,
+                            contentPadding: EdgeInsets.zero,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            errorMaxLines: 2,
+                          ),
+                          validator: _validateAmount,
+                          onChanged: (_) => setState(() {}),
+                        ),
+                        color: _blue,
+                      ),
+                    ),
+                    if (isCustomer && !_editMode)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: _blue,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: busy ? null : _linkInvoices,
+                          icon: const Icon(Icons.link, size: 15),
+                          label: Text(
+                            _allocations.isEmpty
+                                ? 'Link'
+                                : 'Linked · ${_allocations.length} ${_allocations.length == 1 ? 'invoice' : 'invoices'} · Rs ${_linkedTotal.toStringAsFixed(2)}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    _amountRow(
+                      'Total',
+                      _dotted(
+                        currency,
+                        Text(
+                          ((double.tryParse(amount.text.trim()) ?? 0) +
+                                  _discountValue)
+                              .toStringAsFixed(2),
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(
+                height: 8,
+                child: CustomPaint(painter: _ZigZagPainter()),
+              ),
+              const SizedBox(height: 9),
+              // Payment type
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          'Payment Type',
+                          style: TextStyle(color: _grey, fontSize: 12.5),
+                        ),
+                        const Spacer(),
+                        Container(
+                          width: 20,
+                          height: 13,
+                          color: const Color(0xff2e9e4f),
+                          child: const Icon(
+                            Icons.currency_rupee,
+                            size: 10,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: method,
+                            style: const TextStyle(color: _text, fontSize: 13),
+                            items: [
+                              for (final m in methods)
+                                DropdownMenuItem(value: m, child: Text(m)),
+                            ],
+                            onChanged: (v) =>
+                                setState(() => method = v ?? 'Cash'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    TextButton.icon(
+                      onPressed: _addMethod,
+                      style: TextButton.styleFrom(
+                        foregroundColor: _blue,
+                        padding: EdgeInsets.zero,
+                      ),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Add Payment Type'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 9),
+              // Description + image
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 64,
+                        child: TextFormField(
+                          controller: note,
+                          expands: true,
+                          maxLines: null,
+                          textAlignVertical: TextAlignVertical.top,
+                          style: const TextStyle(fontSize: 13),
+                          decoration: _outlined(
+                            'Description',
+                            hint: 'Add Note',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
+      ),
     );
 
     if (widget.embedded) return scaffold;

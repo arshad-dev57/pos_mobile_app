@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:bisonstechs_pos_mobile/services/payment_reminder.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bisonstechs_pos_mobile/services/party_statement.dart';
 
@@ -44,6 +46,36 @@ void main() {
     expect(s.rows.single['balance'], 10500);
     expect(s.closing, 10500);
   });
+  test(
+    'Reminder card renders and optional template fields stay optional',
+    () async {
+      final reminder = PaymentReminder.fromSettings({
+        'paymentReminder': {
+          'bankName': 'Example Bank',
+          'message': '{party} owes {amount}.\n{paymentDetails}\n{note}',
+        },
+      });
+      expect(
+        reminder.message(
+          amount: 'Rs 100',
+          businessName: 'Shop',
+          party: 'Example Customer',
+        ),
+        'Example Customer owes Rs 100.\nBank: Example Bank',
+      );
+      final bytes = await buildPaymentReminderPdf(
+        businessName: 'UNICS PRODUCTS',
+        businessEmail: 'info@unicsproducts.com',
+        partyName: 'Sample Customer',
+        amount: 1250000,
+        date: DateTime(2027, 1, 2),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      const file = String.fromEnvironment('REMINDER_PDF_OUTPUT');
+      if (file.isNotEmpty) await File(file).writeAsBytes(bytes);
+    },
+  );
+
   test('Supplier credits increase payable and debits reduce it', () {
     final s = PartyStatement({
       ...data,

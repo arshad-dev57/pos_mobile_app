@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import '../core/database/local_db.dart';
+import '../core/utils/product_uom.dart';
 import '../core/database/master_sqlite_db.dart';
 import 'pos_api_service.dart';
 
@@ -102,7 +103,7 @@ class MasterSyncService extends ChangeNotifier {
   final received = <String, int>{};
 
   Future<void> _pullProductsFromCloud(String token) async {
-    const key = 'catalog_versions_product_status_v1';
+    const key = 'catalog_versions_product_units_v2';
     final db = MasterSqliteDb.instance;
     final company = db.catalogCompany;
     final api = PosApiService.instance;
@@ -111,9 +112,9 @@ class MasterSyncService extends ChangeNotifier {
     }
 
     received.clear();
-    final res = await api.checkCatalog(token, {
-      'cursor': await db.getSyncMeta(key),
-    });
+    final cursor = await db.getSyncMeta(key);
+    checkScope();
+    final res = await api.checkCatalog(token, {'cursor': cursor});
     checkScope();
     final data = res.data;
     if (!res.success || data is! Map || data['nextCursor'] is! String) {
@@ -126,6 +127,8 @@ class MasterSyncService extends ChangeNotifier {
       'customers',
       'suppliers',
     ]) {
+      // Older caches can have the current timestamp but only a fallback unit.
+      final reloadUnits = table == 'products' && cursor == null;
       final versions = data['changes'][table] as List;
       if (versions.isEmpty) continue;
       final suppliers = <String, Map<String, dynamic>>{};
@@ -140,7 +143,9 @@ class MasterSyncService extends ChangeNotifier {
           if (stamp?.millisecondsSinceEpoch != v[1]) missing[v[0]] = v[0];
         }
       } else {
-        missing.addAll(await db.catalogChanges(table, versions));
+        missing.addAll(
+          await db.catalogChanges(table, versions, reloadUnits: reloadUnits),
+        );
       }
       final ids = missing.keys.toList();
       for (var start = 0; start < ids.length; start += 200) {
@@ -162,6 +167,7 @@ class MasterSyncService extends ChangeNotifier {
           final active = await db.catalogChanges(
             table,
             versions.where((v) => cloud.containsKey(v[0])).toList(),
+            reloadUnits: reloadUnits,
           );
           batch.removeWhere((id) => !active.containsKey(id));
         }
@@ -179,7 +185,21 @@ class MasterSyncService extends ChangeNotifier {
         } else if (table == 'subcategories') {
           await db.upsertSubcategories(rows);
         } else if (table == 'products') {
-          await db.upsertProducts(rows.map((r) => mapLiveProduct(r)!).toList());
+          final products = rows.map((r) => mapLiveProduct(r)!).toList();
+          if (reloadUnits) {
+            final changed = await db.catalogChanges(
+              table,
+              versions.where((v) => cloud.containsKey(v[0])).toList(),
+            );
+            checkScope();
+            final changedIds = changed.values.toSet();
+            await db.reloadProductUnits(
+              products.where((p) => !changedIds.contains(p['id'])).toList(),
+            );
+            checkScope();
+            products.removeWhere((p) => !changedIds.contains(p['id']));
+          }
+          await db.upsertProducts(products);
           _syncedProductsCount += rows.length;
           notifyListeners();
         } else if (table == 'customers') {
@@ -274,11 +294,33 @@ Map<String, dynamic>? mapLiveProduct(
       p['stockQuantity'] ??
       0;
   final stockNum = double.tryParse('$stock') ?? 0;
-  final stockUnit = (p['stockUnitName'] ?? p['stockUnit'] ?? p['unit'] ?? 'Pcs')
-      .toString();
-  final salesUnit =
-      (p['salesUnitName'] ?? p['salesUnit'] ?? p['unitName'] ?? stockUnit)
-          .toString();
+  final units = configuredProductUnits(p);
+  final base = units.where((u) => u['isBase'] == true).firstOrNull;
+  final sale = units
+      .where((u) => u['isDefaultSale'] == true && u['allowSale'] != false)
+      .firstOrNull;
+  String firstName(List<dynamic> candidates) => candidates
+      .whereType<String>()
+      .map((v) => v.trim())
+      .firstWhere((v) => v.isNotEmpty, orElse: () => 'Pcs');
+  final stockUnit = firstName([
+    base?['unitName'],
+    p['stockUnitName'],
+    p['stockUnit'],
+    p['unit'],
+  ]);
+  final salesUnit = firstName([
+    sale?['unitName'],
+    p['salesUnitName'],
+    p['salesUnit'],
+    p['unitName'],
+    stockUnit,
+  ]);
+  final saleFactor =
+      sale?['conversionFactor'] ??
+      p['salesConversionFactor'] ??
+      p['conversionFactor'] ??
+      1;
   final image =
       (p['mainImage'] ??
               p['image'] ??
@@ -310,16 +352,15 @@ Map<String, dynamic>? mapLiveProduct(
     'availableStock': p['availableStock'] ?? stockNum,
     'companyStock': p['companyStock'] ?? p['currentStock'] ?? stockNum,
     'stockQuantity': stockNum,
-    'stockUnitName': stockUnit.isEmpty ? 'Pcs' : stockUnit,
-    'stockUnit': stockUnit.isEmpty ? 'Pcs' : stockUnit,
+    'stockUnitName': stockUnit,
+    'stockUnit': stockUnit,
     'purchaseUnitName':
         (p['purchaseUnitName'] ?? p['purchaseUnit'] ?? stockUnit).toString(),
-    'salesUnitName': salesUnit.isEmpty ? stockUnit : salesUnit,
-    'salesUnit': salesUnit.isEmpty ? stockUnit : salesUnit,
+    'salesUnitName': salesUnit,
+    'salesUnit': salesUnit,
     'purchaseConversionFactor': p['purchaseConversionFactor'] ?? 1,
-    'salesConversionFactor': p['salesConversionFactor'] ?? 1,
-    'conversionFactor':
-        p['salesConversionFactor'] ?? p['conversionFactor'] ?? 1,
+    'salesConversionFactor': saleFactor,
+    'conversionFactor': saleFactor,
     'allowFractionalQty': p['allowFractionalQty'] == true,
     'trackInventory': p['trackInventory'] != false,
     'showInPos': p['showInPos'] != false,

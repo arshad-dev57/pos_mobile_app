@@ -31,6 +31,8 @@ class PartyStatement {
   final DateTime? start, end;
   String get period => start == null
       ? 'All dates'
+      : start == end
+      ? ledgerDate(start!.toIso8601String())
       : '${ledgerDate(start!.toIso8601String())} – ${ledgerDate(end!.toIso8601String())}';
 
   PartyStatement(this.data, {this.start, this.end}) {

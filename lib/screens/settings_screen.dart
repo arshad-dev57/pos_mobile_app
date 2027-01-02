@@ -1,5 +1,6 @@
 import 'loyalty_settings_screen.dart';
 import '../services/receipt_service.dart';
+import '../services/payment_reminder.dart';
 import 'dart:async';
 import 'estimates_screen.dart';
 import '../widgets/pos_section_page.dart';
@@ -115,6 +116,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _paperSize = 'A4';
   Map _reportFields={};
   bool _enableWhatsApp = false;
+  final _remMessageCtrl = TextEditingController(text: PaymentReminder.defaultTemplate);
   final _remBankCtrl = TextEditingController();
   final _remAccountCtrl = TextEditingController();
   final _remHolderCtrl = TextEditingController();
@@ -191,6 +193,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _reportFields=pos['reportFields'] as Map? ?? {};
       _paperSize = pos['reportPaperSize'] == 'A5' ? 'A5' : 'A4';
       _allowNegativeStock = PosStockPolicy.fromSettings(pos).allowNegative;
+      _remMessageCtrl.text = PaymentReminder.fromSettings(pos).template;
       final rem = pos['paymentReminder'];
       if (rem is Map) {
         _remBankCtrl.text = '${rem['bankName'] ?? ''}';
@@ -546,6 +549,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _backupTime3Ctrl,
       _oauthIdCtrl,
       _oauthSecretCtrl,
+      _remMessageCtrl, _remBankCtrl, _remAccountCtrl, _remHolderCtrl, _remEasypaisaCtrl, _remNoteCtrl,
     ]) {
       c.dispose();
     }
@@ -1428,9 +1432,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
           tagColor: SetColors.blue,
           tagBg: SetColors.blueBg,
           subtitle:
-              'Bank details sent with the ledger "Send Reminder" WhatsApp message.',
+              'Edit the WhatsApp message sent with a payment reminder.',
           children: [
             if (_savingReminder) const LinearProgressIndicator(),
+            TextField(
+              controller: _remMessageCtrl,
+              minLines: 4,
+              maxLines: 8,
+              maxLength: 2000,
+              decoration: const InputDecoration(
+                labelText: 'Reminder message',
+                helperText: 'Available fields: {party}, {amount}, {business}, {paymentDetails}, {note}',
+                helperMaxLines: 3,
+                border: OutlineInputBorder(),
+              ),
+            ),
             _grid([
               _input('Bank name', _remBankCtrl,
                   onChanged: (_) => setState(() {})),
@@ -1502,12 +1518,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _savePaymentReminder() async {
+    if (_remMessageCtrl.text.trim().isEmpty) {
+      _toast('Enter a reminder message.', isError: true);
+      return;
+    }
     setState(() => _savingReminder = true);
     await _handleSetting(() async {
       await PrintPreferenceService.instance.documents(
         AuthController.instance.session?.accessToken ?? '',
         field: 'paymentReminder',
         value: {
+          'message': _remMessageCtrl.text.trim(),
           'bankName': _remBankCtrl.text.trim(),
           'accountNo': _remAccountCtrl.text.trim(),
           'accountHolder': _remHolderCtrl.text.trim(),

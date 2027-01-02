@@ -16,6 +16,7 @@ import '../core/utils/business_day.dart';
 import '../core/utils/customer_credit.dart';
 import '../models/auth_models.dart';
 import 'master_sync_service.dart';
+import '../core/utils/product_uom.dart';
 import 'pos_api_service.dart';
 import 'stock_alert_service.dart';
 
@@ -121,6 +122,94 @@ class PosDataService {
               )
               .toList()
         : cached;
+  }
+
+  /// A sale line uses current cloud units and prices but the device's stock
+  /// balance, which may already include local transactions.
+  Future<({Map<String, dynamic> product, bool offline})> saleItemUnits(
+    Map<String, dynamic> local,
+  ) async {
+    final company = _api.activeCompanyId;
+    final token = await _token();
+    if (company != _api.activeCompanyId) throw StateError('Company changed.');
+    if (token.isEmpty ||
+        local['syncStatus'] == 'LOCAL' ||
+        local['id'] == 'custom') {
+      return (product: local, offline: token.isEmpty);
+    }
+    final ids = {
+      for (final key in ['id', 'syncId'])
+        if (local[key] is String && local[key].isNotEmpty) local[key] as String,
+    };
+    final result = await _api.checkCatalog(token, {
+      'table': 'products',
+      'ids': ids.toList(),
+      'includeSyncIds': true,
+    }, timeout: const Duration(seconds: 6));
+    if (company != _api.activeCompanyId) throw StateError('Company changed.');
+    if (!result.success) {
+      if (result.status == null) return (product: local, offline: true);
+      throw StateError(result.message);
+    }
+    final rows = result.data;
+    if (rows is! List) throw StateError('Could not read item units.');
+    final cloud =
+        rows
+            .whereType<Map>()
+            .where((r) => r['id'] == local['id'])
+            .firstOrNull ??
+        rows
+            .whereType<Map>()
+            .where((r) => r['id'] == local['syncId'])
+            .firstOrNull ??
+        rows
+            .whereType<Map>()
+            .where((r) => ids.contains(r['syncId']))
+            .firstOrNull;
+    if (cloud == null) {
+      if (local['id'].toString().startsWith('local-prod-') &&
+          local['syncStatus'] == 'PENDING') {
+        return (product: local, offline: false);
+      }
+      throw StateError('Item is no longer in the cloud catalog.');
+    }
+    if (cloud['isDeleted'] == true ||
+        cloud['isActive'] == false ||
+        cloud['showInPos'] == false) {
+      throw StateError('Item is unavailable for sale.');
+    }
+    final live = mapLiveProduct(Map<String, dynamic>.from(cloud))!;
+    final units = configuredProductUnits(live).toList();
+    final primary = units
+        .where(
+          (u) =>
+              u['allowSale'] != false && u['unitName'] == live['salesUnitName'],
+        )
+        .firstOrNull;
+    return (
+      product: {
+        ...local,
+        for (final key in [
+          'stockUnitName',
+          'stockUnit',
+          'salesUnitName',
+          'salesUnit',
+          'salesConversionFactor',
+          'conversionFactor',
+          'allowFractionalQty',
+        ])
+          key: live[key],
+        'units': units,
+        'productUnits': units,
+        'sellingPrice': primary?['sellingPrice'] ?? live['sellingPrice'],
+        'wholesalePrice': primary?['wholesalePrice'] ?? live['wholesalePrice'],
+        'minWholesaleQty':
+            primary?['minWholesaleQty'] ?? live['minWholesaleQty'],
+        'productUnitId': primary?['id'],
+        'unitId': null,
+      },
+      offline: false,
+    );
   }
 
   Future<void> refreshProductCatalog() async {

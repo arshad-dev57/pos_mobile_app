@@ -35,7 +35,7 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
   Timer? timer;
   int revision = 0;
   bool manual = false, searching = false, pending = false;
-  String? error;
+  String? error, unitNotice;
   PosProduct? selected;
   List<PosProduct> choices = [], results = [];
   double get quantity => double.tryParse(qty.text) ?? 0;
@@ -61,8 +61,6 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
         if (line.productRaw == null) 'trackStock': false,
       });
       select(p, editing: true);
-      rate.text = number(line.unitPrice);
-      manual = line.manualPriceOverride;
     } else if (widget.scan) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) scan();
@@ -94,6 +92,7 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
     final ticket = ++revision;
     setState(() {
       selected = null;
+      unitNotice = null;
       choices = [];
       rate.clear();
       manual = false;
@@ -176,23 +175,60 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
     ...alternateSaleUnits(product.raw).map(widget.product),
   ];
 
-  void select(PosProduct p, {bool editing = false}) {
+  Future<void> select(PosProduct p, {bool editing = false}) async {
     timer?.cancel();
-    revision++;
+    final ticket = ++revision;
     setState(() {
-      selected = p;
-      if (!editing) desc.text='${p.raw['description'] ?? ''}';
-      choices = units(p);
+      selected = null;
+      choices = [];
       name.text = p.name;
-      manual = false;
-      searching = false;
-      pending = false;
-      error = null;
       results = [];
-      rate.text = number(p.priceForQty(quantity));
-      if (!editing) discount = const SaleDiscount(0);
+      searching = false;
+      pending = true;
+      unitNotice = null;
+      error = null;
     });
     focus.unfocus();
+    try {
+      if (!widget.purchase && p.id.isNotEmpty) {
+        final result = await PosDataService.instance.saleItemUnits(p.raw);
+        if (!mounted || ticket != revision) return;
+        p = widget.product(result.product);
+        if (result.offline) unitNotice = 'Offline · using saved item units';
+      }
+      final options = units(p);
+      final previous = editing ? widget.editing?.unitName : null;
+      final choice = options
+          .where((u) => u.salesUnit.toLowerCase() == previous?.toLowerCase())
+          .firstOrNull;
+      final keepPrice = editing && choice != null;
+      setState(() {
+        selected = choice ?? p;
+        choices = options;
+        pending = false;
+        manual = keepPrice && widget.editing!.manualPriceOverride;
+        rate.text = number(
+          keepPrice
+              ? widget.editing!.unitPrice
+              : selected!.priceForQty(quantity),
+        );
+        if (!editing) {
+          desc.text = '${p.raw['description'] ?? ''}';
+          discount = const SaleDiscount(0);
+        }
+        if (editing && choice == null) {
+          unitNotice =
+              'Previous unit unavailable. Review the new unit and rate.';
+        }
+      });
+    } catch (e) {
+      if (!mounted || ticket != revision) return;
+      setState(() {
+        pending = false;
+        error =
+            'Could not load item units. Select the item to retry. ${e is StateError ? e.message : ''}';
+      });
+    }
   }
 
   void save(bool another) {
@@ -306,9 +342,9 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
     final available = p == null ? null : widget.available(p);
     final equations = p == null
         ? const <String>[]
-        : catalogUnitEquations([p.raw])
-              .where((line) => line.contains(' = '))
-              .toList();
+        : catalogUnitEquations([
+            p.raw,
+          ]).where((line) => line.contains(' = ')).toList();
     return Scaffold(
       backgroundColor: const Color(0xfff3f6fa),
       appBar: AppBar(
@@ -390,6 +426,9 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
                                 },
                               ),
                             ),
+                          if (pending && !searching)
+                            const LinearProgressIndicator(),
+                          if (unitNotice != null) Text(unitNotice!),
                           if (searching) ...[
                             if (pending)
                               const LinearProgressIndicator()
@@ -421,10 +460,11 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
                                       ),
                                       subtitle: Text(
                                         [
-                                          '${item.raw['description'] ?? ''}'
-                                              .trim(),
-                                          item.salesUnit,
-                                        ]
+                                              '${item.raw['description'] ?? ''}'
+                                                  .trim(),
+                                              if (widget.purchase)
+                                                item.salesUnit,
+                                            ]
                                             .where((v) => v.isNotEmpty)
                                             .join(' · '),
                                       ),
@@ -496,20 +536,39 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
                             ),
                           const SizedBox(height: 18),
                           numeric('Rate (Price/Unit)', rate),
-                          if (!widget.purchase && p!=null)
+                          if (!widget.purchase && p != null)
                             Card(
-                              color:const Color(0xfff1f8fb), elevation:0,
-                              child:ListTile(
-                                key:ValueKey(p.id),
-                                leading:const Icon(Icons.history,color:blue),
-                                title:const Text('Last Sale Prices'),
-                                subtitle:const Text('View all recorded prices',style:TextStyle(fontSize:12)),
-                                trailing:const Icon(Icons.chevron_right,color:Colors.blueGrey),
-                                onTap:() async {
-                                  final picked = await Navigator.of(context).push<double>(
-                                    MaterialPageRoute(builder:(_)=>SalePriceHistoryScreen(productId:p.id,productName:p.name)));
-                                  if (picked!=null && mounted) {
-                                    setState((){rate.text=number(picked);manual=true;error=null;});
+                              color: const Color(0xfff1f8fb),
+                              elevation: 0,
+                              child: ListTile(
+                                key: ValueKey(p.id),
+                                leading: const Icon(Icons.history, color: blue),
+                                title: const Text('Last Sale Prices'),
+                                subtitle: const Text(
+                                  'View all recorded prices',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                                trailing: const Icon(
+                                  Icons.chevron_right,
+                                  color: Colors.blueGrey,
+                                ),
+                                onTap: () async {
+                                  final picked = await Navigator.of(context)
+                                      .push<double>(
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              SalePriceHistoryScreen(
+                                                productId: p.id,
+                                                productName: p.name,
+                                              ),
+                                        ),
+                                      );
+                                  if (picked != null && mounted) {
+                                    setState(() {
+                                      rate.text = number(picked);
+                                      manual = true;
+                                      error = null;
+                                    });
                                   }
                                 },
                               ),
@@ -517,11 +576,10 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
                           const SizedBox(height: 18),
                           TextFormField(
                             controller: desc,
-                            decoration: saleField(
-                              'Description (optional)',
-                            ).copyWith(
-                              prefixIcon: const Icon(Icons.notes_outlined),
-                            ),
+                            decoration: saleField('Description (optional)')
+                                .copyWith(
+                                  prefixIcon: const Icon(Icons.notes_outlined),
+                                ),
                             textInputAction: TextInputAction.next,
                             onChanged: (_) => setState(() => error = null),
                           ),
@@ -591,7 +649,7 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
               if (widget.editing == null)
                 Expanded(
                   child: TextButton(
-                    onPressed: () => save(true),
+                    onPressed: p == null ? null : () => save(true),
                     child: const Text('Save & New'),
                   ),
                 ),
@@ -604,7 +662,7 @@ class FullSaleItemPageState extends State<FullSaleItemPage> {
                     ),
                     minimumSize: const Size.fromHeight(54),
                   ),
-                  onPressed: () => save(false),
+                  onPressed: p == null ? null : () => save(false),
                   child: const Text('Save'),
                 ),
               ),

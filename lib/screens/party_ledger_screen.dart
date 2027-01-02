@@ -255,26 +255,43 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
 
   Future<void> _deletePayment(StatementRow row) async {
     if (busy) return;
-    final ok=await showDialog<bool>(context:context,builder:(d)=>AlertDialog(
-      title:const Text('Delete payment?'),
-      content:Text('Remove ${row['reference']} (Rs ${ledgerMoney((row['credit'] as num).toInt())}) from this customer ledger? The balance will be recalculated.'),
-      actions:[
-        TextButton(onPressed:()=>Navigator.pop(d,false),child:const Text('Cancel')),
-        TextButton(onPressed:()=>Navigator.pop(d,true),child:const Text('Delete payment')),
-      ],
-    ));
-    if(ok!=true || !mounted || busy) return;
-    setState(()=>busy=true);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Delete payment?'),
+        content: Text(
+          'Remove ${row['reference']} (Rs ${ledgerMoney((row['credit'] as num).toInt())}) from this customer ledger? The balance will be recalculated.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: const Text('Delete payment'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted || busy) return;
+    setState(() => busy = true);
     try {
-      final source=row['deletePaymentSource'] as String;
-      final key=row['id'] as String;
-      await PosDataService.instance.deleteCustomerPayment(widget.id,source,
-          source=='pos' ? key.substring('account:'.length) : key);
-      if(mounted) { _toast('Payment removed'); await load(); }
-    } catch(e) {
-      if(mounted) _toast(e.toString());
+      final source = row['deletePaymentSource'] as String;
+      final key = row['id'] as String;
+      await PosDataService.instance.deleteCustomerPayment(
+        widget.id,
+        source,
+        source == 'pos' ? key.substring('account:'.length) : key,
+      );
+      if (mounted) {
+        _toast('Payment removed');
+        await load();
+      }
+    } catch (e) {
+      if (mounted) _toast(e.toString());
     } finally {
-      if(mounted) setState(()=>busy=false);
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -292,10 +309,26 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
         : _historicalInvoice(s, saleRow);
   }
 
+  Future<void> sendStatement(PartyStatement statement) async {
+    if (busy) return;
+    final today = DateUtils.dateOnly(DateTime.now());
+    final period = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100),
+      initialDateRange: range ?? DateTimeRange(start: today, end: today),
+      helpText: 'Statement dates · for one day, select it twice',
+      saveText: 'Continue',
+    );
+    if (!mounted || period == null) return;
+    await output(statement, 'Share', period: period);
+  }
+
   Future<void> output(
     PartyStatement s,
     String action, {
     StatementRow? saleRow,
+    DateTimeRange? period,
   }) async {
     if (busy) return;
     final whatsapp = action == 'WhatsApp';
@@ -323,24 +356,31 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
           bytes,
           sale.invoiceNumber,
           origin,
-          partyName:s.name,
+          partyName: s.name,
           format: format,
           whatsappPhone: whatsapp ? '${s.data['party']['phone'] ?? ''}' : null,
         );
         return;
       }
-      if (s.data['pagination'] != null) {
+      if (period != null || s.data['pagination'] != null) {
+        final complete = await PosDataService.instance.partyStatement(
+          widget.kind,
+          widget.id,
+        );
         s = PartyStatement(
-          await PosDataService.instance.partyStatement(widget.kind, widget.id),
-          start: s.start,
-          end: s.end,
+          complete,
+          start: period?.start ?? s.start,
+          end: period?.end ?? s.end,
         );
       }
       final bytes = await s.pdf();
       if (!mounted) return;
       if (action == 'Print') {
         await Printing.layoutPdf(
-          name: 'Ledger-${s.name}.pdf',
+          name: InvoiceShareService.partyFilename(
+            s.name,
+            documentType: 'Ledger',
+          ),
           onLayout: (_) => bytes,
         );
       } else {
@@ -348,14 +388,17 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
           bytes,
           s.name,
           origin,
-          partyName:s.name,
-          ledger: true,
+          partyName: s.name,
+          documentType: 'Ledger',
           format: format,
           whatsappPhone: whatsapp ? (s.data['party']['phone'] ?? '') : null,
         );
       }
     } catch (e) {
-      if (mounted) _toast('Could not prepare ${saleRow == null ? 'statement' : 'invoice'}: $e');
+      if (mounted)
+        _toast(
+          'Could not prepare ${saleRow == null ? 'statement' : 'invoice'}: $e',
+        );
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -374,7 +417,16 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
       final branding = await SaleBranding.load();
       final pos = await PosDataService.instance.getPosSettings();
       final reminder = PaymentReminder.fromSettings(pos);
-      final signed = s.customer ? s.closing : -s.closing;
+      final current = s.end == null
+          ? s
+          : PartyStatement(
+              await PosDataService.instance.partyStatementPage(
+                widget.kind,
+                widget.id,
+                {'page': 1},
+              ),
+            );
+      final signed = current.customer ? current.closing : -current.closing;
       final amount = signed > 0 ? signed : 0;
       final user = AuthController.instance.currentUser ?? const {};
       final business = user['businessDetails'] is Map
@@ -385,17 +437,20 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
         businessName: branding.name,
         businessEmail: email,
         amount: amount,
-        logo: branding.logo,
+        details: reminder,
+        partyName: s.name,
       );
       if (!mounted) return;
       await InvoiceShareService.share(
         bytes,
         'Reminder-${s.name}',
         origin,
-        partyName: 'Reminder-${s.name}',
+        partyName: s.name,
+        documentType: 'Payment Reminder',
         format: format,
         whatsappPhone: '${s.data['party']['phone'] ?? ''}',
         text: reminder.message(
+          party: s.name,
           amount: 'Rs ${ledgerMoney(amount)}',
           businessName: branding.name,
         ),
@@ -416,6 +471,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     if (isSale && action == 'Preview') {
       return DocumentPreviewScreen.open(
         context,
+        partyName: statement.name,
         reference: '${row['reference'] ?? row['id']}',
         loadPdf: () async => SalePrintService.instance.buildNewSaleInvoice(
           await _invoiceForRow(statement, row),
@@ -439,6 +495,8 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
       return DocumentPreviewScreen.open(
         context,
         title: 'Transaction preview',
+        documentType: 'Ledger',
+        partyName: statement.name,
         reference: '${row['reference'] ?? row['id']}',
         loadPdf: selected.pdf,
       );
@@ -449,7 +507,13 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
   Future<void> payment(PartyStatement s, [StatementRow? sale]) async {
     if (sale == null && range != null) {
       try {
-        s = PartyStatement(await PosDataService.instance.partyStatementPage(widget.kind,widget.id,{'page':1}));
+        s = PartyStatement(
+          await PosDataService.instance.partyStatementPage(
+            widget.kind,
+            widget.id,
+            {'page': 1},
+          ),
+        );
       } catch (e) {
         if (mounted) _toast('Could not load current balance: $e');
         return;
@@ -511,8 +575,6 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
     });
     load();
   }
-
-
 
   void _toast(String message) {
     ScaffoldMessenger.of(
@@ -739,7 +801,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                 _summaryButton(
                   Icons.assignment_outlined,
                   'Send Statement',
-                  () => output(s, 'Share'),
+                  () => sendStatement(s),
                 ),
               ],
             ),
@@ -782,8 +844,10 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
               child: TextField(
                 controller: _searchController,
                 onChanged: (value) {
-                  query=value.trim(); revision++; searchTimer?.cancel();
-                  searchTimer=Timer(const Duration(milliseconds:220),load);
+                  query = value.trim();
+                  revision++;
+                  searchTimer?.cancel();
+                  searchTimer = Timer(const Duration(milliseconds: 220), load);
                 },
                 style: const TextStyle(fontSize: 13),
                 decoration: const InputDecoration(
@@ -982,8 +1046,13 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                           return outputEntry(s, r, v, isSale: isSale);
                         },
                         itemBuilder: (_) => [
-                          if (isCustomer && r['deletePaymentSource'] != null && AuthController.instance.isManagerUser())
-                            const PopupMenuItem(value:'deletePayment',child:Text('Delete payment')),
+                          if (isCustomer &&
+                              r['deletePaymentSource'] != null &&
+                              AuthController.instance.isManagerUser())
+                            const PopupMenuItem(
+                              value: 'deletePayment',
+                              child: Text('Delete payment'),
+                            ),
                           const PopupMenuItem(
                             value: 'Share',
                             child: Text('Share'),
@@ -1152,9 +1221,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                 ),
               ),
             ),
-            Wrap(
-              children: tiles,
-            ),
+            Wrap(children: tiles),
           ],
         );
         return SafeArea(
@@ -1190,11 +1257,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
                   ])
                 else
                   section('Purchase Transactions', [
-                    tile(
-                      Icons.shopping_cart_outlined,
-                      'Purchase',
-                      'purchase',
-                    ),
+                    tile(Icons.shopping_cart_outlined, 'Purchase', 'purchase'),
                     tile(Icons.currency_rupee, 'Payment-Out', 'payment'),
                   ]),
                 section('Other Transactions', [
@@ -1272,7 +1335,7 @@ class _PartyLedgerScreenState extends State<PartyLedgerScreen> {
       case 'reminder':
         _sendReminder(s);
       case 'statement':
-        output(s, 'Share');
+        await sendStatement(s);
     }
   }
 

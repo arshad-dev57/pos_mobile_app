@@ -740,12 +740,14 @@ class PosApiService {
 
   Future<ApiResponse<dynamic>> checkCatalog(
     String token,
-    Map<String, dynamic> body,
-  ) => _api.authRequest(
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 45),
+  }) => _api.authRequest(
     token,
     'POST',
     '/api/pos/sync/master-data/check',
     body: body,
+    timeout: timeout,
   );
 
   Future<ApiResponse<dynamic>> pullMasterData(

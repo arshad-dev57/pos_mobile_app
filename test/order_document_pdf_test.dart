@@ -47,8 +47,32 @@ void main() {
     if (output.isNotEmpty) await File(output).writeAsBytes(bytes);
   });
 
+  test(
+    'estimate includes the saved description for each line format',
+    () async {
+      final items = [
+        {'productName': 'Notebook', 'description': 'Blue ruled pages'},
+        {'productName': 'Binder', 'notes': 'Metal rings'},
+      ];
+      expect(items.map(orderItemDescription), [
+        'Blue ruled pages',
+        'Metal rings',
+      ]);
+      final bytes = await buildOrderDocumentPdf(OrderDocumentKind.estimate, {
+        'number': 'EST-12',
+        'document': {'items': items},
+      });
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      const output = String.fromEnvironment('ESTIMATE_PDF_TEST_OUTPUT');
+      if (output.isNotEmpty) await File(output).writeAsBytes(bytes);
+    },
+  );
+
   test('Party filenames preserve Urdu and cannot include a directory', () {
-    expect(InvoiceShareService.partyFilename('علی / رضا'), 'علی _ رضا.pdf');
-    expect(InvoiceShareService.partyFilename(' .. '), 'Customer.pdf');
+    expect(
+      InvoiceShareService.partyFilename('علی / رضا'),
+      'علی _ رضا - Sale.pdf',
+    );
+    expect(InvoiceShareService.partyFilename(' .. '), 'Customer - Sale.pdf');
   });
 }

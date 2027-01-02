@@ -1392,6 +1392,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     onPressed: () => DocumentPreviewScreen.open(
       context,
       reference: row.invoiceNumber,
+      partyName: row.customerName,
       loadPdf: () {
         final service = SalePrintService.instance;
         return service.buildNewSaleInvoice(service.saleFromMap(row.raw));
@@ -1472,7 +1473,8 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
             bytes,
             'Sale-list',
             origin,
-            partyName: partyName,
+            partyName: partyName ?? 'Multiple Customers',
+            documentType: 'Sales Register',
             format: format,
           );
         }
@@ -1490,7 +1492,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
           bytes,
           single?.invoiceNumber ?? 'Sales-${invoices.length}',
           origin,
-          partyName: partyName,
+          partyName: partyName ?? 'Multiple Customers',
           whatsappPhone: phone,
           format: format,
         );

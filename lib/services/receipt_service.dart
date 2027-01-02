@@ -833,7 +833,7 @@ class ReceiptService {
     final bytes = await buildThermalPdfBytes(sale: sale, template: t);
     final widthMm = t.thermalPaperWidthMm == 58 ? 58.0 : 80.0;
     await Printing.layoutPdf(
-      name: 'Receipt-${sale.invoiceNumber}.pdf',
+      name: InvoiceShareService.partyFilename(sale.customerName),
       format: PdfPageFormat(
         widthMm * PdfPageFormat.mm,
         double.infinity,

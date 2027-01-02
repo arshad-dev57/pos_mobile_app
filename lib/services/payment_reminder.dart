@@ -3,8 +3,6 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
-/// Editable payment-reminder details saved per company (Settings → WhatsApp).
-/// The ledger's "Send Reminder" builds the WhatsApp message + card from these.
 class PaymentReminder {
   const PaymentReminder({
     this.bankName = '',
@@ -12,8 +10,13 @@ class PaymentReminder {
     this.accountHolder = '',
     this.easypaisa = '',
     this.extraNote = '',
+    this.template = defaultTemplate,
   });
 
+  static const defaultTemplate =
+      'Hi {party},\nPlease arrange payment of {amount}.\n{paymentDetails}\n'
+      'Thank you,\n{business}\n{note}';
+  final String template;
   final String bankName;
   final String accountNo;
   final String accountHolder;
@@ -25,6 +28,7 @@ class PaymentReminder {
     if (raw is! Map) return const PaymentReminder();
     String v(String k) => (raw[k] ?? '').toString().trim();
     return PaymentReminder(
+      template: v('message').isEmpty ? defaultTemplate : v('message'),
       bankName: v('bankName'),
       accountNo: v('accountNo'),
       accountHolder: v('accountHolder'),
@@ -34,6 +38,7 @@ class PaymentReminder {
   }
 
   Map<String, String> toJson() => {
+    'message': template,
     'bankName': bankName,
     'accountNo': accountNo,
     'accountHolder': accountHolder,
@@ -41,22 +46,42 @@ class PaymentReminder {
     'extraNote': extraNote,
   };
 
-  /// WhatsApp text — Vyapar-style reminder; empty lines are skipped.
-  String message({required String amount, required String businessName}) {
-    final lines = <String>[
-      'Hi,',
-      "It's a friendly reminder to you for paying $amount to me.",
-    ];
-    if (bankName.isNotEmpty) lines.add('BANK NAME: $bankName');
-    if (accountNo.isNotEmpty) lines.add('Bank Account No: $accountNo');
-    if (accountHolder.isNotEmpty) {
-      lines.add("Account Holder's Name: $accountHolder");
-    }
-    if (easypaisa.isNotEmpty) lines.add('\nEasyPaisa Account: $easypaisa');
-    lines.add('Thank you,');
-    lines.add(businessName);
-    if (extraNote.isNotEmpty) lines.add('\n$extraNote');
-    return lines.join('\n');
+  /// Labelled payment rows, in card + message order.
+  List<(String, String)> get paymentDetails => [
+    if (bankName.isNotEmpty) ('Bank', bankName),
+    if (accountNo.isNotEmpty) ('Account number', accountNo),
+    if (accountHolder.isNotEmpty) ('Account holder', accountHolder),
+    if (easypaisa.isNotEmpty) ('EasyPaisa', easypaisa),
+  ];
+
+  String message({
+    required String amount,
+    required String businessName,
+    required String party,
+  }) {
+    final values = {
+      'amount': amount,
+      'business': businessName,
+      'party': party,
+      'note': extraNote,
+      'paymentDetails': paymentDetails
+          .map((row) => '${row.$1}: ${row.$2}')
+          .join('\n'),
+    };
+    return template
+        .split('\n')
+        .where(
+          (line) => !values.entries.any(
+            (e) => e.value.isEmpty && line.trim() == '{${e.key}}',
+          ),
+        )
+        .map(
+          (line) => line.replaceAllMapped(
+            RegExp(r'\{(amount|business|party|note|paymentDetails)\}'),
+            (match) => values[match[1]]!,
+          ),
+        )
+        .join('\n');
   }
 }
 
@@ -74,185 +99,230 @@ String _money(num cents) {
 
 String _date(DateTime d) {
   const months = [
-    'January', 'February', 'March', 'April', 'May', 'June', 'July',
-    'August', 'September', 'October', 'November', 'December',
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
   ];
   return '${d.day} ${months[d.month - 1]} ${d.year}';
 }
 
-/// Vyapar-style payment-reminder card — business logo + name on a dark teal
-/// header, big due amount, "Sent via BisonsTechs" at the bottom-right.
+/// Branded reminder card shared as an image on WhatsApp. Deliberately
+/// logo-free: the coloured band carries the business identity instead.
 Future<Uint8List> buildPaymentReminderPdf({
   required String businessName,
   required String businessEmail,
+  required String partyName,
   required num amount,
-  pw.MemoryImage? logo,
+  PaymentReminder? details,
   DateTime? date,
 }) async {
   final theme = pw.ThemeData.withFont(
-    base: pw.Font.ttf(
-      await rootBundle.load('assets/fonts/Roboto-Regular.ttf'),
-    ),
+    base: pw.Font.ttf(await rootBundle.load('assets/fonts/Roboto-Regular.ttf')),
     bold: pw.Font.ttf(await rootBundle.load('assets/fonts/Roboto-Bold.ttf')),
   );
   final doc = pw.Document(theme: theme, title: 'Payment reminder');
 
-  pw.MemoryImage? bisonsLogo;
-  try {
-    bisonsLogo = pw.MemoryImage(
-      (await rootBundle.load('assets/images/bisonstechs_logo.png'))
-          .buffer
-          .asUint8List(),
-    );
-  } catch (_) {}
+  const ink = PdfColor.fromInt(0xff14303c);
+  const navy = PdfColor.fromInt(0xff10405a);
+  const teal = PdfColor.fromInt(0xff0e7c6d);
+  const tint = PdfColor.fromInt(0xffeaf4f1);
+  const muted = PdfColor.fromInt(0xff5d7378);
+  final rows = details?.paymentDetails ?? const <(String, String)>[];
 
-  const teal = PdfColor.fromInt(0xFF0F6E63);
-  const lightBlue = PdfColor.fromInt(0xFFE9F5FB);
-  const blue = PdfColor.fromInt(0xFF1565C0);
-  const orange = PdfColor.fromInt(0xFFE8862E);
-  const muted = PdfColor.fromInt(0xFF5B6B78);
+  pw.Text label(
+    String value,
+    double size,
+    PdfColor color, {
+    bool bold = false,
+    double spacing = 0,
+  }) => pw.Text(
+    value,
+    maxLines: 1,
+    softWrap: false,
+    overflow: pw.TextOverflow.clip,
+    style: pw.TextStyle(
+      fontSize: size,
+      color: color,
+      fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+      letterSpacing: spacing == 0 ? null : spacing,
+    ),
+  );
 
+  final height =
+      360.0 + (rows.isEmpty ? 0 : 33.0 + ((rows.length + 1) ~/ 2) * 46.0);
   doc.addPage(
     pw.Page(
-      pageFormat: const PdfPageFormat(640, 400, marginAll: 0),
-      build: (context) => pw.Container(
-        width: 640,
-        height: 400,
-        color: lightBlue,
+      pageFormat: PdfPageFormat(540, height, marginAll: 0),
+      build: (_) => pw.Container(
+        color: PdfColors.white,
         child: pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.stretch,
           children: [
             pw.Container(
-              color: teal,
-              padding: const pw.EdgeInsets.symmetric(
-                horizontal: 28,
-                vertical: 14,
+              padding: const pw.EdgeInsets.fromLTRB(30, 22, 30, 24),
+              decoration: const pw.BoxDecoration(
+                gradient: pw.LinearGradient(
+                  colors: [navy, teal],
+                  begin: pw.Alignment.centerLeft,
+                  end: pw.Alignment.centerRight,
+                ),
               ),
-              child: pw.Row(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
-                  pw.Container(
-                    width: 46,
-                    height: 46,
-                    decoration: pw.BoxDecoration(
-                      color: PdfColors.white,
-                      shape: pw.BoxShape.circle,
-                    ),
-                    alignment: pw.Alignment.center,
-                    child: logo != null
-                        ? pw.ClipOval(
-                            child: pw.Image(
-                              logo,
-                              width: 40,
-                              height: 40,
-                              fit: pw.BoxFit.contain,
-                            ),
-                          )
-                        : pw.Text(
-                            businessName.isEmpty
-                                ? 'B'
-                                : businessName[0].toUpperCase(),
-                            style: pw.TextStyle(
-                              fontSize: 20,
-                              fontWeight: pw.FontWeight.bold,
-                              color: teal,
-                            ),
-                          ),
-                  ),
-                  pw.SizedBox(width: 14),
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(
-                          businessName.toUpperCase(),
-                          style: pw.TextStyle(
-                            fontSize: 17,
-                            fontWeight: pw.FontWeight.bold,
-                            color: PdfColors.white,
+                  pw.Row(
+                    children: [
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: pw.BoxDecoration(
+                          borderRadius: pw.BorderRadius.circular(9),
+                          border: pw.Border.all(
+                            color: const PdfColor.fromInt(0xffa8cfd2),
+                            width: .8,
                           ),
                         ),
-                        if (businessEmail.isNotEmpty) ...[
-                          pw.SizedBox(height: 2),
-                          pw.Text(
-                            businessEmail,
-                            style: const pw.TextStyle(
-                              fontSize: 9.5,
-                              color: PdfColor.fromInt(0xFFD7EAE6),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+                        child: label(
+                          'PAYMENT REMINDER',
+                          8.5,
+                          PdfColors.white,
+                          bold: true,
+                          spacing: 1.4,
+                        ),
+                      ),
+                      pw.Spacer(),
+                      label(
+                        _date(date ?? DateTime.now()),
+                        10.5,
+                        const PdfColor.fromInt(0xffcfe4e6),
+                      ),
+                    ],
                   ),
+                  pw.SizedBox(height: 14),
+                  label(businessName, 21, PdfColors.white, bold: true),
                 ],
               ),
             ),
             pw.Expanded(
               child: pw.Padding(
-                padding: const pw.EdgeInsets.fromLTRB(32, 20, 32, 14),
+                padding: const pw.EdgeInsets.fromLTRB(30, 20, 30, 22),
                 child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                   children: [
-                    pw.Text(
-                      'Payment Reminder',
-                      style: pw.TextStyle(
-                        fontSize: 21,
-                        fontWeight: pw.FontWeight.bold,
-                        color: blue,
+                    label('Amount due from', 10.5, muted, spacing: .4),
+                    pw.SizedBox(height: 4),
+                    label(partyName, 16.5, ink, bold: true),
+                    pw.SizedBox(height: 13),
+                    pw.Container(
+                      padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 15,
+                      ),
+                      decoration: pw.BoxDecoration(
+                        color: tint,
+                        borderRadius: pw.BorderRadius.circular(10),
+                        border: pw.Border.all(
+                          color: const PdfColor.fromInt(0xffc4ddd6),
+                          width: 1,
+                        ),
+                      ),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Row(
+                            children: [
+                              pw.Container(
+                                width: 8,
+                                height: 8,
+                                decoration: const pw.BoxDecoration(
+                                  color: teal,
+                                  shape: pw.BoxShape.circle,
+                                ),
+                              ),
+                              pw.SizedBox(width: 7),
+                              label(
+                                'TOTAL OUTSTANDING',
+                                9.5,
+                                teal,
+                                bold: true,
+                                spacing: 1.1,
+                              ),
+                            ],
+                          ),
+                          pw.SizedBox(height: 7),
+                          label(_money(amount), 30, ink, bold: true),
+                        ],
                       ),
                     ),
-                    pw.SizedBox(height: 14),
-                    pw.Text(
-                      _money(amount),
-                      style: pw.TextStyle(
-                        fontSize: 28,
-                        fontWeight: pw.FontWeight.bold,
-                        color: orange,
+                    if (rows.isNotEmpty) ...[
+                      pw.SizedBox(height: 14),
+                      label(
+                        'PAYMENT DETAILS',
+                        9,
+                        muted,
+                        bold: true,
+                        spacing: 1.1,
                       ),
-                    ),
-                    pw.SizedBox(height: 8),
-                    pw.Text(
-                      'as of ${_date(date ?? DateTime.now())}',
-                      style: const pw.TextStyle(fontSize: 11, color: muted),
+                      pw.SizedBox(height: 7),
+                      pw.Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          for (final row in rows)
+                            pw.Container(
+                              width: 225,
+                              padding: const pw.EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 7,
+                              ),
+                              decoration: pw.BoxDecoration(
+                                color: const PdfColor.fromInt(0xfff4f8f7),
+                                borderRadius: pw.BorderRadius.circular(7),
+                                border: pw.Border.all(
+                                  color: const PdfColor.fromInt(0xffdbe7e4),
+                                  width: .7,
+                                ),
+                              ),
+                              child: pw.Column(
+                                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                                children: [
+                                  label(row.$1, 8.5, muted),
+                                  pw.SizedBox(height: 2),
+                                  label(row.$2, 11.5, ink, bold: true),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                    pw.Spacer(),
+                    pw.Divider(color: tint, thickness: 1.2),
+                    pw.SizedBox(height: 9),
+                    pw.Row(
+                      children: [
+                        label(
+                          'Kindly arrange payment at your earliest.',
+                          10,
+                          muted,
+                        ),
+                        pw.Spacer(),
+                        if (businessEmail.isNotEmpty)
+                          label(businessEmail, 10, teal, bold: true),
+                      ],
                     ),
                   ],
                 ),
-              ),
-            ),
-            pw.Padding(
-              padding: const pw.EdgeInsets.fromLTRB(32, 0, 20, 12),
-              child: pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.end,
-                children: [
-                  pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.center,
-                    children: [
-                      pw.Text(
-                        'Sent via',
-                        style: const pw.TextStyle(
-                          fontSize: 9,
-                          color: muted,
-                        ),
-                      ),
-                      pw.SizedBox(height: 3),
-                      if (bisonsLogo != null)
-                        pw.Image(
-                          bisonsLogo,
-                          height: 38,
-                          fit: pw.BoxFit.contain,
-                        )
-                      else
-                        pw.Text(
-                          'BisonsTechs',
-                          style: pw.TextStyle(
-                            fontSize: 12,
-                            fontWeight: pw.FontWeight.bold,
-                            color: blue,
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
               ),
             ),
           ],

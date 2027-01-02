@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/screens/sell_screen.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ void main() {
   final db = LocalDb.instance;
   const channel = MethodChannel('plugins.flutter.io/path_provider');
   setUpAll(() async {
+    SharedPreferences.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('full-sale-');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (_) async => dir.path);
@@ -23,6 +25,13 @@ void main() {
           'sku': name,
           'sellingPrice': 100,
           'stockQuantity': 10,
+          if (name == 'Tea') ...{
+            'salesUnitName': 'PACKS',
+            'stockUnitName': 'PACKS',
+            'units': [
+              {'unitName': 'PIECES', 'conversionFactor': 0.1},
+            ],
+          },
         },
     ]);
   });
@@ -130,6 +139,12 @@ void main() {
         await t.enterText(find.byType(TextField).first, 'tea');
         await wait('Tea');
         await t.tap(find.text('Tea'));
+        await t.pumpAndSettle();
+        final unitPicker = find.byType(DropdownButtonFormField<PosProduct>);
+        await t.tap(unitPicker);
+        await t.pumpAndSettle();
+        expect(find.text('PIECES').hitTestable(), findsOneWidget);
+        await t.tap(find.text('PACKS').hitTestable().last);
         await t.pumpAndSettle();
         await t.enterText(find.byType(TextFormField).first, '2');
         await t.enterText(find.byType(TextFormField).at(1), '90');

@@ -944,6 +944,40 @@ class MasterSqliteDb {
     return keys.any(item.containsKey);
   }
 
+  /// Refresh only units on matching versions so a catalog repair preserves
+  /// device stock adjustments, local photos and other offline fields.
+  Future<void> reloadProductUnits(List<Map<String, dynamic>> products) async {
+    if (products.isEmpty) return;
+    await _db!.transaction((txn) async {
+      for (final product in products) {
+        final rows = await txn.query(
+          'products',
+          where: 'id = ? AND sync_status = ?',
+          whereArgs: [product['id'], 'SYNCED'],
+        );
+        if (rows.isEmpty) continue;
+        final raw = _decodeRow(rows.single);
+        for (final key in const [
+          'stockUnitName', 'stockUnit', 'salesUnitName', 'salesUnit',
+          'purchaseUnitName', 'salesConversionFactor', 'purchaseConversionFactor',
+          'conversionFactor', 'allowFractionalQty', 'units', 'productUnits',
+        ]) {
+          if (product.containsKey(key)) {
+            raw[key] = product[key];
+          } else {
+            raw.remove(key);
+          }
+        }
+        await txn.update(
+          'products',
+          {'raw_json': jsonEncode(raw)},
+          where: 'id = ?',
+          whereArgs: [product['id']],
+        );
+      }
+    });
+  }
+
   Future<void> upsertProducts(List<Map<String, dynamic>> items) async {
     if (!isOpen || items.isEmpty) return;
     final now = DateTime.now().toIso8601String();
@@ -1172,8 +1206,9 @@ class MasterSqliteDb {
 
   Future<Map<String, String>> catalogChanges(
     String table,
-    List versions,
-  ) async {
+    List versions, {
+    bool reloadUnits = false,
+  }) async {
     if (versions.isEmpty) return {};
     if (!const [
       'categories',
@@ -1208,7 +1243,7 @@ class MasterSqliteDb {
             v[3] is bool &&
             ((row['is_deleted'] == 1) != (v.length > 4 && v[4] == true) ||
                 (row['is_active'] == 1) != v[3]);
-        if (!statusChanged && old?.millisecondsSinceEpoch == v[1]) continue;
+        if (!reloadUnits && !statusChanged && old?.millisecondsSinceEpoch == v[1]) continue;
       }
       changes[v[0] as String] = (row?['id'] ?? v[0]) as String;
     }

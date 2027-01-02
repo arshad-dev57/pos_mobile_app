@@ -145,13 +145,27 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
             MaterialPageRoute(builder: (_) => const EstimateCreateScreen()),
           );
         default:
+          if (action == 'delete') {
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (dialog) => AlertDialog(
+                title: const Text('Delete estimate?'),
+                content: Text('Delete ${args['number']}?'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+                  TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Delete')),
+                ],
+              ),
+            );
+            if (confirmed != true) { data = false; break; }
+          }
           const base = '/api/pos/estimates';
           final path = switch (action) {
             'config' => '$base/config',
             'list' =>
               Uri(path:base,queryParameters:{'status':args['status'] ?? 'all',if(args['before']!=null)'before':'${args['before']}'}).toString(),
             'create' => base,
-            'detail' => '$base/${Uri.encodeComponent(args['id'])}',
+            'detail' || 'delete' => '$base/${Uri.encodeComponent(args['id'])}',
             'convert' => '$base/${Uri.encodeComponent(args['id'])}/convert',
             'catalog' =>
               '$base/catalog?${Uri(queryParameters: {'kind': args['kind'], 'q': args['q'] ?? ''}).query}',
@@ -160,7 +174,7 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
           final post = action == 'create' || action == 'convert';
           final response = await ApiClient.instance.authRequest(
             session.accessToken,
-            post ? 'POST' : 'GET',
+            action == 'delete' ? 'DELETE' : post ? 'POST' : 'GET',
             path,
             body: post ? args : null,
             companyIdOverride: company,

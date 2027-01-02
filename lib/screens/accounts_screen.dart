@@ -4504,6 +4504,7 @@ class _PaymentRow extends StatelessWidget {
         await doc.save(),
         title,
         origin,
+        documentType: title,
         partyName: entry.party.trim().isEmpty ? 'Party' : entry.party,
         whatsappPhone: '',
       );

@@ -35,6 +35,7 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
   int? next;
   bool loading = false;
   bool converting = false;
+  final deleting = <String>{};
   String? error;
   String query = '';
   _Filter filter = _Filter.all;
@@ -43,7 +44,7 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
   bool get canConvert => widget.kind != OrderDocumentKind.deliveryNote;
 
   List<Map> get visible => rows.where((row) {
-    final closed = row['invoiceNumber'] != null;
+    final closed = orderDocumentConverted(row);
     if (filter == _Filter.open && closed) return false;
     if (filter == _Filter.closed && !closed) return false;
     final text =
@@ -59,14 +60,18 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
     load();
   }
 
-  Future<Map> request(String suffix, {Map<String, dynamic>? body}) async {
+  Future<Map> request(
+    String suffix, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+  }) async {
     final token = AuthController.instance.session?.accessToken;
     if (token == null || company != ApiClient.instance.activeCompanyId) {
       throw StateError('Reopen this page after signing in.');
     }
     final res = await ApiClient.instance.authRequest(
       token,
-      body == null ? 'GET' : 'POST',
+      method,
       '${widget.kind.endpoint}$suffix',
       body: body,
       companyIdOverride: company,
@@ -103,6 +108,12 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
     context,
     reference: '${saved['number']}',
     title: widget.kind.title,
+    partyName: '${saved['document']?['customer']?['name'] ?? ''}',
+    documentType: switch (widget.kind) {
+      OrderDocumentKind.estimate => 'Quotation',
+      OrderDocumentKind.salesOrder => 'Sales Order',
+      OrderDocumentKind.deliveryNote => 'Delivery Note',
+    },
     loadPdf: () => buildOrderDocumentPdf(widget.kind, saved),
   );
 
@@ -135,10 +146,7 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
       }
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => SalesScreen(
-            embedded: false,
-            focusInvoice: saleId,
-          ),
+          builder: (_) => SalesScreen(embedded: false, focusInvoice: saleId),
         ),
       );
     } catch (e) {
@@ -151,7 +159,7 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
       final saved = await request('/${row['id']}');
       if (!mounted) return;
       // Converted documents are read-only — open the posted invoice.
-      if (saved['invoiceNumber'] != null) {
+      if (orderDocumentConverted(saved)) {
         await _openInvoice(row);
         return;
       }
@@ -164,6 +172,42 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
       if (updated != null && mounted) await load();
     } catch (e) {
       showError(e);
+    }
+  }
+
+  Future<void> deleteEstimate(Map row) async {
+    final id = row['id'] as String;
+    if (!deleting.add(id)) return;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Delete estimate?'),
+          content: Text('Delete ${row['number']} for ${row['customer']}?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      await request('/${Uri.encodeComponent(id)}', method: 'DELETE');
+      if (!mounted) return;
+      setState(() => rows.removeWhere((r) => r['id'] == id));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Estimate deleted.')));
+    } catch (e) {
+      showError(e);
+      if (mounted) await load();
+    } finally {
+      deleting.remove(id);
     }
   }
 
@@ -185,7 +229,11 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
         ),
       );
       if (method == null) return;
-      await request('/${row['id']}/convert', body: {'paymentMethod': method});
+      await request(
+        '/${row['id']}/convert',
+        method: 'POST',
+        body: {'paymentMethod': method},
+      );
       if (mounted) await load();
     } catch (e) {
       showError(e);
@@ -297,7 +345,7 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
                   for (final row in items)
                     _DocumentCard(
                       row: row,
-                      onTap: () => row['invoiceNumber'] != null
+                      onTap: () => orderDocumentConverted(row)
                           ? _openInvoice(row)
                           : edit(row),
                       onPreview: () => open(row: row),
@@ -305,6 +353,11 @@ class _OrderDocumentsScreenState extends State<OrderDocumentsScreen> {
                           ? () => convertRow(row)
                           : null,
                       showConvert: canConvert,
+                      onDelete:
+                          widget.kind == OrderDocumentKind.estimate &&
+                              !orderDocumentConverted(row)
+                          ? () => deleteEstimate(row)
+                          : null,
                     ),
                   if (next != null)
                     TextButton(
@@ -328,12 +381,14 @@ class _DocumentCard extends StatelessWidget {
     required this.onPreview,
     required this.onConvert,
     required this.showConvert,
+    required this.onDelete,
   });
   final Map row;
   final VoidCallback onTap;
   final VoidCallback onPreview;
   final VoidCallback? onConvert;
   final bool showConvert;
+  final VoidCallback? onDelete;
 
   String money(dynamic v) {
     final n = num.tryParse('$v'.replaceAll(',', '')) ?? 0;
@@ -378,7 +433,7 @@ class _DocumentCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final invoice = row['invoiceNumber'];
-    final closed = invoice != null;
+    final closed = orderDocumentConverted(row);
     const small = TextStyle(color: _muted, fontSize: 12.5);
     return Card(
       color: Colors.white,
@@ -483,6 +538,12 @@ class _DocumentCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (onDelete != null)
+                    IconButton(
+                      tooltip: 'Delete estimate',
+                      icon: const Icon(Icons.delete_outline, color: _red),
+                      onPressed: onDelete,
+                    ),
                   if (closed || showConvert)
                     TextButton(
                       style: TextButton.styleFrom(
@@ -777,6 +838,7 @@ Future<Uint8List> buildOrderDocumentPdf(OrderDocumentKind kind, Map row) async {
         for (final raw in items)
           () {
             final i = raw as Map;
+            final description = orderItemDescription(i);
             final tax = ((i['taxRate'] as num?) ?? 0);
             return pw.Container(
               margin: const pw.EdgeInsets.only(bottom: 8),
@@ -799,12 +861,12 @@ Future<Uint8List> buildOrderDocumentPdf(OrderDocumentKind kind, Map row) async {
                       fontWeight: pw.FontWeight.bold,
                     ),
                   ),
-                  if ('${i['notes'] ?? ''}'.isNotEmpty)
+                  if (description.isNotEmpty)
                     pw.Padding(
                       padding: const pw.EdgeInsets.only(top: 2),
                       child: pw.Text(
-                        '${i['notes']}',
-                        style: const pw.TextStyle(color: muted, fontSize: 9),
+                        description,
+                        style: const pw.TextStyle(color: ink, fontSize: 10),
                       ),
                     ),
                   pw.SizedBox(height: 6),

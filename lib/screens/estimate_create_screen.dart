@@ -112,9 +112,7 @@ class _EstimateCreateScreenState extends State<EstimateCreateScreen> {
           productId: '${item['productId'] ?? ''}',
           name: '${item['productName'] ?? item['name'] ?? ''}',
           sku: '${item['sku'] ?? ''}',
-          description: '${item['notes'] ?? ''}'.isEmpty
-              ? null
-              : '${item['notes']}',
+          description: orderItemDescription(item),
           qty: (item['quantity'] as num?)?.toDouble() ?? 1,
           count: (item['count'] as num?)?.toInt() ?? 0,
           unitPrice: (item['unitPrice'] as num?)?.toDouble() ?? 0,
@@ -487,7 +485,7 @@ class _EstimateCreateScreenState extends State<EstimateCreateScreen> {
                     l.productRaw?['productUnitId'] ?? l.productRaw?['unitId'],
                 'discountPct': double.parse(l.discountPct.toStringAsFixed(10)),
                 'taxRate': _taxRate(l),
-                'notes': l.description,
+                'notes': l.description ?? '',
               },
           ],
         },

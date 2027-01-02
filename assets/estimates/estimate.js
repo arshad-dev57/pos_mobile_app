@@ -79,10 +79,14 @@ function documentHtml(row) {
 }
 function display(row) {
   current=row;
-  screen('detail',row.number,[listButton(),button('Layout settings',settings),button('Print / PDF',()=>request('print',{html:el('paper').innerHTML}))]);
+  const actions=[listButton(),button('Layout settings',settings),button('Print / PDF',()=>request('print',{html:el('paper').innerHTML}))];
+  if (!isClosed(row)) actions.push(button('Delete estimate', async()=>{
+    if (await request('delete',{id:row.id,number:row.number})) await list();
+  }));
+  screen('detail',row.number,actions);
   el('paper').innerHTML=documentHtml(row);el('conversion').hidden=isClosed(row);
   if(prefs.show?.description!==false) el('paper').querySelectorAll('tbody tr').forEach((tr,i)=>{
-    const text=row.document.items[i].notes;if(!text)return;
+    const item=row.document.items[i];const text=item.description??item.notes;if(!text)return;
     const note=document.createElement('small');note.className='muted';note.textContent=text;tr.cells[0].append(note);
   });
   el('payment').value='';

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:bisonstechs_pos_mobile/core/utils/product_uom.dart';
 import 'package:bisonstechs_pos_mobile/services/master_sync_service.dart';
 import 'package:bisonstechs_pos_mobile/services/pos_api_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,26 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('catalog sync restores configured pack and piece sale units', () {
+    final item = mapLiveProduct({
+      'id': 'pen',
+      'stockUnitName': 'Pcs',
+      'salesUnitName': 'Pcs',
+      'productUnits': [
+        {
+          'unitName': 'PACKS',
+          'conversionFactor': 1,
+          'isBase': true,
+          'isDefaultSale': true,
+        },
+        {'unitName': 'PIECES', 'conversionFactor': 0.1},
+      ],
+    })!;
+    expect(item['salesUnitName'], 'PACKS');
+    expect(item['stockUnitName'], 'PACKS');
+    expect(alternateSaleUnits(item).single['salesUnitName'], 'PIECES');
+  });
+
   test('inactive catalog items keep their status without becoming deleted', () {
     final inactive = mapLiveProduct({
       'id': 'tea',

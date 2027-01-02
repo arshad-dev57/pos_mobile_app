@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,16 +12,13 @@ enum InvoiceShareFormat { image, pdf }
 class InvoiceShareService {
   static const _channel = MethodChannel('pos/invoice');
 
-  static String filename(String number) =>
-      'Invoice-${number.replaceAll(RegExp(r"[^A-Za-z0-9_-]"), "_")}.pdf';
-
-  static String partyFilename(String party) {
+  static String partyFilename(String party, {String documentType = 'Sale'}) {
     final cleaned = party
         .trim()
         .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f]'), '_')
         .replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
     final stem = String.fromCharCodes(cleaned.runes.take(48));
-    return '${stem.isEmpty ? 'Customer' : stem}.pdf';
+    return '${stem.isEmpty ? 'Customer' : stem} - $documentType.pdf';
   }
 
   // Writes files under temp/shared-invoices/<kind>-XXXX/ — the Android side
@@ -67,13 +65,43 @@ class InvoiceShareService {
     return opened == true;
   }
 
+  // Android PDF pages can have transparent paper. Composite before sharing
+  // so image viewers always display black text on white paper.
+  static Future<Uint8List> _opaquePage(PdfRaster page) async {
+    final source = await page.toImage();
+    try {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      canvas.drawColor(const ui.Color(0xffffffff), ui.BlendMode.src);
+      canvas.drawImage(source, ui.Offset.zero, ui.Paint());
+      final picture = recorder.endRecording();
+      try {
+        final image = await picture.toImage(source.width, source.height);
+        try {
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          if (data == null) throw StateError('Could not encode document page');
+          return data.buffer.asUint8List(
+            data.offsetInBytes,
+            data.lengthInBytes,
+          );
+        } finally {
+          image.dispose();
+        }
+      } finally {
+        picture.dispose();
+      }
+    } finally {
+      source.dispose();
+    }
+  }
+
   static Future<void> share(
     Uint8List bytes,
     String number,
     Rect origin, {
     String? whatsappPhone,
     String? partyName,
-    bool ledger = false,
+    String documentType = 'Sale',
     InvoiceShareFormat format = InvoiceShareFormat.pdf,
     String? text,
   }) async {
@@ -81,22 +109,18 @@ class InvoiceShareService {
       final pages = await Printing.raster(
         bytes,
         dpi: 150,
-      ).asyncMap((page) => page.toPng()).toList();
+      ).asyncMap(_opaquePage).toList();
       return shareImage(
         pages,
         number,
         origin,
         whatsappPhone: whatsappPhone,
         partyName: partyName,
-        ledger: ledger,
+        documentType: documentType,
         text: text,
       );
     }
-    final name = partyName != null
-        ? partyFilename(partyName)
-        : ledger
-        ? filename(number).replaceFirst('Invoice-', 'Ledger-')
-        : filename(number);
+    final name = partyFilename(partyName ?? '', documentType: documentType);
     if (whatsappPhone != null &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
@@ -115,9 +139,7 @@ class InvoiceShareService {
       ShareParams(
         files: [XFile.fromData(bytes, mimeType: 'application/pdf', name: name)],
         fileNameOverrides: [name],
-        subject:
-            partyName ??
-            (ledger ? 'Account statement · $number' : 'Sale invoice $number'),
+        subject: '${partyName ?? 'Customer'} - $documentType',
         text: text,
         sharePositionOrigin: origin,
       ),
@@ -131,16 +153,14 @@ class InvoiceShareService {
     Rect origin, {
     String? whatsappPhone,
     String? partyName,
-    bool ledger = false,
+    String documentType = 'Sale',
     String? text,
   }) async {
     if (pngPages.isEmpty) throw StateError('Nothing to share');
-    final base = filename(number).replaceFirst('.pdf', '');
-    final docBase = partyName != null
-        ? partyFilename(partyName).replaceFirst(RegExp(r'\.pdf$'), '')
-        : ledger
-        ? base.replaceFirst('Invoice-', 'Ledger-')
-        : base;
+    final docBase = partyFilename(
+      partyName ?? '',
+      documentType: documentType,
+    ).replaceFirst(RegExp(r'\.pdf$'), '');
     final files = <(String, Uint8List)>[
       for (var i = 0; i < pngPages.length; i++)
         (
@@ -169,9 +189,7 @@ class InvoiceShareService {
             XFile.fromData(bytes, mimeType: 'image/png', name: name),
         ],
         fileNameOverrides: [for (final (name, _) in files) name],
-        subject:
-            partyName ??
-            (ledger ? 'Account statement · $number' : 'Sale invoice $number'),
+        subject: '${partyName ?? 'Customer'} - $documentType',
         text: text,
         sharePositionOrigin: origin,
       ),

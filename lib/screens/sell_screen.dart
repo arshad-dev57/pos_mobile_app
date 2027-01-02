@@ -2204,6 +2204,7 @@ class _SellScreenState extends State<SellScreen>
                           onPressed: () => DocumentPreviewScreen.open(
                             ctx,
                             reference: sale.invoiceNumber,
+                            partyName: sale.customerName,
                             loadPdf: () => service.buildNewSaleInvoice(sale),
                           ),
                           icon: const Icon(Icons.visibility_outlined),

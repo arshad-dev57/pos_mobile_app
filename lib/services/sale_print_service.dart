@@ -1,5 +1,6 @@
 import '../core/database/local_db.dart';
 import 'sale_pdf_document.dart';
+import 'invoice_share_service.dart';
 import 'classic_sale_invoice.dart';
 import 'dart:typed_data';
 import 'package:bisonstechs_pos_mobile/services/pos_data_service.dart';
@@ -139,7 +140,7 @@ class SalePrintService {
     await printInvoicePdf(
       bytes,
       invoices.length == 1
-          ? 'Invoice-${invoices.first.invoiceNumber}.pdf'
+          ? InvoiceShareService.partyFilename(invoices.first.customerName)
           : 'Sales-Report.pdf',
     );
   }

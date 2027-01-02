@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:bisonstechs_pos_mobile/services/payment_reminder.dart';
 import 'package:bisonstechs_pos_mobile/core/database/local_db.dart';
 import 'package:bisonstechs_pos_mobile/models/auth_models.dart';
 import 'package:bisonstechs_pos_mobile/services/print_preference_service.dart';
@@ -28,6 +29,12 @@ void main() {
             const ApiResponse(success: true, data: {'salePrintMode': 'report'}),
         documentsRequest: (_, company, [change]) async {
           expect(company, 'refresh');
+          if (change?['field'] == 'paymentReminder' && !offline) {
+            return ApiResponse(
+              success: true,
+              data: {'paymentReminder': change!['value']},
+            );
+          }
           return offline
               ? const ApiResponse(success: false, message: 'Offline')
               : const ApiResponse(
@@ -60,8 +67,18 @@ void main() {
       await service.refresh('token');
       expect(await db.allocateInvoiceNumber(), 'SO0052');
       expect(await db.allocateTokenNumber(), 'K0010');
+      await service.documents(
+        'token',
+        field: 'paymentReminder',
+        value: {'message': 'Dear {party}, please pay {amount} to {business}.'},
+      );
       offline = true;
       await expectLater(service.refresh('token'), throwsStateError);
+      final saved = PaymentReminder.fromSettings(await db.getPosSettings());
+      expect(
+        saved.message(party: 'Buyer', amount: 'Rs 50', businessName: 'Shop'),
+        'Dear Buyer, please pay Rs 50 to Shop.',
+      );
       expect((await db.getPosSettings())['reportFields'], {
         'description': false,
       });

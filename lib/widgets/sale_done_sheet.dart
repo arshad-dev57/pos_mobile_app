@@ -212,6 +212,7 @@ class _SaleDoneSheetState extends State<SaleDoneSheet> {
                       onPressed: () => DocumentPreviewScreen.open(
                         context,
                         reference: sale.invoiceNumber,
+                        partyName: sale.customerName,
                         loadPdf: () => widget.pdf,
                       ),
                       icon: const Icon(Icons.zoom_in),
