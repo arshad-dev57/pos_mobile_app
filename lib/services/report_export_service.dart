@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:share_plus/share_plus.dart';
+import 'sale_branding.dart';
 
 class ReportExportData {
   final String title;
@@ -35,6 +36,7 @@ class ReportExportService {
 
   Future<ReportExportResult> exportPdf(ReportExportData data) async {
     final doc = pw.Document();
+    final branding = await SaleBranding.load();
     final now = DateTime.now();
     final stamp =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
@@ -45,6 +47,44 @@ class ReportExportService {
         pageFormat: PdfPageFormat.a4,
         margin: const pw.EdgeInsets.all(28),
         build: (context) => [
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              if (branding.logo != null) ...[
+                pw.Image(
+                  branding.logo!,
+                  width: 42,
+                  height: 34,
+                  fit: pw.BoxFit.contain,
+                ),
+                pw.SizedBox(width: 10),
+              ],
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      branding.name,
+                      style: pw.TextStyle(
+                        fontSize: 15,
+                        fontWeight: pw.FontWeight.bold,
+                        color: PdfColors.grey900,
+                      ),
+                    ),
+                    for (final line in branding.detailLines)
+                      pw.Text(
+                        line,
+                        style: const pw.TextStyle(
+                          fontSize: 8.5,
+                          color: PdfColors.grey700,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 8),
           pw.Text(
             data.title,
             style: pw.TextStyle(
@@ -127,7 +167,10 @@ class ReportExportService {
               padding: const pw.EdgeInsets.symmetric(vertical: 20),
               child: pw.Text(
                 'No records in this period.',
-                style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey600),
+                style: const pw.TextStyle(
+                  fontSize: 11,
+                  color: PdfColors.grey600,
+                ),
               ),
             ),
         ],
@@ -156,26 +199,16 @@ class ReportExportService {
     sheet.appendRow([xl.TextCellValue('')]);
 
     if (data.summaryRows.isNotEmpty) {
-      sheet.appendRow([
-        xl.TextCellValue('Metric'),
-        xl.TextCellValue('Value'),
-      ]);
+      sheet.appendRow([xl.TextCellValue('Metric'), xl.TextCellValue('Value')]);
       for (final s in data.summaryRows) {
-        sheet.appendRow([
-          xl.TextCellValue(s.$1),
-          xl.TextCellValue(s.$2),
-        ]);
+        sheet.appendRow([xl.TextCellValue(s.$1), xl.TextCellValue(s.$2)]);
       }
       sheet.appendRow([xl.TextCellValue('')]);
     }
 
-    sheet.appendRow([
-      for (final h in data.headers) xl.TextCellValue(h),
-    ]);
+    sheet.appendRow([for (final h in data.headers) xl.TextCellValue(h)]);
     for (final row in data.rows) {
-      sheet.appendRow([
-        for (final cell in row) xl.TextCellValue(cell),
-      ]);
+      sheet.appendRow([for (final cell in row) xl.TextCellValue(cell)]);
     }
 
     final encoded = workbook.encode();
@@ -202,11 +235,7 @@ class ReportExportService {
     bool shared = false;
     try {
       await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(file.path)],
-          subject: title,
-          text: title,
-        ),
+        ShareParams(files: [XFile(file.path)], subject: title, text: title),
       );
       shared = true;
     } catch (_) {
@@ -215,4 +244,3 @@ class ReportExportService {
     return ReportExportResult(filePath: file.path, shared: shared);
   }
 }
-

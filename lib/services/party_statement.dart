@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'sale_branding.dart';
 
 typedef StatementRow = Map<String, dynamic>;
 final _amount = NumberFormat('#,##0.00', 'en_US');
@@ -37,8 +38,10 @@ class PartyStatement {
 
   PartyStatement(this.data, {this.start, this.end}) {
     if (data['pagination'] != null) {
-      final summary=data['summary'];
-      opening=summary['opening']; debit=summary['debit']; credit=summary['credit'];
+      final summary = data['summary'];
+      opening = summary['opening'];
+      debit = summary['debit'];
+      credit = summary['credit'];
       rows.addAll(List<StatementRow>.from(data['rows']));
       return;
     }
@@ -77,6 +80,7 @@ class PartyStatement {
   }
 
   Future<Uint8List> pdf() async {
+    final branding = await SaleBranding.load();
     final theme = pw.ThemeData.withFont(
       base: pw.Font.ttf(
         await rootBundle.load('assets/fonts/Roboto-Regular.ttf'),
@@ -172,6 +176,8 @@ class PartyStatement {
                   children: [
                     text(title.toUpperCase(), color: teal, bold: true),
                     text(data['company'], size: 17, bold: true),
+                    for (final line in branding.detailLines)
+                      text(line, size: 8, color: muted),
                   ],
                 ),
               ),

@@ -7,6 +7,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
+import 'sale_branding.dart';
 
 class PriceListItem {
   final String id;
@@ -101,6 +102,7 @@ class PriceListExportService {
     required String companyName,
     required List<PriceListItem> items,
   }) async {
+    final brandingDetails = (await SaleBranding.load()).detailLines;
     final grouped = <String, List<PriceListItem>>{};
     for (final item in items) {
       grouped.putIfAbsent(item.category, () => []).add(item);
@@ -116,6 +118,14 @@ class PriceListExportService {
             companyName,
             style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold),
           ),
+          for (final line in brandingDetails)
+            pw.Text(
+              line,
+              style: const pw.TextStyle(
+                fontSize: 9.5,
+                color: PdfColors.grey700,
+              ),
+            ),
           pw.SizedBox(height: 4),
           pw.Text(
             'Price list · ${items.length} item(s) · ${DateTime.now()}',
